@@ -14,8 +14,8 @@ Postgres through the real app:
     comment and approval listings, share links included: the version list,
     the asset's latest, share links (latest, and a version asked for by id),
     comments, the comment export, approvals, and its project's storage figure
-    with them; a restore brings it all back. A notification keeps quoting
-    such a comment, which nothing here changes;
+    with them; a restore brings it all back. Notifications and the by-id
+    comment routes leave such a comment out too (`test_comment_reach`);
   * two deletes racing on an asset's last two versions cannot both succeed,
     an editor's and the admin panel's included.
 """
