@@ -5,8 +5,10 @@ listing about who may read it:
 
   * a route that takes a bare comment id (`PATCH`, `DELETE`, resolve, react,
     reactions, attachments) serves only a caller who can reach the asset right
-    now. Having written the comment is not a standing grant. Anyone else gets the
-    404 an unknown id gets;
+    now, and only a comment the asset's listing still shows (not one in a thread
+    that begins on a deleted version, nor one under a deleted comment). Having
+    written the comment is not a standing grant. Anyone else gets the 404 an
+    unknown id gets, and a reply route answers such a parent as an unknown one;
   * a response that carries a thread carries what the caller's own listing would
     show of it, by the same builder;
   * a share link's listing names its guests but not their addresses, and on a
@@ -689,3 +691,118 @@ def test_the_listing_filter_agrees_with_can_access_asset_on_every_path(db, w):
     assert any(can_access_asset(db, a, w.outsider) for a in assets)  # public + own asset
     assert not can_access_asset(db, w.A, w.outsider)
     assert can_access_asset(db, w.A, w.direct) and not can_access_asset(db, w.A, removed)
+
+
+# ── A comment the listing has stopped showing ─────────────────────────────────
+# A thread that begins on a deleted version (#419) and a subtree under a deleted
+# comment both leave the asset's listing. Every by-id route has to agree with it.
+
+HIDDEN_NOTE = "team-only, under the hidden comment"
+
+
+def _by_id(client, w, user, cid, att):
+    h = _auth(user)
+    return {
+        "patch": lambda: client.patch(f"/comments/{cid}", json={"body": "rewritten"}, headers=h),
+        "resolve": lambda: client.post(f"/comments/{cid}/resolve", headers=h),
+        "react": lambda: client.post(f"/comments/{cid}/react", json={"emoji": "+1"}, headers=h),
+        "reactions": lambda: client.get(f"/comments/{cid}/reactions", headers=h),
+        "attach": lambda: client.post(f"/comments/{cid}/attachments",
+                                      json={"file_name": "x.png", "file_size": 1,
+                                            "content_type": "image/png"}, headers=h),
+        "delete-attachment": lambda: client.delete(f"/comments/{cid}/attachments/{att}", headers=h),
+        "delete": lambda: client.delete(f"/comments/{cid}", headers=h),
+    }
+
+
+def _thread_to_hide(client, w, where, target):
+    """A root by the viewer, the viewer's reply to it with a file, and a team-only
+    reply under that. On v1 when the version is what gets deleted."""
+    version = w.v[0] if where == "version" else w.v[1]
+    r = client.post(f"/assets/{w.A.id}/comments",
+                    json={"version_id": str(version.id), "body": "root"}, headers=_auth(w.viewer))
+    assert r.status_code == 201, r.text
+    root = r.json()["id"]
+    r = client.post(f"/assets/{w.A.id}/comments/{root}/replies",
+                    json={"version_id": str(version.id), "body": "viewer's reply"},
+                    headers=_auth(w.viewer))
+    assert r.status_code == 201, r.text
+    reply = r.json()["id"]
+    r = client.post(f"/assets/{w.A.id}/comments/{reply}/replies",
+                    json={"version_id": str(version.id), "body": HIDDEN_NOTE, "visibility": "internal"},
+                    headers=_auth(w.owner))
+    assert r.status_code == 201, r.text
+    cid = root if target == "root" else reply
+    return root, cid, _attach(client, w, cid, w.viewer, "viewer.png")
+
+
+def _hide(client, w, where, root):
+    if where == "version":
+        r = client.delete(f"/assets/{w.A.id}/versions/{w.v[0].id}", headers=_auth(w.editor))
+        assert r.status_code == 200, r.text
+    else:
+        assert client.delete(f"/comments/{root}", headers=_auth(w.owner)).status_code == 204
+
+
+HIDINGS = [("version", "root"), ("version", "reply"), ("parent", "reply")]
+
+
+@pytest.mark.parametrize("caller", ["viewer", "owner"])
+@pytest.mark.parametrize("route", ["patch", "resolve", "react", "reactions", "attach",
+                                   "delete-attachment", "delete"])
+@pytest.mark.parametrize("where,target", HIDINGS, ids=[f"{a}-{b}" for a, b in HIDINGS])
+@pytest.mark.parametrize("hidden", [False, True], ids=["listed", "hidden"])
+def test_a_comment_the_listing_no_longer_shows_is_not_reached_by_id(
+        client, db, w, where, target, route, caller, hidden):
+    from apps.api.models.comment import Comment, CommentAttachment, CommentReaction
+    root, cid, att = _thread_to_hide(client, w, where, target)
+    me = getattr(w, caller)
+    if not hidden:
+        # The control: the same call is one the route accepts while it is listed.
+        r = _by_id(client, w, me, cid, att)[route]()
+        assert r.status_code < 300, (route, r.status_code, r.text)
+        return
+    _hide(client, w, where, root)
+    listed = client.get(f"/assets/{w.A.id}/comments", headers=_auth(me)).json()
+    assert HIDDEN_NOTE not in str(listed)
+
+    r = _by_id(client, w, me, cid, att)[route]()
+    unknown = _by_id(client, w, me, uuid.uuid4(), att)[route]()
+    assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()) == (404, NOT_FOUND), (
+        route, r.status_code, r.text)
+    assert HIDDEN_NOTE not in r.text and "s3.test" not in r.text
+
+    db.expire_all()
+    row = db.get(Comment, uuid.UUID(cid))
+    assert row.body in ("root", "viewer's reply") and row.resolved is False
+    assert row.deleted_at is None
+    assert db.query(CommentReaction).filter(CommentReaction.comment_id == row.id).count() == 0
+    assert db.query(CommentAttachment).filter(CommentAttachment.comment_id == row.id).count() == 1
+    assert w.deleted_objects == []
+
+
+def test_a_comment_under_a_deleted_one_takes_no_replies(client, db, w):
+    """Each reply route answers a comment under a deleted one as it answers an
+    unknown parent, and writes nothing."""
+    from apps.api.models.comment import Comment
+    root, reply, _ = _thread_to_hide(client, w, "parent", "reply")
+    _hide(client, w, "parent", root)
+    before = db.query(Comment).count()
+
+    def calls(parent):
+        return [
+            client.post(f"/assets/{w.A.id}/comments/{parent}/replies",
+                        json={"version_id": str(w.v[1].id), "body": "re"}, headers=_auth(w.viewer)),
+            client.post(f"/assets/{w.A.id}/comments",
+                        json={"version_id": str(w.v[1].id), "body": "re", "parent_id": str(parent)},
+                        headers=_auth(w.viewer)),
+            client.post(f"/share/{w.token}/comment",
+                        json={"body": "re", "parent_id": str(parent),
+                              "guest_email": "g@client.test", "guest_name": "G"}),
+        ]
+
+    for r, unknown in zip(calls(reply), calls(uuid.uuid4())):
+        assert unknown.status_code in (400, 404), unknown.text
+        assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()), r.text
+    db.expire_all()
+    assert db.query(Comment).count() == before

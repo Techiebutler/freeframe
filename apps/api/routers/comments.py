@@ -263,6 +263,13 @@ def _get_reachable_comment(
     on every other route of a deleted project. A trashed asset is refused here
     because `can_access_asset` looks at the project and not the asset.
 
+    So is a comment the asset's listing no longer shows (`_comment_is_listed`):
+    one in a thread that begins on a deleted version, or under a deleted
+    comment. Nobody can read those in the listing, so nobody resolves, reacts
+    to, attaches to or edits them by id either, and their replies are not
+    handed back in the response. Checked before access so that a refused
+    request is not logged as an administrator's reach.
+
     Audited: this is the gate the request is let through on, so an
     administrator's reach into a project they are not in is logged here.
     """
@@ -271,7 +278,11 @@ def _get_reachable_comment(
     asset = db.query(Asset).filter(
         Asset.id == comment.asset_id, Asset.deleted_at.is_(None),
     ).first()
-    if asset is None or not can_access_asset_audited(db, asset, current_user):
+    if (
+        asset is None
+        or not _comment_is_listed(db, comment)
+        or not can_access_asset_audited(db, asset, current_user)
+    ):
         raise HTTPException(status_code=404, detail="Comment not found")
     return comment, asset
 
@@ -606,7 +617,7 @@ def create_comment(
             Comment.deleted_at.is_(None),
             _on_a_live_version(asset_id),
         ).first()
-        if not parent or not _thread_starts_on_a_live_version(db, parent):
+        if not parent or not _comment_is_listed(db, parent):
             raise HTTPException(status_code=400, detail="parent_id does not belong to this asset")
         version_id = parent.version_id
 
@@ -678,7 +689,7 @@ def reply_to_comment(
         Comment.id == comment_id, Comment.asset_id == asset_id, Comment.deleted_at.is_(None),
         _on_a_live_version(asset_id),
     ).first()
-    if not parent or not _thread_starts_on_a_live_version(db, parent):
+    if not parent or not _comment_is_listed(db, parent):
         raise HTTPException(status_code=404, detail="Parent comment not found")
 
     # These four were dropped on the floor before. The endpoint takes a full
@@ -1296,7 +1307,7 @@ def guest_comment(
             Comment.visibility != "internal",
             _on_a_live_version(asset.id),
         ).first()
-        if not parent or not _thread_starts_on_a_live_version(db, parent):
+        if not parent or not _comment_is_listed(db, parent):
             raise HTTPException(status_code=400, detail="Parent comment not found on this asset")
 
     version_id = body.version_id
