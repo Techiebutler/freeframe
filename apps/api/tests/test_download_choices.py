@@ -744,13 +744,25 @@ def test_the_version_goes_in_front_of_the_rung_too():
 
 
 def test_a_name_without_an_extension_is_not_split_at_its_last_dot():
-    # Nothing on either key says what the file is, so the name stays whole and
-    # the version goes after all of it, not in front of a ".5".
-    mf = _media_file(s3_key_raw="raw/p/a/v/original", original_filename=None)
+    # A file uploaded with no extension is stored as `original`, so nothing
+    # says what it is. An asset named "Scene 2.5" (renamed, or holding a later
+    # version uploaded from such a file) keeps its whole name, and the version
+    # goes after all of it, not in front of a ".5".
+    mf = _media_file(s3_key_raw="raw/p/a/v/original", original_filename="Scene 2")
     asset = SimpleNamespace(name="Scene 2.5", asset_type=AssetType.video)
     original = downloads.download_choices(AssetType.video, mf, allow_original=True)[0]
 
     assert downloads.download_filename(asset, mf, original, 2) == "Scene 2.5 v2"
+
+
+def test_a_file_uploaded_as_scene_2_5_keeps_5_as_its_extension():
+    # Uploaded as "Scene 2.5", the file is stored as `original.5`: ".5" is its
+    # extension as far as anything can tell, so the version goes in front of it.
+    mf = _media_file(s3_key_raw="raw/p/a/v/original.5", original_filename="Scene 2.5")
+    asset = SimpleNamespace(name="Scene 2.5", asset_type=AssetType.video)
+    original = downloads.download_choices(AssetType.video, mf, allow_original=True)[0]
+
+    assert downloads.download_filename(asset, mf, original, 2) == "Scene 2 v2.5"
 
 
 @patch("apps.api.routers.assets.generate_presigned_get_url", return_value="https://s3/x")
@@ -774,6 +786,34 @@ def test_a_download_of_one_of_several_versions_carries_its_number(
 
     assert response.status_code == 200, response.text
     assert mock_presign.call_args.kwargs["download_filename"] == "Hero Spot v1.mov"
+
+
+@patch("apps.api.routers.assets.generate_presigned_get_url", return_value="https://s3/x")
+def test_a_deleted_or_failed_version_does_not_count_as_another_version(
+    mock_presign, seed, as_user,
+):
+    # Against Postgres, because the mock session applies no filters and so
+    # cannot see ready_versions leave these two out.
+    owner = seed.user()
+    asset = seed.asset(seed.project(owner), owner, name="Clip")
+    seed.version(asset, owner, 1, filename="Clip.mov", deleted=True)
+    seed.version(asset, owner, 2, filename="Clip.mov", status=ProcessingStatus.failed)
+    v3, _ = seed.version(asset, owner, 3, filename="Clip.mov")
+    client = as_user(owner)
+
+    def download_name():
+        response = client.get(
+            f"/assets/{asset.id}/stream?download=true&rendition=original&version_id={v3.id}"
+        )
+        assert response.status_code == 200, response.text
+        return mock_presign.call_args.kwargs["download_filename"]
+
+    # v3 is the only version left to download, so the name is the plain one.
+    assert download_name() == "Clip.mov"
+
+    # Another ready version is one to tell it from.
+    seed.version(asset, owner, 4, filename="Clip.mov")
+    assert download_name() == "Clip v3.mov"
 
 
 def _share_download(mock_validate, mock_get_asset, mock_get_latest_media_file,

@@ -256,8 +256,8 @@ def download_filename(
     """
     name = build_download_filename(asset.name, choice.s3_key, media_file.original_filename)
     # The extension build_download_filename gave the name, if any, so the
-    # suffixes go in front of it. Not os.path.splitext(name): a name with no
-    # extension of its own ("Scene 2.5") would be split at its last dot.
+    # suffixes go in front of it. Not os.path.splitext(name): when the file has
+    # no extension, an asset named "Scene 2.5" would be split at its last dot.
     ext = (
         os.path.splitext(choice.s3_key or "")[1]
         or os.path.splitext(media_file.original_filename or "")[1]
