@@ -12,7 +12,9 @@ listing about who may read it:
   * a share link's listing names its guests but not their addresses, and on a
     link with "Show all versions" off it lists the one version the link shows;
   * `GET /me/notifications` and `GET /me/assets` leave out assets the user can
-    no longer open, and notifications about comments the listing no longer shows.
+    no longer open, and notifications about comments the listing no longer shows,
+    the bell in its query so its cost does not grow with what it leaves out;
+  * an administrator outside the project who reaches a comment by id is logged.
 
 Through the real app, with the savepoint session from
 `test_share_links_trashed_content`.
@@ -433,6 +435,198 @@ def test_notifications_page_past_the_ones_left_out(client, db, w):
     shown = _notes(client, w.viewer)
     assert len(shown) == 50
     assert {n["asset_id"] for n in shown} == {str(w.A.id)}
+
+
+def _count_queries(db):
+    """Run a request and count the statements it sends."""
+    from sqlalchemy import event
+
+    class Count:
+        n = 0
+
+        def __enter__(self):
+            event.listen(db.get_bind(), "before_cursor_execute", self.tick)
+            return self
+
+        def tick(self, *a, **k):
+            self.n += 1
+
+        def __exit__(self, *a):
+            event.remove(db.get_bind(), "before_cursor_execute", self.tick)
+
+    return Count()
+
+
+def _hidden_asset(db, w, name="hidden"):
+    """An asset in a project of its own, which nobody in `w` but its owner opens."""
+    from apps.api.models.asset import Asset, AssetType
+    from apps.api.models.project import Project, ProjectType
+    other = Project(name=f"Q-{name}", project_type=ProjectType.team, created_by=w.owner.id)
+    db.add(other); db.flush()
+    hidden = Asset(project_id=other.id, name=name, asset_type=AssetType.video, created_by=w.owner.id)
+    db.add(hidden); db.flush()
+    return hidden
+
+
+def test_the_bell_costs_the_same_however_much_it_leaves_out(client, db, w):
+    """Notifications about assets the user can no longer open are left out by the
+    query itself, so the bell reads the same few pages whether there are none of
+    them or hundreds, and so are notifications about deleted comments. Filtering
+    them one row at a time read the user's whole history on every fetch for anyone
+    removed from a busy project."""
+    from apps.api.models.activity import Notification, NotificationType
+    hidden = _hidden_asset(db, w)
+    cid = uuid.UUID(_comment(client, w, w.owner, "visible"))
+    now = datetime.now(timezone.utc)
+    db.add_all([Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                             comment_id=cid, created_at=now - timedelta(days=1, minutes=i))
+                for i in range(50)])
+    db.flush()
+
+    def cost():
+        with _count_queries(db) as c:
+            shown = _notes(client, w.viewer)
+        assert len(shown) == 50
+        assert {n["asset_id"] for n in shown} == {str(w.A.id)}
+        return c.n
+
+    before = cost()
+    gone = _comment(client, w, w.owner, "deleted later")
+    assert client.delete(f"/comments/{gone}", headers=_auth(w.owner)).status_code == 204
+    db.add_all([Notification(user_id=w.viewer.id, type=NotificationType.assignment,
+                             asset_id=hidden.id, created_at=now - timedelta(seconds=i))
+                for i in range(300)])
+    # A deleted comment is left out by the query too, not one row at a time.
+    db.add_all([Notification(user_id=w.viewer.id, type=NotificationType.mention,
+                             asset_id=w.A.id, comment_id=uuid.UUID(gone),
+                             created_at=now - timedelta(minutes=10, seconds=i))
+                for i in range(200)])
+    db.flush()
+    assert cost() == before
+
+
+def test_a_notification_whose_comment_is_on_another_asset_is_left_out(client, db, w):
+    """A row written before replies were held to their parent's asset can name one
+    asset and quote a comment on another. The bell would then quote, under an
+    asset's name, a comment that asset's listing never shows."""
+    from apps.api.models.activity import Notification, NotificationType
+    from apps.api.models.asset import Asset, AssetType, AssetVersion, ProcessingStatus
+    from apps.api.models.comment import Comment
+    B = Asset(project_id=w.project.id, name="B", asset_type=AssetType.video, created_by=w.owner.id)
+    db.add(B); db.flush()
+    bv = AssetVersion(asset_id=B.id, version_number=1, processing_status=ProcessingStatus.ready,
+                      created_by=w.owner.id)
+    db.add(bv); db.flush()
+    on_b = Comment(asset_id=B.id, version_id=bv.id, author_id=w.owner.id, body="said on B")
+    db.add(on_b); db.flush()
+    kept = uuid.UUID(_comment(client, w, w.owner, "said on A"))
+    now = datetime.now(timezone.utc)
+    db.add_all([
+        Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                     comment_id=on_b.id, created_at=now),
+        Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                     comment_id=kept, created_at=now - timedelta(minutes=1)),
+    ])
+    db.flush()
+    assert [n["comment_preview"] for n in _notes(client, w.viewer)] == ["said on A"]
+
+
+def test_a_reply_whose_thread_passes_through_another_asset_is_left_out(client, db, w):
+    """root on A <- middle on B <- reply on A. The listing of A never reaches the
+    reply, because it hangs a reply only under a parent on the same asset, so the
+    bell must not quote it either, although the reply and its root are both on A
+    and the root is on a live version of A."""
+    from apps.api.models.activity import Notification, NotificationType
+    from apps.api.models.asset import Asset, AssetType, AssetVersion, ProcessingStatus
+    from apps.api.models.comment import Comment
+    B = Asset(project_id=w.project.id, name="B", asset_type=AssetType.video, created_by=w.owner.id)
+    db.add(B); db.flush()
+    bv = AssetVersion(asset_id=B.id, version_number=1, processing_status=ProcessingStatus.ready,
+                      created_by=w.owner.id)
+    db.add(bv); db.flush()
+    root = uuid.UUID(_comment(client, w, w.owner, "root on A"))
+    middle = Comment(asset_id=B.id, version_id=bv.id, parent_id=root, author_id=w.owner.id,
+                     body="middle on B")
+    db.add(middle); db.flush()
+    reply = Comment(asset_id=w.A.id, version_id=w.v[1].id, parent_id=middle.id,
+                    author_id=w.owner.id, body="reply on A")
+    db.add(reply); db.flush()
+    now = datetime.now(timezone.utc)
+    db.add_all([
+        Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                     comment_id=reply.id, created_at=now),
+        Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                     comment_id=root, created_at=now - timedelta(minutes=1)),
+    ])
+    db.flush()
+    assert "reply on A" not in str(
+        client.get(f"/assets/{w.A.id}/comments", headers=_auth(w.owner)).json())
+    assert [n["comment_preview"] for n in _notes(client, w.viewer)] == ["root on A"]
+
+
+def test_paging_past_dropped_rows_with_one_timestamp_shows_each_row_once(client, db, w):
+    """A notification about a reply under a deleted comment is dropped after the
+    query, so the bell reads on, page by page, until it has the ones it may show:
+    here three pages, every row on one timestamp, and each kept row shown once.
+
+    The id in the ORDER BY is what makes offsets safe on a shared timestamp. This
+    does not catch its removal: Postgres happens to return ties in a stable order
+    here. It pins the reading on."""
+    from apps.api.models.activity import Notification, NotificationType
+    parent = _comment(client, w, w.owner, "parent deleted later")
+    under = uuid.UUID(_reply(client, w, parent, "under it"))
+    assert client.delete(f"/comments/{parent}", headers=_auth(w.owner)).status_code == 204
+    at = datetime.now(timezone.utc) - timedelta(hours=1)
+    dropped = [Notification(user_id=w.viewer.id, type=NotificationType.mention, asset_id=w.A.id,
+                            comment_id=under, created_at=at) for _ in range(170)]
+    kept = [Notification(user_id=w.viewer.id, type=NotificationType.assignment, asset_id=w.A.id,
+                         created_at=at) for _ in range(45)]
+    db.add_all(dropped + kept); db.flush()
+    shown = [n["id"] for n in _notes(client, w.viewer)]
+    assert len(shown) == len(set(shown)) == 45
+    assert set(shown) == {str(n.id) for n in kept}
+
+
+# ── the admin audit on the routes that take a comment id ────────────────────
+
+@pytest.mark.parametrize("route", ["resolve", "react", "reactions", "attach", "patch", "delete"])
+def test_an_admin_reaching_a_comment_by_id_is_logged_once(client, db, w, route):
+    """An administrator outside the project gets through these routes on the admin
+    flag alone, so each request writes one `admin_project_access` row: the gate
+    every one of them shares is the audited one. A member's request writes none."""
+    from apps.api.models.activity import ActivityLog
+    from apps.api.services.permissions import ADMIN_ACCESS_ACTION
+    admin = _user(db, "admin", is_superadmin=True)
+    cid = _comment(client, w, w.owner, "x")
+
+    def call(user):
+        h = _auth(user)
+        return {
+            "resolve": lambda: client.post(f"/comments/{cid}/resolve", headers=h),
+            "react": lambda: client.post(f"/comments/{cid}/react", json={"emoji": "+1"}, headers=h),
+            "reactions": lambda: client.get(f"/comments/{cid}/reactions", headers=h),
+            "attach": lambda: client.post(
+                f"/comments/{cid}/attachments",
+                json={"file_name": "a.pdf", "file_size": 1, "content_type": "application/pdf"},
+                headers=h),
+            "patch": lambda: client.patch(f"/comments/{cid}", json={"body": "y"}, headers=h),
+            "delete": lambda: client.delete(f"/comments/{cid}", headers=h),
+        }[route]()
+
+    def rows():
+        db.expire_all()
+        return db.query(ActivityLog).filter(
+            ActivityLog.project_id == w.project.id, ActivityLog.action == ADMIN_ACCESS_ACTION,
+        ).all()
+
+    if route not in ("patch", "delete"):
+        assert call(w.editor).status_code < 300
+        assert rows() == [], "a member's own request is no admin reach"
+    r = call(admin)
+    assert r.status_code < 300, r.text
+    [logged] = rows()
+    assert logged.user_id == admin.id
+    assert logged.payload["membership"] == "none"
 
 
 # ── /me/assets ──────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..middleware.auth import get_current_user
@@ -8,7 +9,7 @@ from ..models.project import Project
 from ..models.activity import Notification
 from ..models.comment import Comment
 from ..schemas.asset import NotificationResponse
-from ..services.permissions import can_access_asset
+from ..services.permissions import accessible_asset_clause
 from .comments import _comment_is_listed
 import uuid
 
@@ -22,26 +23,21 @@ _PAGE = 100
 def _notification_item(
     db: Session,
     n: Notification,
-    current_user: User,
-    reachable: dict,
+    asset: Asset,
+    comment: "Comment | None",
 ) -> "NotificationResponse | None":
-    """The notification as the bell shows it, or None when it must be left out."""
-    asset = db.query(Asset).filter(Asset.id == n.asset_id).first()
-    if asset is None:
-        return None
-    if asset.id not in reachable:
-        # Plain, not audited: this filters a list the user did not name.
-        reachable[asset.id] = can_access_asset(db, asset, current_user)
-    if not reachable[asset.id]:
-        return None
+    """The notification as the bell shows it, or None when it must be left out.
 
+    `asset` is one the user can open and `comment`, when the notification names
+    one, is live and on that asset: the query has already seen to both. What is
+    left is what only a walk up the thread can tell.
+    """
     actor_name = None
     actor_is_guest = False
     comment_preview = None
 
-    if n.comment_id:
-        comment = db.query(Comment).filter(Comment.id == n.comment_id).first()
-        if comment is None or comment.asset_id != asset.id or not _comment_is_listed(db, comment):
+    if comment is not None:
+        if not _comment_is_listed(db, comment):
             return None
         comment_preview = comment.body[:100] if comment.body else None
         # Get actor from comment author
@@ -84,43 +80,54 @@ def list_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Only notifications about live content. Each one names its asset and quotes
-    # its comment, so once the asset is in the trash or its project is deleted,
-    # the notification is left out with it.
+    # Only notifications about live content the user can still open. Each one
+    # names its asset and quotes its comment as it stands now, so once the asset
+    # is in the trash, its project is deleted, or the user has been removed from
+    # the project or their share has ended, the notification is left out: it
+    # would otherwise go on quoting the team's comments and every later edit of
+    # them. Access is `accessible_asset_clause`, the SQL form of
+    # `can_access_asset`, so the database pages past whatever is left out.
+    #
+    # A notification about a comment is left out with the comment once it is
+    # deleted, and when it is not on the notification's asset: the listing
+    # hangs a comment under its own asset only.
     query = (
-        db.query(Notification)
+        db.query(Notification, Asset, Comment)
         .join(Asset, Asset.id == Notification.asset_id)
         .join(Project, Project.id == Asset.project_id)
+        .outerjoin(Comment, Comment.id == Notification.comment_id)
         .filter(
             Notification.user_id == current_user.id,
             Asset.deleted_at.is_(None),
             Project.deleted_at.is_(None),
+            accessible_asset_clause(current_user),
+            or_(
+                Notification.comment_id.is_(None),
+                and_(
+                    Comment.deleted_at.is_(None),
+                    Comment.asset_id == Notification.asset_id,
+                ),
+            ),
         )
     )
     if unread_only:
         query = query.filter(Notification.read == False)
+    # The id breaks ties, so paging by offset never shows a row twice or skips one.
     query = query.order_by(Notification.created_at.desc(), Notification.id)
 
-    # Only what the user can still open. A notification was written while they
-    # could reach the asset, but it is read now, and its preview is the comment
-    # as it stands now: once they are removed from the project or their share
-    # ends, it would otherwise go on quoting the team's comments and every later
-    # edit of them. The same goes for a comment the listing no longer shows
-    # (deleted, under a deleted comment, or on a deleted version).
-    #
-    # Filtered here rather than in SQL, because access is `can_access_asset`
-    # and nothing else; so read page by page until the 50 are found, rather
-    # than filtering one page and coming back short.
+    # What SQL cannot see is a comment whose thread the listing has stopped
+    # showing: one under a deleted comment, or in a thread that begins on a
+    # deleted version. Those are dropped here, reading on page by page until the
+    # 50 are found, rather than filtering one page and coming back short.
     results = []
-    reachable: dict[uuid.UUID, bool] = {}
     offset = 0
     while len(results) < _LIMIT:
         page = query.offset(offset).limit(_PAGE).all()
         if not page:
             break
         offset += len(page)
-        for n in page:
-            item = _notification_item(db, n, current_user, reachable)
+        for n, asset, comment in page:
+            item = _notification_item(db, n, asset, comment)
             if item is not None:
                 results.append(item)
                 if len(results) == _LIMIT:
