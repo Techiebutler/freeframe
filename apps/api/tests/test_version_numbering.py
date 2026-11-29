@@ -141,3 +141,26 @@ def test_every_version_soft_deleted_still_numbers_past_them(
         AssetVersion.id == result.version_id
     ).first()
     assert created.version_number == 2
+
+
+@pytest.mark.parametrize("path", ["initiate_upload", "initiate_new_version"])
+def test_starting_an_upload_leaves_the_assets_updated_at_alone(real_db, monkeypatch, path):
+    """The counter is an UPDATE on the asset, and `Asset.updated_at` has an
+    `onupdate`, so taking a number stamped the asset and moved it to the top of
+    the default sort the moment an upload started, one that later failed or was
+    discarded included. Set back in time first: `now()` is the transaction's
+    start, the same instant the asset was created in."""
+    from datetime import datetime, timezone
+    from apps.api.models.asset import Asset
+
+    owner, project = _seed(real_db, monkeypatch)
+    asset = _asset_with_versions(real_db, owner, project, [(1, False)])
+    then = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    real_db.query(Asset).filter(Asset.id == asset.id).update({"updated_at": then})
+    real_db.flush()
+
+    _call(path, real_db, owner, project, asset)
+
+    real_db.expire_all()
+    assert real_db.get(Asset, asset.id).last_version_number == 2
+    assert real_db.get(Asset, asset.id).updated_at == then
