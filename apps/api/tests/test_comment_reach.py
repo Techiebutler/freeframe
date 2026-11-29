@@ -806,3 +806,23 @@ def test_a_comment_under_a_deleted_one_takes_no_replies(client, db, w):
         assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()), r.text
     db.expire_all()
     assert db.query(Comment).count() == before
+
+
+def test_the_export_leaves_out_what_sits_under_a_deleted_comment(client, db, w):
+    """The listing hides a deleted comment's whole subtree, team-only replies and
+    public ones alike, and the CSV export leaves out the same rows."""
+    root, reply, _ = _thread_to_hide(client, w, "parent", "reply")
+    kept = _comment(client, w, w.owner, "still listed")
+
+    def csv():
+        r = client.get(f"/assets/{w.A.id}/comments/export?format=csv&version_id={w.v[1].id}",
+                       headers=_auth(w.viewer))
+        assert r.status_code == 200, r.text
+        return r.text
+
+    before = csv()
+    assert "viewer's reply" in before and HIDDEN_NOTE in before
+    _hide(client, w, "parent", root)
+    after = csv()
+    assert "viewer's reply" not in after and HIDDEN_NOTE not in after
+    assert "still listed" in after and kept

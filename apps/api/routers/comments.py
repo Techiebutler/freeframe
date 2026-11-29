@@ -1109,10 +1109,24 @@ def export_comments(
     # The asset filter is not redundant: a row filed under another asset with this
     # version's id (written before guest comments validated version_id) must not
     # be exported as one of this version's comments.
+    #
+    # Nor is a reply under a deleted comment: the listing hangs a reply under its
+    # parent, so deleting a comment takes everything below it out of the list,
+    # and the export leaves out the same subtree. One recursive query down from
+    # this asset's deleted comments; UNION, so a cycle in bad data ends.
+    under_deleted = (
+        select(Comment.id)
+        .where(Comment.asset_id == asset.id, Comment.deleted_at.isnot(None))
+        .cte("under_deleted", recursive=True)
+    )
+    under_deleted = under_deleted.union(
+        select(Comment.id).where(Comment.parent_id == under_deleted.c.id)
+    )
     comments = db.query(Comment).filter(
         Comment.asset_id == asset.id,
         Comment.version_id == version.id,
         Comment.deleted_at.is_(None),
+        Comment.id.notin_(select(under_deleted.c.id)),
     ).order_by(Comment.created_at.asc()).all()
 
     user_ids = {c.author_id for c in comments if c.author_id}
