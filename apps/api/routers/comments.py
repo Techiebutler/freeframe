@@ -57,7 +57,7 @@ from ..services.guests import resolve_guest
 from ..services.permissions import (
     require_asset_access, can_access_asset, can_access_asset_audited,
     validate_share_link_with_session, validate_asset_in_share,
-    require_asset_project_live, require_project_role,
+    asset_project_is_live, require_project_role,
 )
 from ..tasks.email_tasks import send_mention_email, send_comment_email
 from ..tasks.celery_app import send_task_safe
@@ -259,9 +259,10 @@ def _get_reachable_comment(
     ended, is refused like anybody else. What they may do with a comment they
     can still reach (edit it, delete it) is decided by the route after this.
 
-    A deleted project is still 404 "Project not found", before any of this, as
-    on every other route of a deleted project. A trashed asset is refused here
-    because `can_access_asset` looks at the project and not the asset.
+    A comment in a deleted project gets the same 404, whoever asks: answering
+    "Project not found" told a real id in a trashed project apart from an
+    unknown one. A trashed asset is refused here because `can_access_asset`
+    looks at the project and not the asset.
 
     So is a comment the asset's listing no longer shows (`_comment_is_listed`):
     one in a thread that begins on a deleted version, or under a deleted
@@ -274,12 +275,12 @@ def _get_reachable_comment(
     administrator's reach into a project they are not in is logged here.
     """
     comment = _get_comment(db, comment_id)
-    require_asset_project_live(db, comment.asset_id)
     asset = db.query(Asset).filter(
         Asset.id == comment.asset_id, Asset.deleted_at.is_(None),
     ).first()
     if (
         asset is None
+        or not asset_project_is_live(db, asset.id)
         or not _comment_is_listed(db, comment)
         or not can_access_asset_audited(db, asset, current_user)
     ):

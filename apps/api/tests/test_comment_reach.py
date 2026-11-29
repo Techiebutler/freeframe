@@ -826,3 +826,29 @@ def test_the_export_leaves_out_what_sits_under_a_deleted_comment(client, db, w):
     after = csv()
     assert "viewer's reply" not in after and HIDDEN_NOTE not in after
     assert "still listed" in after and kept
+
+
+@pytest.mark.parametrize("who", ["outsider", "former", "viewer", "owner"])
+@pytest.mark.parametrize("route", ["patch", "resolve", "react", "reactions", "attach",
+                                   "delete-attachment", "delete"])
+def test_a_comment_in_a_deleted_project_answers_as_an_unknown_id(client, db, w, who, route):
+    """Whoever asks, a real comment id in a trashed project gets what an id that
+    never existed gets: the answer does not say the comment is there."""
+    from apps.api.models.comment import Comment, CommentReaction
+    own = _comment(client, w, w.former, "the former member's")
+    att = _attach(client, w, own, w.former)
+    if who == "outsider":
+        assert client.delete(f"/projects/{w.project.id}/members/{w.former.id}",
+                             headers=_auth(w.owner)).status_code == 204
+    assert client.delete(f"/projects/{w.project.id}", headers=_auth(w.owner)).status_code == 204
+    db.expire_all()
+    me = getattr(w, who)
+    r = _by_id(client, w, me, own, att)[route]()
+    unknown = _by_id(client, w, me, uuid.uuid4(), att)[route]()
+    assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()) == (404, NOT_FOUND), (
+        route, r.status_code, r.text)
+    db.expire_all()
+    row = db.get(Comment, uuid.UUID(own))
+    assert row.body == "the former member's" and row.resolved is False and row.deleted_at is None
+    assert db.query(CommentReaction).filter(CommentReaction.comment_id == row.id).count() == 0
+    assert w.deleted_objects == []

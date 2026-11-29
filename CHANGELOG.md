@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A response that includes a comment's replies now includes the same replies the caller's own comment list shows.
 - A comment the comment list no longer shows, because its thread starts on a deleted version or sits under a deleted comment, can no longer be edited, deleted, resolved, reacted to, given attachments or replied to by id. These requests answer "Comment not found", as they do for an unknown id.
 - The comment export leaves out replies under a deleted comment, as the comment list does.
+- The same comment requests answer "Comment not found" for a comment in a deleted project, where they answered "Project not found" before, so the answer is the same as for an unknown id.
 - A share link's comment list names guests but no longer includes their email addresses, and a link with "Show all versions" off lists only the comments on the version it shows.
 - Notifications and every My Assets list (All, Mentioned, Assigned, Due soon and the rest) leave out assets the user can no longer open, and notifications about a deleted comment, or a comment on a deleted version, no longer appear.
 

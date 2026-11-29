@@ -16,9 +16,12 @@ once the project is deleted:
     a role goes through them;
   * `require_project_visible` does the same for the listings a public project
     also opens to non-members (assets, folders, folder tree);
-  * routes a comment's author or an upload's starter reaches without a role
-    check (editing, deleting a comment or its attachment; presigning, resuming
-    and completing an upload) refuse with the same 404;
+  * routes an upload's starter reaches without a role check (presigning,
+    resuming and completing an upload) refuse with the same 404;
+  * every route that takes a bare comment id (editing, deleting, resolving,
+    reacting to a comment, its reactions and attachments) answers 404 "Comment
+    not found", the unknown id's answer, so it does not tell a real comment in
+    a trashed project apart from an id that never existed;
   * routes gated by `can_access_asset` keep its 403, pinned here so the table is
     complete.
 
@@ -40,6 +43,7 @@ from apps.api.tests.test_share_links_trashed_content import (  # noqa: F401  (fi
 )
 
 GONE = (404, {"detail": "Project not found"})
+COMMENT_GONE = (404, {"detail": "Comment not found"})
 NO_ACCESS = (403, {"detail": "Access denied"})
 
 
@@ -218,25 +222,24 @@ ROUTES = [
      lambda w: f"/assets/{w.A.id}/comments/{w.comment.id}/link", None, NO_ACCESS),
     ("asset-comments-export", "viewer", "GET",
      lambda w: f"/assets/{w.A.id}/comments/export?format=csv", None, NO_ACCESS),
-    # comment
+    # comment: every route that takes a bare comment id answers a deleted
+    # project's comment as it answers an unknown id, whoever is asking.
     ("comment-edit-author", "editor", "PATCH", lambda w: f"/comments/{w.comment.id}",
-     lambda w: {"body": "edited"}, GONE),
+     lambda w: {"body": "edited"}, COMMENT_GONE),
     ("comment-edit-owner", "owner", "PATCH", lambda w: f"/comments/{w.comment.id}",
-     lambda w: {"body": "edited"}, GONE),
-    ("comment-delete-author", "editor", "DELETE", lambda w: f"/comments/{w.comment.id}", None, GONE),
-    ("comment-delete-owner", "owner", "DELETE", lambda w: f"/comments/{w.comment.id}", None, GONE),
-    # Every route that takes a bare comment id answers a deleted project the same
-    # way, before it looks at who is asking.
-    ("comment-resolve", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/resolve", None, GONE),
+     lambda w: {"body": "edited"}, COMMENT_GONE),
+    ("comment-delete-author", "editor", "DELETE", lambda w: f"/comments/{w.comment.id}", None, COMMENT_GONE),
+    ("comment-delete-owner", "owner", "DELETE", lambda w: f"/comments/{w.comment.id}", None, COMMENT_GONE),
+    ("comment-resolve", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/resolve", None, COMMENT_GONE),
     ("comment-attachment-create", "editor", "POST", lambda w: f"/comments/{w.comment.id}/attachments",
-     lambda w: {"file_name": "y.png", "file_size": 10, "content_type": "image/png"}, GONE),
+     lambda w: {"file_name": "y.png", "file_size": 10, "content_type": "image/png"}, COMMENT_GONE),
     ("comment-attachment-delete-author", "editor", "DELETE",
-     lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, GONE),
+     lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, COMMENT_GONE),
     ("comment-attachment-delete-owner", "owner", "DELETE",
-     lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, GONE),
+     lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, COMMENT_GONE),
     ("comment-react", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/react",
-     lambda w: {"emoji": "+1"}, GONE),
-    ("comment-reactions", "viewer", "GET", lambda w: f"/comments/{w.comment.id}/reactions", None, GONE),
+     lambda w: {"emoji": "+1"}, COMMENT_GONE),
+    ("comment-reactions", "viewer", "GET", lambda w: f"/comments/{w.comment.id}/reactions", None, COMMENT_GONE),
     # upload (the owner started it)
     ("upload-presign-part", "owner", "POST", lambda w: "/upload/presign-part",
      lambda w: _upload_body(w, part_number=1), GONE),
