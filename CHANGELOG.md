@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A reply sent with `parent_id` to `POST /assets/{asset_id}/comments` takes its parent's version.** `version_id` still has to name a live version of the asset, but the reply is filed under the version of the comment it answers, as `POST /assets/{asset_id}/comments/{comment_id}/replies` and share-link replies already were. This came with v1.23.0 (#615) and was not noted there. (#672, #677 by @Lennart-Pingpong)
+
+### Fixed
+- **A verdict on a deleted version can no longer be removed by id.** `DELETE /assets/{asset_id}/verdicts/{verdict_id}` was the one verdict route that did not check the version, and its delete is permanent, so a verdict removed while its version was deleted did not come back with the restore. It now answers "Verdict not found", as for an unknown id, and the verdict comes back unchanged with its version. (#672, #677 by @Lennart-Pingpong)
+- **Mentioned** (`/me/assets?filter=mentioned`) no longer lists an asset for a mention in a comment the asset's comment list no longer shows: one in a thread that begins on a deleted version, or under a deleted comment. (#672, #677 by @Lennart-Pingpong)
+- Starting an upload no longer changes the asset's `updated_at`, which moved it to the top of the default sort at once, even for an upload that then failed or was discarded. (#672, #677 by @Lennart-Pingpong)
+
+### Removed
+- `GET /assets/{asset_id}/comments/{comment_id}/link`. Nothing called it, and the link it built, `/assets/{asset_id}?comment=`, is not a page the web app serves. (#672, #677 by @Lennart-Pingpong)
+
 ## [1.23.1] - 2026-11-29
 
 Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.
