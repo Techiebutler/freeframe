@@ -483,6 +483,40 @@ def asset_access_reason(db: Session, asset: Asset, user: User) -> "str | None":
     return None
 
 
+def accessible_asset_clause(user: User):
+    """`asset_access_reason` as a filter on `Asset`, for a listing that pages in SQL.
+
+    The same paths in the same terms: a live project, and then the creator, a
+    live membership, a live direct share, a public project, or the instance
+    admin flag. A list endpoint cannot call `can_access_asset` per row and still
+    honour `skip` and `limit`, so it filters with this instead. Kept beside the
+    function it mirrors so the two change together; a test holds them to the
+    same answer on every path.
+
+    Not audited: it filters a list the user did not name.
+    """
+    live_project = Asset.project_id.in_(
+        select(Project.id).where(Project.deleted_at.is_(None))
+    )
+    if is_instance_admin(user):
+        return live_project
+    member_of = select(ProjectMember.project_id).where(
+        ProjectMember.user_id == user.id,
+        ProjectMember.deleted_at.is_(None),
+    )
+    shared_with = select(AssetShare.asset_id).where(
+        AssetShare.shared_with_user_id == user.id,
+        AssetShare.deleted_at.is_(None),
+    )
+    public = select(Project.id).where(Project.is_public.is_(True))
+    return live_project & or_(
+        Asset.created_by == user.id,
+        Asset.project_id.in_(member_of),
+        Asset.id.in_(shared_with),
+        Asset.project_id.in_(public),
+    )
+
+
 def can_access_asset(db: Session, asset: Asset, user: User) -> bool:
     """Check if user can access the asset via any path.
 

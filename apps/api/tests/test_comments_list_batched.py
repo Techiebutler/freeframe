@@ -105,11 +105,30 @@ def test_batched_loads_guest_authors_and_skips_the_user_query():
         [guest],   # guests
     ])
 
-    result = _build_comment_responses_batched(ASSET, [parent], db)
+    result = _build_comment_responses_batched(ASSET, [parent], db, include_guest_email=True)
 
     assert result[0].author is None
     assert result[0].guest_author.name == "Guest Reviewer"
     assert result[0].guest_author.email == "g@example.com"
+
+
+def test_batched_leaves_the_guest_email_out_unless_asked():
+    """The share listing calls the builder without `include_guest_email`, and
+    everyone holding the link reads what it returns."""
+    guest_id = uuid.uuid4()
+    parent = SimpleNamespace(
+        id=uuid.uuid4(), asset_id=ASSET, version_id=VER, parent_id=None,
+        author_id=None, guest_author_id=guest_id,
+        timecode_start=None, timecode_end=None, body="hi", resolved=False,
+        visibility="public", created_at=NOW, updated_at=NOW,
+    )
+    guest = SimpleNamespace(id=guest_id, name="Guest Reviewer", email="g@example.com")
+    db = _mock_db([[parent], [], [], [], [guest]])
+
+    result = _build_comment_responses_batched(ASSET, [parent], db)
+
+    assert result[0].guest_author.name == "Guest Reviewer"
+    assert result[0].guest_author.email is None
 
 
 def test_batched_empty_top_level_returns_empty_without_querying():

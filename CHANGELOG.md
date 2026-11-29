@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Acting on a comment needs access to its asset at the time.** Editing, deleting, resolving or reacting to a comment, and adding or removing its attachments, now answer "Comment not found" to anyone who cannot open the comment's asset right now, its author included: someone who has left the project, whose share or share link has ended, or whose asset is in the trash. Nothing changes for anyone who can open the asset.
+- A response that includes a comment's replies now includes the same replies the caller's own comment list shows.
+- A share link's comment list names guests but no longer includes their email addresses, and a link with "Show all versions" off lists only the comments on the version it shows.
+- Notifications and every My Assets list (All, Mentioned, Assigned, Due soon and the rest) leave out assets the user can no longer open, and notifications about a deleted comment, or a comment on a deleted version, no longer appear.
+
 ## [1.23.0] - 2026-11-27
 
 ### Upgrade notes

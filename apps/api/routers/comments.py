@@ -20,6 +20,7 @@ from ..database import get_db
 from ..middleware.auth import get_current_user, get_optional_user, optional_bearer_scheme
 from ..middleware.share_auth import get_share_link
 from .share_verdicts import _refuse_stale_sign_in
+from .share import shown_versions
 from ..services import event_service
 from ..models.asset import Asset, AssetType, AssetVersion, MediaFile, ProcessingStatus
 from ..models.instance_branding import InstanceBranding
@@ -210,11 +211,69 @@ def _thread_starts_on_a_live_version(db: Session, comment: Comment) -> bool:
     ).first() is not None
 
 
+def _comment_is_listed(db: Session, comment: Comment) -> bool:
+    """Whether the asset's comment listing would show `comment` at all.
+
+    It does when the comment and every comment above it are live and on the
+    same asset (the listings hang a reply under its parent, and a deleted
+    parent takes its whole thread with it), and the thread begins on a version
+    that is not deleted. For a reader outside the listing that quotes a comment
+    by id, such as a notification's preview, so it never quotes one the
+    listing has stopped showing.
+    """
+    if comment.deleted_at is not None:
+        return False
+    chain = (
+        select(Comment.id, Comment.parent_id, Comment.asset_id, Comment.deleted_at)
+        .where(Comment.id == comment.id)
+        .cte("listed_chain", recursive=True)
+    )
+    chain = chain.union(
+        select(Comment.id, Comment.parent_id, Comment.asset_id, Comment.deleted_at)
+        .where(Comment.id == chain.c.parent_id)
+    )
+    broken = db.query(chain.c.id).filter(
+        (chain.c.deleted_at.isnot(None)) | (chain.c.asset_id != comment.asset_id)
+    ).first()
+    if broken is not None:
+        return False
+    return _thread_starts_on_a_live_version(db, comment)
+
+
 def _get_comment(db: Session, comment_id: uuid.UUID) -> Comment:
     comment = db.query(Comment).filter(Comment.id == comment_id, Comment.deleted_at.is_(None)).first()
     if not comment:
         raise HTTPException(status_code=404, detail="Comment not found")
     return comment
+
+
+def _get_reachable_comment(
+    db: Session, comment_id: uuid.UUID, current_user: User,
+) -> tuple[Comment, Asset]:
+    """The comment and its asset, for a caller who can reach that asset right now.
+
+    For every route that takes a bare comment id. Anyone else gets the 404 an
+    unknown id gets, the detail included, so the answer does not say whether
+    the comment exists. Writing a comment once is not a standing grant: an
+    author who has since been removed from the project, or whose share has
+    ended, is refused like anybody else. What they may do with a comment they
+    can still reach (edit it, delete it) is decided by the route after this.
+
+    A deleted project is still 404 "Project not found", before any of this, as
+    on every other route of a deleted project. A trashed asset is refused here
+    because `can_access_asset` looks at the project and not the asset.
+
+    Audited: this is the gate the request is let through on, so an
+    administrator's reach into a project they are not in is logged here.
+    """
+    comment = _get_comment(db, comment_id)
+    require_asset_project_live(db, comment.asset_id)
+    asset = db.query(Asset).filter(
+        Asset.id == comment.asset_id, Asset.deleted_at.is_(None),
+    ).first()
+    if asset is None or not can_access_asset_audited(db, asset, current_user):
+        raise HTTPException(status_code=404, detail="Comment not found")
+    return comment, asset
 
 
 def _build_attachment_response(attachment: CommentAttachment) -> AttachmentResponse:
@@ -258,61 +317,31 @@ def _build_comment_response(
     db: Session,
     current_user_id: uuid.UUID | None = None,
     depth: int = COMMENT_TREE_MAX_DEPTH,
+    *,
+    exclude_internal: bool = False,
+    include_guest_email: bool = False,
 ) -> CommentResponse:
-    annotation = db.query(Annotation).filter(Annotation.comment_id == comment.id).first()
-    replies_raw = []
-    if depth > 0:
-        replies_raw = db.query(Comment).filter(
-            Comment.parent_id == comment.id,
-            # A reply lives on the same asset as the comment it answers. Keying
-            # on parent_id alone rendered any row that merely claimed this
-            # parent, whatever asset it was filed under, so a comment written
-            # against an asset the author could reach appeared inside a thread
-            # on one they could not. The write path refuses that parent now, but
-            # this is what any row already committed is read back through.
-            Comment.asset_id == comment.asset_id,
-            Comment.deleted_at.is_(None),
-        ).order_by(Comment.created_at).all()
+    """One comment and the replies under it, built exactly as the listings build
+    a thread: by `_build_comment_responses_batched`, so a reply is in this
+    response only when the same caller's listing would show it.
 
-    # Load attachments
-    attachments_raw = db.query(CommentAttachment).filter(
-        CommentAttachment.comment_id == comment.id,
-    ).all()
-    attachments = [_build_attachment_response(a) for a in attachments_raw]
+    This used to walk the replies with a query of its own and no visibility
+    rule, so a response built here could carry replies that the caller's
+    listing leaves out. Two builders meant two rules; there is one now.
 
-    # Load reactions
-    reactions_raw = db.query(CommentReaction).filter(
-        CommentReaction.comment_id == comment.id,
-    ).all()
-    reactions = _build_reaction_responses(reactions_raw, current_user_id)
-
-    # Load author info
-    author_info = None
-    if comment.author_id:
-        author = db.query(User).filter(User.id == comment.author_id).first()
-        if author:
-            author_info = AuthorInfo(
-                id=author.id, name=author.name,
-                avatar_url=author.avatar_url, avatar_color=author.avatar_color,
-            )
-
-    guest_author_info = None
-    if comment.guest_author_id:
-        guest = db.query(GuestUser).filter(GuestUser.id == comment.guest_author_id).first()
-        if guest:
-            guest_author_info = GuestAuthorInfo(id=guest.id, name=guest.name, email=guest.email)
-
-    resp = CommentResponse.model_validate(comment)
-    resp.author = author_info
-    resp.guest_author = guest_author_info
-    resp.annotation = AnnotationResponse.model_validate(annotation) if annotation else None
-    resp.replies = [
-        _build_comment_response(r, db, current_user_id=current_user_id, depth=depth - 1)
-        for r in replies_raw
-    ]
-    resp.attachments = attachments
-    resp.reactions = reactions
-    return resp
+    `exclude_internal` and `include_guest_email` mean what they mean there: a
+    caller reading through a share link gets neither internal replies nor guest
+    emails, and nobody gets a guest's email unless the route says so.
+    """
+    return _build_comment_responses_batched(
+        comment.asset_id,
+        [comment],
+        db,
+        current_user_id=current_user_id,
+        max_depth=depth,
+        exclude_internal=exclude_internal,
+        include_guest_email=include_guest_email,
+    )[0]
 
 
 def _get_annotations_map(comment_ids: list[uuid.UUID], db: Session) -> dict:
@@ -330,6 +359,7 @@ def _build_comment_responses_batched(
     current_user_id: uuid.UUID | None = None,
     max_depth: int = COMMENT_TREE_MAX_DEPTH,
     exclude_internal: bool = False,
+    include_guest_email: bool = False,
 ) -> list[CommentResponse]:
     """Build the comment tree for `top_level` with a FIXED number of queries
     instead of one-per-comment. Field-for-field equivalent to calling
@@ -339,7 +369,11 @@ def _build_comment_responses_batched(
 
     exclude_internal drops visibility="internal" comments (and their whole subtree, since a
     reply to a team-only comment is team-only too) — set for guest/public callers so an
-    internal note never reaches a share link, no matter how deep in the thread it is."""
+    internal note never reaches a share link, no matter how deep in the thread it is.
+
+    include_guest_email puts a share-link guest's email on `guest_author`. Off unless
+    the route asks: a share link's own listing never does, because every guest on the
+    link would read every other guest's address."""
     if not top_level:
         return []
 
@@ -404,7 +438,10 @@ def _build_comment_responses_batched(
         )
         guest = guests.get(comment.guest_author_id) if comment.guest_author_id else None
         resp.guest_author = (
-            GuestAuthorInfo(id=guest.id, name=guest.name, email=guest.email)
+            GuestAuthorInfo(
+                id=guest.id, name=guest.name,
+                email=guest.email if include_guest_email else None,
+            )
             if guest else None
         )
         ann = annotations.get(comment.id)
@@ -524,7 +561,9 @@ def list_comments(
     if visibility and visibility in ("public", "internal"):
         query = query.filter(Comment.visibility == visibility)
     top_level = query.order_by(Comment.created_at).all()
-    return _build_comment_responses_batched(asset_id, top_level, db, current_user_id=current_user.id)
+    return _build_comment_responses_batched(
+        asset_id, top_level, db, current_user_id=current_user.id, include_guest_email=True,
+    )
 
 
 @router.post("/assets/{asset_id}/comments", response_model=CommentResponse, status_code=status.HTTP_201_CREATED)
@@ -617,7 +656,9 @@ def create_comment(
         "author": current_user.name,
     })
 
-    return _build_comment_response(comment, db, current_user_id=current_user.id)
+    return _build_comment_response(
+        comment, db, current_user_id=current_user.id, include_guest_email=True,
+    )
 
 
 @router.post("/assets/{asset_id}/comments/{comment_id}/replies", response_model=CommentResponse, status_code=status.HTTP_201_CREATED)
@@ -684,7 +725,9 @@ def reply_to_comment(
         "author": current_user.name,
     })
 
-    return _build_comment_response(reply, db, current_user_id=current_user.id)
+    return _build_comment_response(
+        reply, db, current_user_id=current_user.id, include_guest_email=True,
+    )
 
 
 def _require_comment_moderator(db: Session, asset, current_user: User, refusal: str) -> None:
@@ -716,20 +759,17 @@ def update_comment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = db.query(Comment).filter(Comment.id == comment_id, Comment.deleted_at.is_(None)).first()
-    if not comment:
-        raise HTTPException(status_code=404, detail="Comment not found")
-    # The author gets past with no access check, so this is what closes a deleted project.
-    require_asset_project_live(db, comment.asset_id)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
     # Allow comment owner or project owner to edit
     if comment.author_id != current_user.id:
-        asset = _get_asset(db, comment.asset_id)
         _require_comment_moderator(db, asset, current_user, "Can only edit your own comments")
     comment.body = body.body
     comment.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(comment)
-    return _build_comment_response(comment, db, current_user_id=current_user.id)
+    return _build_comment_response(
+        comment, db, current_user_id=current_user.id, include_guest_email=True,
+    )
 
 
 @router.delete("/comments/{comment_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -738,14 +778,9 @@ def delete_comment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = db.query(Comment).filter(Comment.id == comment_id, Comment.deleted_at.is_(None)).first()
-    if not comment:
-        raise HTTPException(status_code=404, detail="Comment not found")
-    # The author gets past with no access check, so this is what closes a deleted project.
-    require_asset_project_live(db, comment.asset_id)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
     # Allow comment owner or project owner to delete
     if comment.author_id != current_user.id:
-        asset = _get_asset(db, comment.asset_id)
         _require_comment_moderator(db, asset, current_user, "Can only delete your own comments")
     comment.deleted_at = datetime.now(timezone.utc)
     db.commit()
@@ -757,11 +792,7 @@ def resolve_comment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = db.query(Comment).filter(Comment.id == comment_id, Comment.deleted_at.is_(None)).first()
-    if not comment:
-        raise HTTPException(status_code=404, detail="Comment not found")
-    asset = _get_asset(db, comment.asset_id)
-    require_asset_access(db, asset, current_user)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
     comment.resolved = not comment.resolved
     db.commit()
     db.refresh(comment)
@@ -773,7 +804,9 @@ def resolve_comment(
         "resolved": comment.resolved,
     })
 
-    return _build_comment_response(comment, db, current_user_id=current_user.id)
+    return _build_comment_response(
+        comment, db, current_user_id=current_user.id, include_guest_email=True,
+    )
 
 
 # ── Attachments ────────────────────────────────────────────────────────────────
@@ -789,9 +822,7 @@ def create_attachment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = _get_comment(db, comment_id)
-    asset = _get_asset(db, comment.asset_id)
-    require_asset_access(db, asset, current_user)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
 
     # Sanitize the filename so it cannot break the S3 key or the presigned
     # URL. S3 flattens path separators, so this isn't traversal — but
@@ -842,9 +873,7 @@ def delete_attachment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = _get_comment(db, comment_id)
-    asset = _get_asset(db, comment.asset_id)
-    require_asset_project_live(db, asset.id)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
 
     attachment = db.query(CommentAttachment).filter(
         CommentAttachment.id == attachment_id,
@@ -888,9 +917,7 @@ def toggle_reaction(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = _get_comment(db, comment_id)
-    asset = _get_asset(db, comment.asset_id)
-    require_asset_access(db, asset, current_user)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
 
     existing = db.query(CommentReaction).filter(
         CommentReaction.comment_id == comment_id,
@@ -917,9 +944,7 @@ def list_reactions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    comment = _get_comment(db, comment_id)
-    asset = _get_asset(db, comment.asset_id)
-    require_asset_access(db, asset, current_user)
+    comment, asset = _get_reachable_comment(db, comment_id, current_user)
 
     reactions_raw = db.query(CommentReaction).filter(
         CommentReaction.comment_id == comment_id,
@@ -1201,9 +1226,19 @@ def list_share_comments(
     )
     if version_id:
         query = query.filter(Comment.version_id == version_id)
+    # A link with "Show all versions" off shows one version, the latest ready one,
+    # and its media routes serve nothing older, so its comments are that version's
+    # alone. Asking for another version gets nothing rather than that version's
+    # thread. Left alone when the flag is on, so a link that shows every version
+    # lists every version's comments as it always has.
+    if not link.show_versions:
+        query = query.filter(
+            Comment.version_id.in_([v.id for v in shown_versions(db, link, asset)])
+        )
     top_level = query.order_by(Comment.created_at).all()
 
     # Batched build (fixed query count) — guests have no user, so no current_user_id.
+    # No guest emails: everyone holding the link reads this listing.
     return _build_comment_responses_batched(asset_id, top_level, db, exclude_internal=True)
 
 
@@ -1385,4 +1420,5 @@ def guest_comment(
         "author": actor_name or "Guest",
     })
 
-    return _build_comment_response(comment, db)
+    # Built as the share listing builds it: what this caller reads through the link.
+    return _build_comment_response(comment, db, exclude_internal=True)

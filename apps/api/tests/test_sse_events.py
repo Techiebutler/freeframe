@@ -232,12 +232,8 @@ def test_resolve_comment_publishes_the_resulting_state():
     user = SimpleNamespace(id=uuid.uuid4(), name="Alice")
 
     db = MagicMock()
-    db.query.return_value = db
-    db.filter.return_value = db
-    db.first.return_value = comment
 
-    with patch.object(comments_router, "_get_asset", return_value=asset), \
-         patch.object(comments_router, "require_asset_access"), \
+    with patch.object(comments_router, "_get_reachable_comment", return_value=(comment, asset)), \
          patch.object(comments_router, "_build_comment_response", return_value={}), \
          patch.object(comments_router.event_service, "publish_sync") as pub:
         comments_router.resolve_comment(comment_id, db=db, current_user=user)

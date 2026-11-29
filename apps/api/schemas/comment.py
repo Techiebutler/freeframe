@@ -100,7 +100,9 @@ class AuthorInfo(BaseModel):
 class GuestAuthorInfo(BaseModel):
     id: uuid.UUID
     name: str
-    email: str
+    # Only on routes gated on asset access. A share link's own responses leave it
+    # out: everyone holding the link would read every guest's address.
+    email: Optional[str] = None
 
 # ── Comments ───────────────────────────────────────────────────────────────────
 

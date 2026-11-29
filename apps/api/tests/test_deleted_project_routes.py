@@ -225,16 +225,18 @@ ROUTES = [
      lambda w: {"body": "edited"}, GONE),
     ("comment-delete-author", "editor", "DELETE", lambda w: f"/comments/{w.comment.id}", None, GONE),
     ("comment-delete-owner", "owner", "DELETE", lambda w: f"/comments/{w.comment.id}", None, GONE),
-    ("comment-resolve", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/resolve", None, NO_ACCESS),
+    # Every route that takes a bare comment id answers a deleted project the same
+    # way, before it looks at who is asking.
+    ("comment-resolve", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/resolve", None, GONE),
     ("comment-attachment-create", "editor", "POST", lambda w: f"/comments/{w.comment.id}/attachments",
-     lambda w: {"file_name": "y.png", "file_size": 10, "content_type": "image/png"}, NO_ACCESS),
+     lambda w: {"file_name": "y.png", "file_size": 10, "content_type": "image/png"}, GONE),
     ("comment-attachment-delete-author", "editor", "DELETE",
      lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, GONE),
     ("comment-attachment-delete-owner", "owner", "DELETE",
      lambda w: f"/comments/{w.comment.id}/attachments/{w.attachment.id}", None, GONE),
     ("comment-react", "viewer", "POST", lambda w: f"/comments/{w.comment.id}/react",
-     lambda w: {"emoji": "+1"}, NO_ACCESS),
-    ("comment-reactions", "viewer", "GET", lambda w: f"/comments/{w.comment.id}/reactions", None, NO_ACCESS),
+     lambda w: {"emoji": "+1"}, GONE),
+    ("comment-reactions", "viewer", "GET", lambda w: f"/comments/{w.comment.id}/reactions", None, GONE),
     # upload (the owner started it)
     ("upload-presign-part", "owner", "POST", lambda w: "/upload/presign-part",
      lambda w: _upload_body(w, part_number=1), GONE),
@@ -404,14 +406,17 @@ def test_aborting_an_assembled_upload_never_promotes_it_into_a_deleted_project(c
 
 
 def _notify_everyone(db, w):
-    """A comment notification on asset A for each person who could see it."""
+    """A comment notification on asset A for each person who could see it.
+
+    Not `w.creator`: they created a different asset and cannot open A, and the
+    listing only shows a notification about an asset its reader can open."""
     from apps.api.models.activity import Notification, NotificationType
     from apps.api.models.comment import Comment
 
     comment = Comment(asset_id=w.A.id, version_id=w.versions[w.A.id].id,
                       author_id=w.owner.id, body="secret-note")
     db.add(comment); db.flush()
-    people = (w.editor, w.viewer, w.direct, w.creator)
+    people = (w.editor, w.viewer, w.direct)
     for u in people:
         db.add(Notification(user_id=u.id, type=NotificationType.comment,
                             asset_id=w.A.id, comment_id=comment.id))
