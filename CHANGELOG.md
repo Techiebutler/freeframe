@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.23.1] - 2026-11-29
+
+Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.
+
+### Security
+- **Acting on a comment needs access to its asset at the time.** Editing, deleting, resolving or reacting to a comment, and adding or removing its attachments, now answer "Comment not found" to anyone who cannot open the comment's asset right now, its author included: someone who has left the project, whose share or share link has ended, or whose asset is in the trash. Nothing changes for anyone who can open the asset.
+- A response that includes a comment's replies now includes the same replies the caller's own comment list shows.
+- A comment the comment list no longer shows, because its thread starts on a deleted version or sits under a deleted comment, can no longer be edited, deleted, resolved, reacted to, given attachments or replied to by id. These requests answer "Comment not found", as they do for an unknown id.
+- The comment export leaves out replies under a deleted comment, as the comment list does.
+- The same comment requests answer "Comment not found" for a comment in a deleted project, where they answered "Project not found" before, so the answer is the same as for an unknown id.
+- A share link's comment list names guests but no longer includes their email addresses, and a link with "Show all versions" off lists only the comments on the version it shows.
+- Notifications and every My Assets list (All, Mentioned, Assigned, Due soon and the rest) leave out assets the user can no longer open, and notifications about a deleted comment, or a comment on a deleted version, no longer appear.
+
 ## [1.23.0] - 2026-11-27
 
 ### Upgrade notes

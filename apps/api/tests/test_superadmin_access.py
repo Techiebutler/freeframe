@@ -771,14 +771,21 @@ def test_only_a_superadmin_moderates_a_comment_and_an_attachment_they_do_not_own
         if checks_attachment else None
     )
     if not is_admin:
-        assert edited.status_code == 403
-        assert edited.json()["detail"] == "Can only edit your own comments"
-        if dropped is not None:
-            assert dropped.status_code == 403
-            assert dropped.json()["detail"] == "Not authorized to delete this attachment"
         removed = client.delete(f"/comments/{comment.id}")
-        assert removed.status_code == 403
-        assert removed.json()["detail"] == "Can only delete your own comments"
+        if role is None:
+            # Not in the project at all, so the comment is not theirs to see:
+            # the same 404 as an unknown id, not a refusal that confirms it.
+            for r in (edited, removed):
+                assert r.status_code == 404
+                assert r.json()["detail"] == "Comment not found"
+        else:
+            assert edited.status_code == 403
+            assert edited.json()["detail"] == "Can only edit your own comments"
+            if dropped is not None:
+                assert dropped.status_code == 403
+                assert dropped.json()["detail"] == "Not authorized to delete this attachment"
+            assert removed.status_code == 403
+            assert removed.json()["detail"] == "Can only delete your own comments"
         seed.db.refresh(comment)
         assert comment.body == "theirs"
         assert comment.deleted_at is None

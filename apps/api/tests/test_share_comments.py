@@ -30,7 +30,7 @@ def test_post_share_comment_identity(client, mock_db, test_user, monkeypatch, ca
          patch("apps.api.routers.comments.validate_asset_in_share"), \
          patch("apps.api.routers.comments.resolve_guest", return_value=guest) as resolve_guest, \
          patch("apps.api.routers.comments.event_service.publish_sync") as publish, \
-         patch("apps.api.routers.comments._build_comment_response", side_effect=lambda comment, db: comment):
+         patch("apps.api.routers.comments._build_comment_response", side_effect=lambda comment, db, **kw: comment):
         headers = {}
         payload = {"body": "Looks good", "version_id": str(version_id)}
         if caller == "member":

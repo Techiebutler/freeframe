@@ -363,7 +363,8 @@ export interface CommentAuthor {
 export interface GuestAuthor {
   id: string;
   name: string;
-  email?: string;
+  // Null on a share link's responses; only routes behind asset access carry it.
+  email?: string | null;
 }
 
 export interface Comment {

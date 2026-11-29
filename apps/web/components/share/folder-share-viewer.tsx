@@ -375,7 +375,7 @@ export interface GuestComment {
   guest_email: string
   author_name?: string
   author?: { id: string; name: string; avatar_url?: string | null; avatar_color?: string | null } | null
-  guest_author?: { id: string; name: string; email: string } | null
+  guest_author?: { id: string; name: string; email?: string | null } | null
   created_at: string
   timecode_start?: number | null
   replies?: GuestComment[]

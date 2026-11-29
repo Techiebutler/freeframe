@@ -16,6 +16,7 @@ from ..models.comment import Comment
 from ..schemas.asset import AssetResponse, NotificationResponse
 from ..routers.assets import _build_asset_response, _build_asset_responses_bulk
 from ..services.search import escape_like
+from ..services.permissions import accessible_asset_clause
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -98,6 +99,11 @@ def list_my_assets(
 
     # Nothing from a project in the trash, whichever filter found it.
     query = query.join(Project, Project.id == Asset.project_id).filter(Project.deleted_at.is_(None))
+    # And nothing the user can no longer open, whichever filter found it. Being
+    # mentioned on an asset, or assigned to it, is a record of the past and not a
+    # way in: once someone has left the project or their share has ended, the
+    # asset leaves these lists with it, as it does GET /assets/{id}.
+    query = query.filter(accessible_asset_clause(current_user))
 
     # Apply search filter
     if q and q.strip():
