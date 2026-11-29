@@ -182,3 +182,12 @@ def test_a_listed_mention_keeps_its_asset_beside_a_hidden_one(client, db, w, hid
     assert _delete(client, w, w.v2).status_code == 200
 
     assert _mentioned(client, w) == sorted([str(w.A.id), str(w.B.id)])
+
+
+# ── deep link ────────────────────────────────────────────────────────────────
+
+def test_the_comment_deep_link_route_is_gone():
+    """It built `/assets/{id}?comment=`, a page the web app does not serve and a
+    parameter the review page does not read, and nothing called it."""
+    from apps.api.main import app
+    assert "/assets/{asset_id}/comments/{comment_id}/link" not in app.openapi()["paths"]

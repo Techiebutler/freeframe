@@ -15,7 +15,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..config import settings
 from ..database import get_db
 from ..middleware.auth import get_current_user, get_optional_user, optional_bearer_scheme
 from ..middleware.share_auth import get_share_link
@@ -962,30 +961,6 @@ def list_reactions(
         CommentReaction.comment_id == comment_id,
     ).all()
     return _build_reaction_responses(reactions_raw, current_user.id)
-
-
-# ── Deep link ──────────────────────────────────────────────────────────────────
-
-@router.get("/assets/{asset_id}/comments/{comment_id}/link")
-def comment_deep_link(
-    asset_id: uuid.UUID,
-    comment_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    asset = _get_asset(db, asset_id)
-    require_asset_access(db, asset, current_user)
-    # Verify comment belongs to this asset
-    comment = db.query(Comment).filter(
-        Comment.id == comment_id,
-        Comment.asset_id == asset_id,
-        Comment.deleted_at.is_(None),
-    ).first()
-    if not comment:
-        raise HTTPException(status_code=404, detail="Comment not found")
-
-    url = f"{settings.frontend_url}/assets/{asset_id}?comment={comment_id}"
-    return {"url": url}
 
 
 def _no_markers_reason(rows: list, include_resolved: bool) -> str:
