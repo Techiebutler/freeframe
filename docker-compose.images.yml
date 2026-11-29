@@ -23,16 +23,16 @@
 
 services:
   api:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   worker:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   email_worker:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   webhook_worker:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   maintenance_worker:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   beat:
-    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-api:${FREEFRAME_VERSION:-1.23.0}
   web:
-    image: ghcr.io/techiebutler/freeframe-web:${FREEFRAME_VERSION:-1.22.2}
+    image: ghcr.io/techiebutler/freeframe-web:${FREEFRAME_VERSION:-1.23.0}

@@ -993,11 +993,18 @@ registered task routes somewhere no compose worker consumes.
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec postgres \
   pg_dump -U freeframe freeframe | gzip > backup_$(date +%Y%m%d_%H%M%S).sql.gz
 
-# Restore from backup
+# Restore from backup: stop everything, start only Postgres, recreate the database empty, restore, start
+docker compose --env-file .env.prod -f docker-compose.prod.yml stop
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d postgres
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec -T postgres dropdb -U freeframe --force freeframe
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec -T postgres createdb -U freeframe freeframe
 gunzip -c backup_20260403_120000.sql.gz | \
   docker compose --env-file .env.prod -f docker-compose.prod.yml exec -T postgres \
-  psql -U freeframe freeframe
+  psql -v ON_ERROR_STOP=1 -U freeframe freeframe
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
 ```
+
+Restore into an empty database, as above. Restoring on top of the existing one exits without complaint but leaves a mix of both that the API may refuse to start on. Give every command the same `-f` files you start FreeFrame with (for example `-f docker-compose.images.yml`). The installer's `sudo freeframe restore` does all of this for you.
 
 ### Automated Daily Backups
 
@@ -1046,11 +1053,11 @@ cd freeframe
 
 Download `docker-compose.https.yml` and `docker-compose.storage.yml` again too if you use them, and keep their `-f` flags in both commands. If you set `FREEFRAME_VERSION` in `.env.prod`, change it to the version you want (or remove it to follow the downloaded file). Keep your own changes in an extra `-f` file rather than editing the downloaded ones, so downloading again does not overwrite them.
 
-**Building from source** (unchanged):
+**Building from source** (unchanged), on a clone of the `stable` branch:
 
 ```bash
 cd freeframe
-git pull origin main
+git pull
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
 
@@ -1153,10 +1160,7 @@ SELECT pg_size_pretty(sum(mf.file_size_bytes))                   AS originals_co
 
 **2. Upgrade, with the maintenance worker recreated alongside the API.** The backfill is a new Celery task on the `maintenance` queue, and a worker still running the old code does not know it: the worker rejects a queued backfill and that run is lost, and recreating the worker afterwards does not bring it back. If you triggered it too early, trigger it again once the worker is recreated.
 
-```bash
-git pull origin main
-docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
-```
+Update as described in [Updating](#updating): with the published images, download the compose files again, then `pull` and `up -d`; from source, `git pull` on your `stable` clone and `up -d --build`. Either way `up -d` recreates every changed service together, the maintenance worker with the API.
 
 The migration (`f4b9c2a7d105`) adds a nullable `media_files.derived_size_bytes` and a unique constraint on `media_files.version_id`. It runs in one transaction, so if your database somehow holds two media files for one version it names them, changes nothing at all and tells you which row to keep.
 
@@ -1181,7 +1185,7 @@ curl -fsS https://your-freeframe.example/api/admin/storage \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-A 202 means enqueued, not finished, and calling it twice does not run it twice. Read the overview again until `unmeasured_files` reaches 0. Without the API, the same three numbers from `psql`:
+A 202 means enqueued, not finished. Calling it again is harmless: two runs never overlap, and a run only measures what is still unmeasured. Read the overview again until `unmeasured_files` reaches 0. Without the API, the same three numbers from `psql`:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec postgres \
@@ -1211,7 +1215,28 @@ How much the transcode output adds depends entirely on your media. Measured on 1
 2. **Backup the database** — `pg_dump` before updating (see [Backups](#backups))
 3. **Pull and rebuild**: published images: download the compose files again, then `docker compose pull && docker compose up -d`; from source: `git pull && docker compose up -d --build`
 4. **Verify** — check `/health`, test login, spot-check a share link
-5. **Rollback if needed**: published images: set `FREEFRAME_VERSION=1.x.x` in `.env.prod` (no leading `v`), then `docker compose pull && docker compose up -d`; from source: `git checkout v1.x.x && docker compose up -d --build`
+5. **Rollback if needed**: put the database back first when the new release added migrations (see [Rolling back to an earlier release](#rolling-back-to-an-earlier-release)), then, with published images, set `FREEFRAME_VERSION=1.x.x` in `.env.prod` (no leading `v`) and `docker compose pull && docker compose up -d`; from source: `git checkout v1.x.x && docker compose up -d --build`
+
+### Rolling back to an earlier release
+
+An older API does not start on a database that a newer release has migrated: it stops with `Can't locate revision identified by '...'`. Put the database back first, in one of two ways.
+
+**Restore the backup you took before upgrading.** Follow [Database Backup](#database-backup): stop everything, recreate the database empty, restore, then set `FREEFRAME_VERSION` (or check out the older tag) and start. Anything written since the upgrade is lost.
+
+**Or migrate the database down while still on the new release.** This keeps what was written since the upgrade, minus what the older release cannot hold. For v1.23.x back to v1.22.x:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-deps api \
+  sh -c "cd /workspace/apps/api && alembic downgrade c5d1f3a7b9e2"
+```
+
+Give it the same `-f` files you start FreeFrame with, then set `FREEFRAME_VERSION=1.22.2` (or check out `v1.22.2`) and `up -d`. Going from v1.23.x to v1.22.x this deletes verdicts given by share-link visitors, turns Changes needed into Rejected, and drops short share codes, so `/s/` links stop working.
+
+Either way:
+
+- Files reclaimed after the upgrade (Empty trash, Delete permanently, the retention collector) are gone from the bucket and do not come back with the database. If you may need to roll back, hold off reclaiming until the upgrade has settled, or restore the bucket from its own backup too.
+- Over HTTPS everyone signs in again, because an older web app does not read the newer sign-in cookie.
+- With the installer, `sudo freeframe rollback` covers only an update that did not come up. After a successful update it says there is nothing to roll back, and going back is not automated yet; keep the backup the update took (listed by `sudo freeframe restore`).
 
 ---
 
