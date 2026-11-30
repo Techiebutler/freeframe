@@ -29,6 +29,7 @@ from ..schemas.upload import (
     ALLOWED_MIME_TYPES, mime_to_asset_type,
 )
 from ..services.storage import choose_part_size, upload_guard_error
+from ..services.playback import original_stream_source
 from ..services.restore_rules import RESTORABLE_STATUSES, version_comes_back
 from ..services.versions import UNVIEWABLE_STATUSES, next_version_number
 from ..services.s3_service import create_multipart_upload
@@ -591,6 +592,7 @@ def get_stream_url(
 ):
     asset, media_file = _ready_media_file(db, asset_id, version_id, current_user)
 
+    original = None
     if download:
         # A download needs one file, and the ladder is segments. With no choice
         # made this is the MP4 remuxed from the top rung: it is what the reviewer
@@ -611,16 +613,20 @@ def get_stream_url(
                 version_in_name(ready_versions(db, asset.id), media_file.version_id),
             ),
         )
-    elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
-        # Route through the HLS proxy so the master playlist, variant
-        # playlists, and .ts segments all get served via short-lived
-        # presigned URLs — the S3 bucket can stay fully private. (#51)
-        token = create_hls_token(media_file.s3_key_processed)
-        url = f"/stream/hls/master.m3u8?token={token}"
     else:
-        url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
+        # The original is a playback option, never a download shortcut: the
+        # policy and the switch that decide are this caller's alone.
+        original = original_stream_source(db, asset, media_file, current_user)
+        if asset.asset_type == AssetType.video and media_file.s3_key_processed:
+            # Route through the HLS proxy so the master playlist, variant
+            # playlists, and .ts segments all get served via short-lived
+            # presigned URLs — the S3 bucket can stay fully private. (#51)
+            token = create_hls_token(media_file.s3_key_processed)
+            url = f"/stream/hls/master.m3u8?token={token}"
+        else:
+            url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
 
-    return StreamUrlResponse(url=url, asset_type=asset.asset_type)
+    return StreamUrlResponse(url=url, asset_type=asset.asset_type, original=original)
 
 
 @router.get("/assets/{asset_id}/downloads", response_model=list[DownloadOption])

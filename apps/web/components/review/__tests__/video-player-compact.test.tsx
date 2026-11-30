@@ -13,6 +13,10 @@ const quality = vi.hoisted(() => ({
   set: vi.fn(),
 }))
 const player = vi.hoisted(() => ({ togglePlay: vi.fn() }))
+const originalPlayback = vi.hoisted(() => ({
+  state: 'idle' as 'idle' | 'probing' | 'playable' | 'unplayable',
+  source: 'hls' as 'hls' | 'original',
+}))
 
 vi.mock('@/hooks/use-video-player', () => ({
   useVideoPlayer: () => ({
@@ -20,6 +24,7 @@ vi.mock('@/hooks/use-video-player', () => ({
     isPlaying: false, currentTime: 0, duration: 100, buffered: 0,
     volume: 1, isMuted: false, playbackRate: 1,
     qualityLevels: quality.levels, currentQuality: quality.current, selectedQuality: quality.selected, isLoading: false, isFullscreen: false, error: null,
+    activeSource: originalPlayback.source, originalState: originalPlayback.state, bandwidthEstimate: null,
     pause: () => {}, togglePlay: player.togglePlay, seek: () => {}, setPlaybackRate: () => {},
     setQuality: quality.set, setVolume: () => {}, toggleMute: () => {}, toggleFullscreen: () => {},
   }),
@@ -55,6 +60,8 @@ afterEach(() => {
   quality.levels = []
   quality.current = -1
   quality.selected = -1
+  originalPlayback.state = 'idle'
+  originalPlayback.source = 'hls'
 })
 
 const props = { assetId: 'a1', versionId: 'v1', comments: [], initialStreamUrl: 'x.m3u8' } as unknown as React.ComponentProps<typeof VideoPlayer>
@@ -216,6 +223,37 @@ describe('the quality selector', () => {
 
     fireEvent.click(screen.getByLabelText('More controls'))
     expect(screen.queryByRole('button', { name: /^Quality/ })).toBeNull()
+  })
+
+  it('offers Original above the rungs when the browser can play it', () => {
+    quality.levels = ladder
+    originalPlayback.state = 'playable'
+    stubWidth(360)
+    render(<VideoPlayer {...props} />)
+
+    fireEvent.click(screen.getByLabelText('More controls'))
+    fireEvent.click(screen.getByRole('button', { name: /^Quality/ }))
+
+    expect(
+      screen.getByLabelText('Quality Original').className.split(/\s+/),
+    ).toContain('h-11')
+    fireEvent.click(screen.getByLabelText('Quality Original'))
+    expect(quality.set).toHaveBeenCalledWith(-2)
+  })
+
+  it('keeps Auto as the choice while Auto is playing the original', () => {
+    quality.levels = ladder
+    quality.selected = -1
+    quality.current = 1
+    originalPlayback.state = 'playable'
+    originalPlayback.source = 'original'
+    stubWidth(1024)
+    render(<VideoPlayer {...props} />)
+
+    const select = screen.getByRole('combobox', { name: 'Quality' }) as HTMLSelectElement
+    expect(select.value).toBe('-1')
+    expect(select.selectedOptions[0].textContent).toBe('Auto (Original)')
+    expect(screen.getByRole('option', { name: 'Original' })).toBeTruthy()
   })
 })
 

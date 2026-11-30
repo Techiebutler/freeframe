@@ -4,6 +4,14 @@ import Hls, { type Level } from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useReviewStore } from '@/stores/review-store'
 import { hlsStartConfig, saveBandwidth } from '@/lib/hls-bandwidth'
+import {
+  AUTO_QUALITY,
+  ORIGINAL_QUALITY,
+  linkCanCarryOriginal,
+  prefersReducedData,
+  probeOriginalPlayable,
+  type OriginalSource,
+} from '@/lib/original-playback'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -13,6 +21,15 @@ export interface QualityLevel {
   bitrate: number
   label: string
 }
+
+/** Which file the element is showing: the HLS ladder or the uploaded master. */
+export type PlaybackSource = 'hls' | 'original'
+
+/**
+ * The browser probe's answer. `probing` and `playable` both mean the menu may
+ * put Original on offer; `unplayable` means this browser cannot decode it.
+ */
+export type OriginalPlaybackState = 'idle' | 'probing' | 'playable' | 'unplayable'
 
 export interface VideoPlayerControls {
   play: () => void
@@ -40,6 +57,12 @@ export interface VideoPlayerState {
   isLoading: boolean
   isFullscreen: boolean
   error: string | null
+  /** Which file is actually playing. */
+  activeSource: PlaybackSource
+  /** What the browser probe said about the original. */
+  originalState: OriginalPlaybackState
+  /** hls.js's last measured throughput, in bits per second. */
+  bandwidthEstimate: number | null
 }
 
 export interface UseVideoPlayerReturn extends VideoPlayerControls, VideoPlayerState {
@@ -52,13 +75,26 @@ export interface UseVideoPlayerReturn extends VideoPlayerControls, VideoPlayerSt
 export interface UseVideoPlayerOptions {
   /** Compare panes: don't touch global review-store signals (seekTarget/playheadTime/activeAnnotation). */
   detached?: boolean
+  /**
+   * The uploaded file, when the server says this caller may have it.
+   * Whether it plays is decided here: codec support by the browser's own
+   * probe, connection speed by hls.js's measurement.
+   */
+  original?: OriginalSource | null
 }
+
+// Long enough that a normal buffer refill is not a failure, short enough that a
+// link which cannot carry the master falls back to the ladder without feeling
+// broken. The fallback has to re-attach the ladder, so it costs a short
+// rebuffer rather than a seek; it is still better than a permanent spinner.
+const ORIGINAL_STALL_TIMEOUT_MS = 6000
 
 export function useVideoPlayer(
   src: string | null,
   options?: UseVideoPlayerOptions,
 ): UseVideoPlayerReturn {
   const detached = options?.detached === true
+  const original = options?.original ?? null
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const syncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -96,6 +132,24 @@ export function useVideoPlayer(
   const [isLoading, setIsLoading] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [activeSource, setActiveSource] = useState<PlaybackSource>('hls')
+  const [originalState, setOriginalState] = useState<OriginalPlaybackState>('idle')
+  const [bandwidthEstimate, setBandwidthEstimate] = useState<number | null>(null)
+
+  // Where playback resumes when the element is pointed at a different file.
+  // A quality switch must not send the viewer back to the beginning; a version
+  // change must, and clears this by never setting it.
+  const resumeRef = useRef<{ time: number; playing: boolean; rate: number } | null>(null)
+  // Automatic upgrades stop after one failed attempt. The menu can still force
+  // Original again; only the "decide for the viewer" path gives up.
+  const originalFailedRef = useRef(false)
+  const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The effect callbacks close over `activeSource`; the timer and the event
+  // handlers need the value as it is when they fire, not when they were built.
+  const activeSourceRef = useRef<PlaybackSource>('hls')
+  // A rung the viewer picked while the original was playing. The HLS instance
+  // does not exist then, so it is applied when the new manifest is parsed.
+  const pendingLevelRef = useRef<number | null>(null)
 
   // Ends the current intent to play: disarms an armed retry and invalidates a
   // play() that has not settled yet. Removes the listener from the element the
@@ -108,6 +162,87 @@ export function useVideoPlayer(
     playRetryRef.current = null
     armed.video.removeEventListener('canplay', armed.onCanPlay)
   }, [])
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current === null) return
+    clearTimeout(stallTimerRef.current)
+    stallTimerRef.current = null
+  }, [])
+
+  // Point the element at the other file without losing where the viewer was.
+  // The media effect tears down whichever player was attached and builds the
+  // other one; `resumeRef` is what makes that a quality switch rather than a
+  // restart.
+  const switchSource = useCallback((next: PlaybackSource) => {
+    if (activeSourceRef.current === next) return
+    const video = videoRef.current
+    if (video) {
+      resumeRef.current = {
+        time: video.currentTime,
+        playing: !video.paused,
+        rate: video.playbackRate,
+      }
+    }
+    clearStallTimer()
+    activeSourceRef.current = next
+    setActiveSource(next)
+  }, [clearStallTimer])
+
+  // A master that cannot keep up is a quality decision, not an error: fall
+  // back to the ladder at the same position and stop auto-upgrading this
+  // playback. The menu can still retry it.
+  const fallBackToHls = useCallback(() => {
+    originalFailedRef.current = true
+    pendingLevelRef.current = null
+    setSelectedQuality(AUTO_QUALITY)
+    switchSource('hls')
+  }, [switchSource])
+
+  // Ask the browser once per file whether it can decode the original, and
+  // reset the playback to the ladder whenever the offered file changes (a new
+  // version). The probe runs beside normal HLS playback, so it costs no delay.
+  useEffect(() => {
+    originalFailedRef.current = false
+    pendingLevelRef.current = null
+    activeSourceRef.current = 'hls'
+    setActiveSource('hls')
+    setSelectedQuality(AUTO_QUALITY)
+    setBandwidthEstimate(null)
+    setOriginalState('idle')
+
+    if (!original?.url) return
+    if (prefersReducedData()) {
+      setOriginalState('unplayable')
+      return
+    }
+
+    let ignore = false
+    setOriginalState('probing')
+    probeOriginalPlayable(original.url).then((playable) => {
+      if (!ignore) setOriginalState(playable ? 'playable' : 'unplayable')
+    })
+    return () => {
+      ignore = true
+    }
+  }, [original?.url])
+
+  // The automatic half of the feature: once the browser has proved it can play
+  // the file and hls.js has measured enough throughput, move to it. Left to
+  // Auto only -- a chosen rung is the viewer's decision, and a pause means
+  // there is no current bandwidth to judge.
+  useEffect(() => {
+    if (detached) return
+    if (!original || originalState !== 'playable') return
+    if (activeSource !== 'hls') return
+    if (selectedQuality !== AUTO_QUALITY) return
+    if (originalFailedRef.current) return
+    if (!isPlaying) return
+    if (!linkCanCarryOriginal(bandwidthEstimate, original)) return
+    switchSource('original')
+  }, [
+    detached, original, originalState, activeSource, selectedQuality,
+    isPlaying, bandwidthEstimate, switchSource,
+  ])
 
   // Sync playhead to store at ~4fps to avoid excessive re-renders
   useEffect(() => {
@@ -232,7 +367,8 @@ export function useVideoPlayer(
   // HLS + video element setup
   useEffect(() => {
     const video = videoRef.current
-    if (!video || !src) return
+    const playbackSrc = activeSource === 'original' && original?.url ? original.url : src
+    if (!video || !playbackSrc) return
 
     setError(null)
     setIsLoading(true)
@@ -241,6 +377,23 @@ export function useVideoPlayer(
       video.playbackRate = playbackRateRef.current
       setDuration(video.duration)
       setIsLoading(false)
+      // A quality switch resumes where the other file left off. A version
+      // change never set this, so it still starts at the beginning.
+      const resume = resumeRef.current
+      if (resume) {
+        resumeRef.current = null
+        const target = Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(resume.time, video.duration)
+          : resume.time
+        if (target > 0) video.currentTime = target
+        video.playbackRate = resume.rate
+        if (resume.playing) {
+          video.play().catch(() => {
+            // The gesture that started the previous file still covers this
+            // one; a rejection here means the viewer paused during the swap.
+          })
+        }
+      }
     }
 
     const onTimeUpdate = () => {
@@ -270,8 +423,23 @@ export function useVideoPlayer(
       setIsPlaying(false)
       setCurrentTime(video.currentTime)
       if (!detached) setPlayheadTime(video.currentTime)
+      clearStallTimer()
     }
-    const onWaiting = () => setIsLoading(true)
+    const onWaiting = () => {
+      setIsLoading(true)
+      // Only the original can be "too slow": the ladder is already chosen to
+      // fit the link. A timer that is cleared by arriving bytes cannot tell a
+      // refill from a trickle, so it is armed once and judged at the end by
+      // how far playback actually moved.
+      if (activeSourceRef.current !== 'original' || stallTimerRef.current !== null) return
+      const stalledAt = video.currentTime
+      stallTimerRef.current = setTimeout(() => {
+        stallTimerRef.current = null
+        if (activeSourceRef.current !== 'original') return
+        if (video.currentTime > stalledAt + 0.5) return
+        fallBackToHls()
+      }, ORIGINAL_STALL_TIMEOUT_MS)
+    }
     const onCanPlay = () => setIsLoading(false)
     const onVolumeChange = () => {
       setVolumeState(video.volume)
@@ -283,6 +451,12 @@ export function useVideoPlayer(
     }
     const onError = () => {
       setIsLoading(false)
+      // A file this browser cannot decode is a failed direct-play attempt, not
+      // a broken player: the ladder is right there.
+      if (activeSourceRef.current === 'original') {
+        fallBackToHls()
+        return
+      }
       setError('Video playback error')
     }
     const onProgress = () => {
@@ -302,7 +476,7 @@ export function useVideoPlayer(
     video.addEventListener('error', onError)
     video.addEventListener('progress', onProgress)
 
-    const isHlsSource = src.includes('.m3u8')
+    const isHlsSource = playbackSrc.includes('.m3u8')
 
     if (isHlsSource && Hls.isSupported()) {
       const hls = new Hls({
@@ -311,7 +485,7 @@ export function useVideoPlayer(
         ...hlsStartConfig(),
       })
       hlsRef.current = hls
-      hls.loadSource(src)
+      hls.loadSource(playbackSrc)
       hls.attachMedia(video)
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
@@ -327,15 +501,25 @@ export function useVideoPlayer(
         }))
         setQualityLevels(levels)
         setCurrentQuality(-1) // wait for the first active rung
-        setSelectedQuality(-1) // each new manifest starts in auto mode
+        if (pendingLevelRef.current !== null) {
+          // The viewer picked this rung while the original was playing; the
+          // ladder did not exist then, so apply it now.
+          hls.currentLevel = pendingLevelRef.current
+          setSelectedQuality(pendingLevelRef.current)
+          pendingLevelRef.current = null
+        } else {
+          setSelectedQuality(AUTO_QUALITY) // each new manifest starts in auto mode
+        }
         setIsLoading(false)
       })
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          setError(`HLS error: ${data.type}`)
-          setIsLoading(false)
-        }
+        if (!data.fatal) return
+        // A destroyed instance can emit while the master is playing; that is
+        // teardown noise, not a reason to swap back.
+        if (activeSourceRef.current !== 'hls') return
+        setError(`HLS error: ${data.type}`)
+        setIsLoading(false)
       })
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
@@ -348,21 +532,23 @@ export function useVideoPlayer(
       // Compare panes don't save: two players share the link, so each measures
       // about half of it, and whichever saved last would win.
       hls.on(Hls.Events.FRAG_BUFFERED, (_event, { frag }) => {
-        if (detached) return
         if (frag.type !== 'main' || frag.sn === 'initSegment' || frag.stats.aborted) return
+        setBandwidthEstimate(hls.bandwidthEstimate)
+        if (detached) return
         saveBandwidth(hls.bandwidthEstimate)
       })
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       // Safari native HLS
-      video.src = src
+      video.src = playbackSrc
     } else {
       // Direct URL (mp4, mp3, etc.)
-      video.src = src
+      video.src = playbackSrc
     }
 
     return () => {
       // The element outlives this source, so a retry armed for it must not.
       cancelPlayRetry()
+      clearStallTimer()
       video.removeEventListener('loadedmetadata', onLoadedMetadata)
       video.removeEventListener('timeupdate', onTimeUpdate)
       video.removeEventListener('play', onPlay)
@@ -379,7 +565,10 @@ export function useVideoPlayer(
         hlsRef.current = null
       }
     }
-  }, [src, setPlayheadTime, cancelPlayRetry, detached])
+  }, [
+    src, activeSource, original?.url, setPlayheadTime, cancelPlayRetry,
+    clearStallTimer, fallBackToHls, detached,
+  ])
 
   // ─── Controls ───────────────────────────────────────────────────────────────
 
@@ -440,11 +629,25 @@ export function useVideoPlayer(
   }, [])
 
   const setQuality = useCallback((levelIndex: number) => {
+    if (levelIndex === ORIGINAL_QUALITY) {
+      if (!original?.url || originalState !== 'playable') return
+      setSelectedQuality(ORIGINAL_QUALITY)
+      switchSource('original')
+      return
+    }
+    if (activeSourceRef.current === 'original') {
+      // No HLS instance exists while the master plays. Remember the rung and
+      // let MANIFEST_PARSED apply it when the ladder comes back.
+      pendingLevelRef.current = levelIndex
+      setSelectedQuality(levelIndex)
+      switchSource('hls')
+      return
+    }
     const hls = hlsRef.current
     if (!hls) return
     hls.currentLevel = levelIndex // -1 = auto
     setSelectedQuality(levelIndex)
-  }, [])
+  }, [original?.url, originalState, switchSource])
 
   const setVolume = useCallback((vol: number) => {
     const video = videoRef.current
@@ -514,6 +717,9 @@ export function useVideoPlayer(
     isLoading,
     isFullscreen,
     error,
+    activeSource,
+    originalState,
+    bandwidthEstimate,
     // controls
     play,
     pause,

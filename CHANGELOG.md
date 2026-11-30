@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Play the uploaded original when the browser and the connection can carry it.** The review player now offers the uploaded file beside the HLS ladder: `GET /assets/{id}/stream` and the share stream endpoint return a presigned `original` with its average bitrate, for project members always and for share-link visitors only where the instance already allows original downloads **and the link itself allows downloads**. The web player asks the browser whether it can decode that file (codec support differs, and the answer is cached per file) and uses hls.js's measured throughput to decide whether the link can sustain it with 1.5x headroom. Auto starts on the ladder and moves to the original once both answers are yes; the quality menu gains an **Original** entry for a manual choice. An original that errors or stalls for six seconds falls back to the ladder at the same position, and auto-upgrade stops for that playback. Compare panes, downloads and non-video assets are unchanged. (by @rubenxyz)
+
 ### Changed
 - **A reply sent with `parent_id` to `POST /assets/{asset_id}/comments` takes its parent's version.** `version_id` still has to name a live version of the asset, but the reply is filed under the version of the comment it answers, as `POST /assets/{asset_id}/comments/{comment_id}/replies` and share-link replies already were. This came with v1.23.0 (#615) and was not noted there. (#672, #677 by @Lennart-Pingpong)
 

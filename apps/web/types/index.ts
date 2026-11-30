@@ -308,6 +308,9 @@ export interface DeletedAssetVersion {
 export interface AssetResponse extends Asset {
   latest_version: AssetVersion | null;
   thumbnail_url: string | null;
+  /** Share mode only: the uploaded file, offered for direct playback. */
+  stream_url?: string | null;
+  stream_original?: import('@/lib/original-playback').OriginalSource | null;
 }
 
 export interface MediaFile {

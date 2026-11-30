@@ -96,10 +96,33 @@ class AssetUpdate(BaseModel):
     due_date: Optional[datetime] = None
     keywords: Optional[list] = None
 
+class OriginalSource(BaseModel):
+    """The uploaded file itself, offered for direct playback.
+
+    Only the URL is a decision the server makes; whether this browser can play
+    the file and whether the connection can carry it are both questions the
+    client answers -- browsers differ in what they decode, and a link's speed is
+    only knowable from the client's own measurements.
+
+    `bitrate_bps` is the file's average, from its size and duration. None when
+    the duration is unknown, in which case the client must not treat the
+    original as something the connection has been shown to carry.
+    """
+    url: str
+    content_type: str
+    size_bytes: int
+    duration_seconds: Optional[float] = None
+    bitrate_bps: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
 class StreamUrlResponse(BaseModel):
     url: str
     asset_type: AssetType
     expires_in: int = 3600
+    # The original upload, when this caller may have it. The player plays it
+    # directly where the browser can and the measured link can carry it.
+    original: Optional[OriginalSource] = None
 
 class DownloadOption(BaseModel):
     """One file a version can be downloaded as: the original, or a transcode."""
