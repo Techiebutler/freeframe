@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The hourly stuck-processing requeue no longer re-sends a version whose asset or project is in the trash, and it stops after `STUCK_PROCESSING_MAX_REQUEUES` attempts (3 by default, 0 disables the cap) by marking the version failed. (#633)
+
 ## [1.23.1] - 2026-11-29
 
 Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.

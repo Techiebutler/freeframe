@@ -19,6 +19,36 @@ from apps.api.models.asset import ProcessingStatus
 from apps.api.tasks import transcode_tasks
 
 
+
+def _fake_redis():
+    """In-memory stand-in for the requeue attempt counter."""
+    store = {}
+
+    def incr(key):
+        store[key] = store.get(key, 0) + 1
+        return store[key]
+
+    redis = MagicMock()
+    redis.incr.side_effect = incr
+    redis.ttl.return_value = 10
+    redis.expire.return_value = True
+    redis.store = store
+    return redis
+
+
+def _stuck_db(stuck, output=None):
+    """Mock session for requeue_stuck_processing: query/join/filter chain plus MediaFile lookup."""
+    if not isinstance(stuck, list):
+        stuck = [stuck]
+    db = MagicMock()
+    db.query.return_value = db
+    db.join.return_value = db
+    db.filter.return_value = db
+    db.all.return_value = stuck
+    db.first.return_value = output
+    return db
+
+
 def _drive_process_asset(retries: int, retry_raises: BaseException):
     """Run the REAL process_asset body and force its transcode to fail.
 
@@ -146,15 +176,12 @@ def test_the_sweep_re_dispatches_rather_than_condemning():
 
     stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
                             processing_status=ProcessingStatus.processing)
-    db = MagicMock()
-    db.query.return_value = db
-    db.filter.return_value = db
-    db.all.return_value = [stuck]
-    db.first.return_value = None            # no processed output yet
+    db = _stuck_db(stuck)
 
     sent = []
     with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
          patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=_fake_redis()), \
          patch("apps.api.tasks.celery_app.send_task_safe",
                side_effect=lambda task, *a, **k: sent.append(a)):
         requeued = cleanup_tasks.requeue_stuck_processing()
@@ -172,15 +199,12 @@ def test_a_version_whose_output_already_exists_is_marked_ready_not_re_transcoded
 
     stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
                             processing_status=ProcessingStatus.processing)
-    db = MagicMock()
-    db.query.return_value = db
-    db.filter.return_value = db
-    db.all.return_value = [stuck]
-    db.first.return_value = SimpleNamespace(s3_key_processed="processed/p/a/v")
+    db = _stuck_db(stuck, output=SimpleNamespace(s3_key_processed="processed/p/a/v"))
 
     sent = []
     with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
          patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=_fake_redis()), \
          patch("apps.api.tasks.celery_app.send_task_safe",
                side_effect=lambda task, *a, **k: sent.append(a)):
         requeued = cleanup_tasks.requeue_stuck_processing()
@@ -195,16 +219,116 @@ def test_the_sweep_announces_nothing():
 
     stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
                             processing_status=ProcessingStatus.processing)
-    db = MagicMock()
-    db.query.return_value = db
-    db.filter.return_value = db
-    db.all.return_value = [stuck]
-    db.first.return_value = None
+    db = _stuck_db(stuck)
 
     with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
          patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=_fake_redis()), \
          patch("apps.api.tasks.celery_app.send_task_safe"), \
          patch.object(transcode_tasks, "_notify_webhook") as notify:
         cleanup_tasks.requeue_stuck_processing()
 
     notify.assert_not_called()
+
+
+# ── #633: do not re-send trashed parents, and stop after a cap of attempts ────
+
+def test_the_sweep_skips_versions_whose_asset_or_project_is_trashed():
+    """fixes #633. A version under a soft-deleted asset or project must not be
+    re-dispatched. The query joins Asset and Project and requires both
+    deleted_at columns to be null.
+    """
+    from apps.api.models.asset import Asset
+    from apps.api.models.project import Project
+    from apps.api.tasks import cleanup_tasks
+
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+                            processing_status=ProcessingStatus.processing)
+    db = _stuck_db(stuck)
+    sent = []
+    with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
+         patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=_fake_redis()), \
+         patch("apps.api.tasks.celery_app.send_task_safe",
+               side_effect=lambda task, *a, **k: sent.append(a)):
+        cleanup_tasks.requeue_stuck_processing()
+
+    joined = [c.args[0] for c in db.join.call_args_list]
+    assert Asset in joined
+    assert Project in joined
+    filter_sql = " ".join(
+        str(expr) for call in db.filter.call_args_list for expr in call.args
+    )
+    assert "assets.deleted_at" in filter_sql
+    assert "projects.deleted_at" in filter_sql
+
+
+def test_the_sweep_stops_at_the_cap_and_marks_the_version_failed():
+    """fixes #633. A version whose worker is killed outright must not be
+    re-sent forever. After STUCK_PROCESSING_MAX_REQUEUES re-dispatches the
+    version is marked failed and is not sent again.
+    """
+    from apps.api.tasks import cleanup_tasks
+
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+                            processing_status=ProcessingStatus.processing)
+    db = _stuck_db(stuck)
+    redis = _fake_redis()
+    sent = []
+    with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
+         patch.object(cleanup_tasks.settings, "stuck_processing_max_requeues", 3), \
+         patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=redis), \
+         patch("apps.api.tasks.celery_app.send_task_safe",
+               side_effect=lambda task, *a, **k: sent.append(a)):
+        counts = [cleanup_tasks.requeue_stuck_processing() for _ in range(4)]
+
+    assert counts == [1, 1, 1, 0]
+    assert len(sent) == 3
+    assert stuck.processing_status == ProcessingStatus.failed
+
+
+def test_a_zero_cap_keeps_re_dispatching():
+    """A cap of 0 turns the limit off, matching the other sweep settings
+    where 0 means the safeguard is disabled.
+    """
+    from apps.api.tasks import cleanup_tasks
+
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+                            processing_status=ProcessingStatus.processing)
+    db = _stuck_db(stuck)
+    sent = []
+    with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
+         patch.object(cleanup_tasks.settings, "stuck_processing_max_requeues", 0), \
+         patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=_fake_redis()), \
+         patch("apps.api.tasks.celery_app.send_task_safe",
+               side_effect=lambda task, *a, **k: sent.append(a)):
+        counts = [cleanup_tasks.requeue_stuck_processing() for _ in range(4)]
+
+    assert counts == [1, 1, 1, 1]
+    assert len(sent) == 4
+    assert stuck.processing_status == ProcessingStatus.processing
+
+
+def test_the_ready_branch_is_kept_and_does_not_consume_the_cap():
+    """A version whose output is already written is marked ready and must not
+    count against the re-dispatch cap.
+    """
+    from apps.api.tasks import cleanup_tasks
+
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+                            processing_status=ProcessingStatus.processing)
+    db = _stuck_db(stuck, output=SimpleNamespace(s3_key_processed="processed/p/a/v"))
+    redis = _fake_redis()
+    with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
+         patch.object(cleanup_tasks.settings, "stuck_processing_max_requeues", 3), \
+         patch.object(cleanup_tasks, "SessionLocal", return_value=db), \
+         patch("apps.api.services.redis_service.get_redis", return_value=redis), \
+         patch("apps.api.tasks.celery_app.send_task_safe") as send:
+        requeued = cleanup_tasks.requeue_stuck_processing()
+
+    assert requeued == 0
+    send.assert_not_called()
+    assert stuck.processing_status == ProcessingStatus.ready
+    assert redis.incr.call_count == 0

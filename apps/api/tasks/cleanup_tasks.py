@@ -639,6 +639,13 @@ def requeue_stuck_processing():
     then, so the raw object is fully assembled, and nothing ever re-queues a
     `failed` version -- a twenty-second broker restart after a large upload would
     leave that master untranscoded for good.
+
+    Versions whose asset or project is soft-deleted are skipped: a worker should
+    not keep running for content already in the trash. Re-dispatches of one
+    version are capped by `stuck_processing_max_requeues` (default 3). Once the
+    cap is reached the version is marked failed, because a worker killed
+    outright (OOM, a segfault) would otherwise be re-sent every hour forever.
+    A cap of 0 disables that limit.
     """
     hours = settings.stuck_processing_timeout_hours
     if hours <= 0:
@@ -653,13 +660,22 @@ def requeue_stuck_processing():
 
     db = SessionLocal()
     try:
-        stuck = db.query(AssetVersion).filter(
-            AssetVersion.processing_status == ProcessingStatus.processing,
-            AssetVersion.deleted_at.is_(None),
-            func.coalesce(AssetVersion.last_activity_at, AssetVersion.created_at) < cutoff,
-        ).all()
+        stuck = (
+            db.query(AssetVersion)
+            .join(Asset, Asset.id == AssetVersion.asset_id)
+            .join(Project, Project.id == Asset.project_id)
+            .filter(
+                AssetVersion.processing_status == ProcessingStatus.processing,
+                AssetVersion.deleted_at.is_(None),
+                Asset.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+                func.coalesce(AssetVersion.last_activity_at, AssetVersion.created_at) < cutoff,
+            )
+            .all()
+        )
 
         requeued = 0
+        cap = settings.stuck_processing_max_requeues
         for v in stuck:
             # A version whose output is already written finished its transcode and
             # simply never had its status updated. Re-running it would redo hours
@@ -673,6 +689,16 @@ def requeue_stuck_processing():
                 log.info("requeue: version %s already had output; marking ready", v.id)
                 continue
 
+            if cap > 0:
+                attempts = _stuck_requeue_attempts(v.id, cap, hours)
+                if attempts is not None and attempts > cap:
+                    v.processing_status = ProcessingStatus.failed
+                    log.warning(
+                        "requeue: version %s reached the cap of %s re-dispatches; marking failed",
+                        v.id, cap,
+                    )
+                    continue
+
             send_task_safe(process_asset, str(v.asset_id), str(v.id))
             log.info("requeue: re-dispatched transcode for version %s", v.id)
             requeued += 1
@@ -683,6 +709,37 @@ def requeue_stuck_processing():
         return requeued
     finally:
         db.close()
+
+
+_STUCK_REQUEUE_KEY_PREFIX = "stuck_processing_requeue:"
+_STUCK_REQUEUE_TTL_FLOOR_SECONDS = 7 * 24 * 3600
+
+
+def _stuck_requeue_attempts(version_id, cap: int, timeout_hours: int) -> int | None:
+    """Increment the per-version re-dispatch counter and return the new total.
+
+    The count lives in Redis so this needs no migration. A Redis failure
+    returns None and the sweep re-dispatches anyway: a short outage should not
+    leave a recoverable version stuck, and should not mark it failed. The key
+    is kept at least as long as the timeout times (cap + 1), and not less
+    than a week, so a later sweep can still see the count.
+    """
+    try:
+        from ..services.redis_service import get_redis
+        r = get_redis()
+        key = f"{_STUCK_REQUEUE_KEY_PREFIX}{version_id}"
+        count = int(r.incr(key))
+        ttl_seconds = max(int(timeout_hours * 3600) * (cap + 1), _STUCK_REQUEUE_TTL_FLOOR_SECONDS)
+        # Refresh the expiry on every increment so a version that keeps failing
+        # close to the cap cannot lose its count when the first TTL elapses.
+        r.expire(key, ttl_seconds)
+        return count
+    except Exception as exc:
+        log.warning(
+            "requeue: could not count attempts for version %s: %s",
+            version_id, exc,
+        )
+        return None
 
 
 @celery_app.task(name="cleanup_soft_deleted")
