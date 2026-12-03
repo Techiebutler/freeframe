@@ -90,13 +90,14 @@ describe('ShareBrandMark', () => {
     expect(screen.queryByAltText('Northwind Studios')).toBeNull()
   })
 
-  it('falls back to the instance logo, then the FreeFrame mark, as each fails to load', () => {
+  it('falls back to the instance logo, then the default mark, as each fails to load', () => {
     render(<ShareBrandMark theme="dark" projectLogoUrl={PROJECT_LOGO} />)
     fireEvent.error(screen.getByAltText('Project logo'))
     const instance = screen.getByAltText('Northwind Studios')
     expect(instance).toHaveAttribute('src', INSTANCE_LOGO)
     fireEvent.error(instance)
-    expect(screen.getByAltText('FreeFrame')).toBeInTheDocument()
+    // The default mark is named after the instance, not after FreeFrame.
+    expect(screen.getByAltText('Northwind Studios')).toHaveAttribute('src', '/logo-icon-dark.png')
   })
 
   it('keeps the instance cascade when the project has no logo', () => {

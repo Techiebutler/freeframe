@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A renamed instance no longer names FreeFrame in its own screens.** The setup wizard says "Welcome to" the instance's name, Settings > Appearance uses it, and the built-in logo on the sign-in page, the share page and the share link's password page is described by it to screen readers. The frame-rate prompt no longer names a product at all.
+
 ## [1.23.1] - 2026-11-29
 
 Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.
