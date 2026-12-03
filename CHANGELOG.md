@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Text on a light brand accent is readable.** Badges and controls painted in the accent (the version badge, selected pills and checkboxes, the notification count, share-page verdict and send buttons) hard-coded white text, which a light accent such as a lime or yellow washed out. They now take a `--accent-foreground` derived from the accent, near-black on a light one and white on a dark one, the same rule avatar initials already use. A share link's own accent sets it too. The stock blue accents keep white text, so nothing changes for an instance without branding.
+
 ## [1.23.1] - 2026-11-29
 
 Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.

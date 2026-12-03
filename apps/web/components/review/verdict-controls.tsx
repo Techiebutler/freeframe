@@ -448,7 +448,7 @@ export function VerdictControlsView({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="h-8 rounded-md bg-accent px-3 text-xs font-medium text-white outline-none transition-colors
+                  className="h-8 rounded-md bg-accent px-3 text-xs font-medium text-accent-foreground outline-none transition-colors
                     hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busy ? 'Sending…' : 'Send'}
