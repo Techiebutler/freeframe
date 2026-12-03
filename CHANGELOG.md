@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **A renamed instance no longer names FreeFrame in its own screens.** The setup wizard says "Welcome to" the instance's name, Settings > Appearance uses it, and the built-in logo on the sign-in page, the share page and the share link's password page is described by it to screen readers. The frame-rate prompt no longer names a product at all.
+- **A renamed instance no longer names FreeFrame in its own screens.** The setup wizard says "Welcome to" the instance's name, Settings > Appearance uses it, and the built-in logo on the sign-in page, the share page and the share link's password page is described by it to screen readers. The frame-rate prompt no longer names a product at all. (#684 by @danceballos)
 
 ## [1.23.1] - 2026-11-29
 
