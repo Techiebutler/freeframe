@@ -38,6 +38,7 @@ def upsert_approval(
     note: str | None,
 ) -> Approval:
     get_active_version(db, asset, version_id)
+    # allow-soft-deleted: upsert restores a previously cleared approval row on (version_id, user_id)
     approval = (
         db.query(Approval)
         .filter(

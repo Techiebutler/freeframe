@@ -85,7 +85,10 @@ def search_my_folders(
     # Include project name for context
     results = []
     for f in folders:
-        project = db.query(Project).filter(Project.id == f.project_id).first()
+        project = db.query(Project).filter(
+            Project.id == f.project_id,
+            Project.deleted_at.is_(None),
+        ).first()
         results.append({
             "id": str(f.id),
             "name": f.name,

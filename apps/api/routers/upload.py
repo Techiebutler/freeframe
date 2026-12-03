@@ -133,7 +133,10 @@ def presign_part(
         raise HTTPException(status_code=404, detail="Upload not found")
     if media_file.upload_id != body.upload_id:
         raise HTTPException(status_code=400, detail="Upload mismatch")
-    version = db.query(AssetVersion).filter(AssetVersion.id == media_file.version_id).first()
+    version = db.query(AssetVersion).filter(
+        AssetVersion.id == media_file.version_id,
+        AssetVersion.deleted_at.is_(None),
+    ).first()
     if not version or version.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized for this upload")
 

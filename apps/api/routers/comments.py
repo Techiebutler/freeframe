@@ -262,6 +262,7 @@ def _fetch_comment_tree_data(
 
     author_ids = {comment.author_id for comment in all_comments if comment.author_id}
     users = (
+        # allow-soft-deleted: historical comment authors stay visible after user/agent removal
         {user.id: user for user in db.query(User).filter(User.id.in_(author_ids)).all()}
         if author_ids
         else {}
@@ -357,7 +358,7 @@ def _send_mention_emails(db: Session, comment: Comment, asset: Asset, body: str,
     if mention_user_ids:
         # Use explicit user IDs from frontend
         for uid in set(mention_user_ids):
-            user = db.query(User).filter(User.id == uid).first()
+            user = db.query(User).filter(User.id == uid, User.deleted_at.is_(None)).first()
             if user and user.id != comment.author_id and not user.is_agent:
                 mentioned_users.append(user)
     else:
@@ -466,7 +467,10 @@ def _merge_overlapping_cuts(db: Session, cut: Comment) -> Comment:
     for folded in group:
         if folded is survivor:
             continue
-        db.query(Comment).filter(Comment.parent_id == folded.id).update(
+        db.query(Comment).filter(
+            Comment.parent_id == folded.id,
+            Comment.deleted_at.is_(None),
+        ).update(
             {"parent_id": survivor.id}, synchronize_session="fetch"
         )
         has_annotation = db.query(Annotation.id).filter(Annotation.comment_id == folded.id).first() is not None
@@ -903,6 +907,7 @@ def export_comments(
 
     user_ids = {c.author_id for c in comments if c.author_id}
     guest_ids = {c.guest_author_id for c in comments if c.guest_author_id}
+    # allow-soft-deleted: exported comments retain author attribution for removed users/agents
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
     guests = {g.id: g for g in db.query(GuestUser).filter(GuestUser.id.in_(guest_ids)).all()} if guest_ids else {}
 

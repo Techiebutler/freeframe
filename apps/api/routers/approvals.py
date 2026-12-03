@@ -167,6 +167,7 @@ def list_approvals(
 
     user_ids = {a.user_id for a in approvals}
     users = (
+        # allow-soft-deleted: approval history retains reviewer name after removal
         {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
         if user_ids
         else {}

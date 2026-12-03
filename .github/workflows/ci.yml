@@ -226,10 +226,16 @@ jobs:
         run: pnpm install --frozen-lockfile
         working-directory: apps/web
 
+      - name: Verify pnpm-only lockfile
+        run: |
+          if [ -f apps/web/package-lock.json ] || [ -f apps/web/yarn.lock ]; then
+            echo "::error::Found npm/yarn lockfile in apps/web — use pnpm only"
+            exit 1
+          fi
+
       - name: Lint frontend
         run: pnpm lint
         working-directory: apps/web
-        continue-on-error: true
 
   # ─── Docker Build ─────────────────────────────────────────────────────────────
   docker-build:

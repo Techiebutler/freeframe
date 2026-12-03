@@ -206,6 +206,7 @@ function AttachmentThumb({ file }: { file: File }) {
   if (file.type.startsWith("video/")) {
     return (
       <div className="relative h-full w-full bg-black">
+        {/* eslint-disable-next-line no-restricted-syntax -- local File objectURL thumbnail before upload */}
         <video src={src} muted preload="metadata" className="h-full w-full object-cover" />
         <Film className="absolute left-1 bottom-1 h-3 w-3 text-white/80" />
       </div>

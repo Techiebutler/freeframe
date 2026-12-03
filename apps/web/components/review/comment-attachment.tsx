@@ -91,6 +91,7 @@ export function CommentAttachment({
 
       {/* Video: plays inline, original file (no transcode) */}
       {isVideo && !isImage && (
+        // eslint-disable-next-line no-restricted-syntax -- un-transcoded comment attachment preview
         <video
           src={attachment.url}
           className="block max-h-72 w-full bg-black object-contain"

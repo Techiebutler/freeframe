@@ -1,0 +1,324 @@
+"""Executable repository invariants converted from unstructured prose rules.
+
+Each test enforces an invariant that previously lived only in AGENTS.md / docs.
+When a check fails, the assertion explains the exact invariant and how to fix it.
+"""
+from __future__ import annotations
+
+import ast
+import configparser
+import inspect
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+import yaml
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
+
+from apps.api.database import Base
+from apps.api.main import app
+import apps.api.models  # noqa: F401 — ensure all ORM tables are registered
+from apps.api.models.project import ProjectRole
+from apps.api.models.share import ShareLink, SharePermission
+from apps.api.routers.setup import CreateSuperAdminRequest
+from apps.api.schemas.auth import (
+    AcceptInviteRequest,
+    ChangePasswordRequest,
+    ResetPasswordRequest,
+)
+from apps.api.tasks.celery_app import celery_app
+import apps.api.tasks.email_tasks  # noqa: F401
+import apps.api.tasks.purge_tasks  # noqa: F401
+import apps.api.tasks.transcode_tasks  # noqa: F401
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+API_DIR = REPO_ROOT / "apps" / "api"
+PACKAGES_DIR = REPO_ROOT / "packages"
+CLI_DIR = REPO_ROOT / "apps" / "cli"
+
+
+# ── 1. Soft delete everywhere ──────────────────────────────────────────────────
+
+def _soft_deletable_model_names() -> set[str]:
+    names: set[str] = set()
+    for mapper in Base.registry.mappers:
+        if "deleted_at" in mapper.local_table.columns:
+            names.add(mapper.class_.__name__)
+    return names
+
+
+def _enclosing_statement_source(source: str, tree: ast.AST, target_lineno: int) -> str:
+    """Return the enclosing statement plus two preceding comment lines."""
+    lines = source.splitlines()
+    best: ast.stmt | None = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt) and hasattr(node, "lineno") and hasattr(node, "end_lineno"):
+            if node.lineno <= target_lineno <= (node.end_lineno or node.lineno):
+                if best is None or (node.end_lineno - node.lineno) <= (best.end_lineno - best.lineno):
+                    best = node
+    if best is None:
+        start = max(0, target_lineno - 3)
+        end = min(len(lines), target_lineno + 10)
+    else:
+        start = max(0, best.lineno - 3)
+        end = min(len(lines), (best.end_lineno or best.lineno) + 2)
+    return "\n".join(lines[start:end])
+
+
+def test_soft_delete_queries_filter_deleted_at():
+    """Every db.query(<SoftDeletableModel>) in routers/services must filter deleted_at
+    unless explicitly opted out with `# allow-soft-deleted: <reason>`."""
+    soft_models = _soft_deletable_model_names()
+    assert soft_models, "Expected soft-deletable ORM models"
+
+    violations: list[str] = []
+    for folder in (API_DIR / "routers", API_DIR / "services"):
+        for path in sorted(folder.glob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "query"
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in soft_models
+                ):
+                    snippet = _enclosing_statement_source(source, tree, node.lineno)
+                    if "deleted_at" not in snippet and "allow-soft-deleted" not in snippet:
+                        rel = path.relative_to(REPO_ROOT)
+                        violations.append(f"{rel}:{node.lineno} queries {node.args[0].id} without deleted_at filter")
+
+    assert not violations, (
+        "Soft-delete filter missing (add `.filter(Model.deleted_at.is_(None))` or `# allow-soft-deleted: <reason>`):\n"
+        + "\n".join(violations)
+    )
+
+
+# ── 2. Timezone-aware datetimes everywhere ─────────────────────────────────────
+
+def test_all_datetime_columns_are_timezone_aware():
+    """All SQLAlchemy DateTime columns must specify timezone=True."""
+    naive_cols = [
+        f"{table.name}.{col.name}"
+        for table in Base.metadata.tables.values()
+        for col in table.columns
+        if isinstance(col.type, sa.DateTime) and not col.type.timezone
+    ]
+    assert not naive_cols, f"Naive DateTime columns found (use DateTime(timezone=True)): {naive_cols}"
+
+
+def test_no_naive_utcnow_calls():
+    """Compare against datetime.now(timezone.utc), never naive datetime.utcnow()."""
+    violations: list[str] = []
+    for root in (API_DIR, PACKAGES_DIR, CLI_DIR):
+        for path in sorted(root.rglob("*.py")):
+            if "tests" in path.parts or "alembic" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "utcnow":
+                    violations.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
+    assert not violations, f"Naive utcnow() calls found (use datetime.now(timezone.utc)): {violations}"
+
+
+# ── 3. Alembic single-head migration chain ─────────────────────────────────────
+
+def test_alembic_has_single_head():
+    """New migrations must chain onto the single current head (no unmerged branches)."""
+    cfg = AlembicConfig(str(API_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(API_DIR / "alembic"))
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {len(heads)}: {heads}"
+
+
+# ── 4. Celery tasks route only to consumed worker queues ───────────────────────
+
+def _extract_worker_queues_from_supervisord() -> set[str]:
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(REPO_ROOT / "deploy" / "allinone" / "supervisord.conf")
+    queues: set[str] = set()
+    for section in parser.sections():
+        cmd = parser.get(section, "command", fallback="")
+        match = re.search(r"-Q\s+([^\s]+)", cmd)
+        if match:
+            queues.update(q.strip() for q in match.group(1).split(",") if q.strip())
+    return queues
+
+
+def _extract_worker_queues_from_dev_compose() -> set[str]:
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.dev.yml").read_text(encoding="utf-8"))
+    queues: set[str] = set()
+    for svc in (compose.get("services") or {}).values():
+        cmd = svc.get("command", "")
+        if isinstance(cmd, list):
+            cmd = " ".join(cmd)
+        match = re.search(r"-Q\s+([^\s]+)", str(cmd))
+        if match:
+            queues.update(q.strip() for q in match.group(1).split(",") if q.strip())
+    return queues
+
+
+def test_every_celery_task_routes_to_a_consumed_queue():
+    """Workers consume only transcoding and email_* queues; unrouted tasks land in `default` and never run."""
+    aio_queues = _extract_worker_queues_from_supervisord()
+    dev_queues = _extract_worker_queues_from_dev_compose()
+    assert aio_queues == dev_queues, f"Worker queues diverge: allinone={aio_queues} vs dev={dev_queues}"
+    assert "default" not in aio_queues, "Workers must not silently consume `default`"
+
+    unrouted: list[str] = []
+    for name, task in sorted(celery_app.tasks.items()):
+        if name.startswith("celery."):
+            continue
+        opts = {"queue": task.queue} if getattr(task, "queue", None) else {}
+        routed = celery_app.amqp.router.route(opts, name)
+        queue = routed["queue"].name if hasattr(routed["queue"], "name") else routed["queue"]
+        if queue not in aio_queues:
+            unrouted.append(f"{name} -> {queue!r}")
+
+    for sched_name, entry in (celery_app.conf.beat_schedule or {}).items():
+        task_name = entry["task"]
+        task = celery_app.tasks.get(task_name)
+        opts = {"queue": task.queue} if task and getattr(task, "queue", None) else {}
+        routed = celery_app.amqp.router.route(opts, task_name)
+        queue = routed["queue"].name if hasattr(routed["queue"], "name") else routed["queue"]
+        if queue not in aio_queues:
+            unrouted.append(f"beat:{sched_name} ({task_name}) -> {queue!r}")
+
+    assert not unrouted, f"Celery tasks routed to unconsumed queues (allowed: {sorted(aio_queues)}): {unrouted}"
+
+
+# ── 5. Share-link security & schema invariants ─────────────────────────────────
+
+def test_share_link_table_enforces_single_asset_or_folder_constraint():
+    constraint_names = {c.name for c in ShareLink.__table__.constraints}
+    assert "ck_share_link_asset_or_folder" in constraint_names
+
+
+def test_share_endpoints_security_invariants():
+    """All /share/{token} endpoints must keep passwords out of query strings,
+    validate the share session on sub-endpoints, and validate asset membership."""
+    share_routes = [
+        r for r in app.routes
+        if isinstance(r, APIRoute) and r.path.startswith("/share/{token}")
+    ]
+    assert share_routes, "Expected /share/{token} routes"
+
+    for route in share_routes:
+        query_param_names = {p.name for p in route.dependant.query_params}
+        assert "password" not in query_param_names, (
+            f"{route.methods} {route.path} accepts `password` as a query parameter; use X-Share-Password header."
+        )
+
+        # Guest sub-endpoints (everything deeper than /share/{token})
+        if route.path != "/share/{token}":
+            src = inspect.getsource(route.endpoint)
+            assert "validate_share_link_with_session" in src, (
+                f"{route.methods} {route.path} must call validate_share_link_with_session"
+            )
+            param_names = {p.name for p in route.dependant.path_params} | query_param_names
+            if "asset_id" in param_names or route.path.endswith(("/comments", "/comment")):
+                assert "validate_asset_in_share" in src, (
+                    f"{route.methods} {route.path} must call validate_asset_in_share"
+                )
+
+
+# ── 6. People/role model & account validation invariants ───────────────────────
+
+def test_role_and_permission_enums_stay_minimal():
+    assert {r.value for r in ProjectRole} == {"owner", "editor"}
+    assert {p.value for p in SharePermission} == {"view", "comment"}
+
+
+@pytest.mark.parametrize(
+    ("schema_cls", "kwargs", "field"),
+    [
+        (CreateSuperAdminRequest, {"setup_token": "t", "email": "a@example.com", "name": "Owner"}, "password"),
+        (AcceptInviteRequest, {"token": "t", "name": "Editor"}, "password"),
+        (ResetPasswordRequest, {"token": "t"}, "password"),
+        (ChangePasswordRequest, {"current_password": "oldpassword"}, "new_password"),
+    ],
+)
+def test_password_setting_schemas_enforce_new_password_bounds(schema_cls, kwargs, field):
+    """Every schema that sets a password must enforce NewPassword (8+ chars, <=72 UTF-8 bytes)."""
+    with pytest.raises(ValidationError):
+        schema_cls(**{**kwargs, field: "short"})
+    with pytest.raises(ValidationError):
+        schema_cls(**{**kwargs, field: "é" * 37})  # 74 UTF-8 bytes
+
+
+def test_email_lookups_use_case_insensitive_helpers():
+    """Routers must use get_user_by_email / get_email_owner rather than raw `User.email ==`."""
+    violations: list[str] = []
+    for path in sorted((API_DIR / "routers").glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"\bUser\.email\s*==", source):
+            violations.append(str(path.relative_to(REPO_ROOT)))
+    assert not violations, (
+        f"Direct case-sensitive `User.email ==` lookup in routers (use get_user_by_email / get_email_owner): {violations}"
+    )
+
+
+# ── 7. CLI stdlib-only, Dockerfile bundling, and SKILL.md parity ───────────────
+
+def test_ffd_cli_is_stdlib_only():
+    """apps/cli/ffd.py must stay Python stdlib-only so agents can run it anywhere."""
+    ffd_path = CLI_DIR / "ffd.py"
+    tree = ast.parse(ffd_path.read_text(encoding="utf-8"), filename=str(ffd_path))
+    imports: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.add(node.module.split(".")[0])
+
+    non_stdlib = sorted(imports - sys.stdlib_module_names)
+    assert not non_stdlib, f"apps/cli/ffd.py imports non-stdlib modules: {non_stdlib}"
+
+
+def test_dockerfiles_copy_apps_cli():
+    """Both Dockerfiles must copy apps/cli so GET /cli/ffd and GET /cli/guide work."""
+    for df in (REPO_ROOT / "Dockerfile.allinone", API_DIR / "Dockerfile"):
+        text = df.read_text(encoding="utf-8")
+        assert re.search(r"COPY\s+apps/cli\b", text), f"{df.relative_to(REPO_ROOT)} must COPY apps/cli"
+
+
+def test_shipped_review_skill_matches_ffd_cli():
+    """The runtime skill served by /cli/guide must stay in sync with ffd.py commands and exit codes."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ffd", CLI_DIR / "ffd.py")
+    assert spec and spec.loader
+    ffd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ffd)
+
+    parser = ffd.build_parser()
+    subparsers_action = next(a for a in parser._actions if getattr(a, "choices", None))
+    valid_cmds = set(subparsers_action.choices.keys())
+
+    skill_text = (CLI_DIR / "skills" / "freeframed-review" / "SKILL.md").read_text(encoding="utf-8")
+    referenced_cmds = set(re.findall(r"`ffd\s+([a-z]+)\b", skill_text))
+    unknown = sorted(referenced_cmds - valid_cmds)
+    assert not unknown, f"SKILL.md references unknown ffd subcommands: {unknown} (valid: {sorted(valid_cmds)})"
+    assert f"Exit codes: {ffd.EXIT_TIMEOUT}" in skill_text
+    assert f"{ffd.EXIT_FAILED} means" in skill_text
+
+
+# ── 8. pnpm-only lockfile guard ────────────────────────────────────────────────
+
+def test_no_npm_or_yarn_lockfiles():
+    """Use pnpm only; never commit package-lock.json or yarn.lock."""
+    forbidden = []
+    for name in ("package-lock.json", "yarn.lock"):
+        for match in REPO_ROOT.rglob(name):
+            if "node_modules" not in match.parts:
+                forbidden.append(str(match.relative_to(REPO_ROOT)))
+    assert not forbidden, f"Forbidden lockfiles present (use pnpm only): {forbidden}"
+    assert (REPO_ROOT / "apps" / "web" / "pnpm-lock.yaml").is_file()

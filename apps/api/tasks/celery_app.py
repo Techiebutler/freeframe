@@ -50,6 +50,7 @@ celery_app.conf.update(
         "fail_stale_versions": {"queue": "transcoding"},
         "trash_approved_assets": {"queue": "transcoding"},
         "apps.api.tasks.email_tasks.send_invite_email": {"queue": "email_high"},
+        "apps.api.tasks.email_tasks.send_password_reset_email": {"queue": "email_high"},
         "apps.api.tasks.email_tasks.send_mention_email": {"queue": "email_low"},
         "apps.api.tasks.email_tasks.send_comment_email": {"queue": "email_low"},
         "apps.api.tasks.email_tasks.send_approval_email": {"queue": "email_low"},
