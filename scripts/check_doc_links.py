@@ -9,39 +9,65 @@ from pathlib import Path
 
 PRUNE_DIRS = {".git", "node_modules", ".next", ".venv", "__pycache__"}
 # Match standard markdown links, linked badges like [![alt](img)](target),
-# nested images, and reference-style link definitions (`[label]: target`).
+# nested images, and reference-style link definitions (`[label]: target`,
+# including next-line destinations, excluding footnotes `[^1]:`).
 _LINK_RE = re.compile(r"\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^)]+)\)")
 _IMAGE_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
-_REF_LINK_RE = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*(<[^>]+>|\S+)", re.MULTILINE)
+_REF_LINK_RE = re.compile(
+    r"^[ \t]{0,3}(?:>[ \t]?)*\[(?!\^)[^\]]+\]:[ \t]*(?:\n[ \t]*)?(<[^>]+>|\S+)",
+    re.MULTILINE,
+)
+_BQ_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)*")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+\1")
 _MD_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
 
 
 def _strip_markdown_code(text: str) -> str:
-    """Remove fenced code blocks and inline code spans so code examples are not checked as links."""
+    """Remove fenced code blocks (including blockquoted fences) and inline code spans
+    so code examples are not checked as links."""
     out_lines: list[str] = []
     in_fence_char: str | None = None
     in_fence_len = 0
+    in_fence_bq = 0
     for line in text.splitlines():
-        m = _FENCE_RE.match(line)
-        if in_fence_char is None:
-            if m:
-                in_fence_char = m.group(1)[0]
-                in_fence_len = len(m.group(1))
-                out_lines.append("")
-                continue
-            out_lines.append(_INLINE_CODE_RE.sub("", line))
-        else:
-            if (
-                m
-                and m.group(1)[0] == in_fence_char
-                and len(m.group(1)) >= in_fence_len
-                and line[m.end() :].strip() == ""
-            ):
+        bq_match = _BQ_PREFIX_RE.match(line)
+        bq_prefix = bq_match.group(0) if bq_match else ""
+        bq_depth = bq_prefix.count(">")
+        rest = line[len(bq_prefix) :]
+        fence_match = _FENCE_RE.match(rest)
+
+        if in_fence_char is not None:
+            # Leaving the enclosing blockquote closes any fence opened inside it.
+            if bq_depth < in_fence_bq:
                 in_fence_char = None
                 in_fence_len = 0
-            out_lines.append("")
+                in_fence_bq = 0
+            else:
+                if (
+                    fence_match
+                    and fence_match.group(1)[0] == in_fence_char
+                    and len(fence_match.group(1)) >= in_fence_len
+                    and rest[fence_match.end() :].strip() == ""
+                ):
+                    in_fence_char = None
+                    in_fence_len = 0
+                    in_fence_bq = 0
+                out_lines.append("")
+                continue
+
+        if fence_match:
+            ch = fence_match.group(1)[0]
+            info = rest[fence_match.end() :]
+            # CommonMark §4.5: backtick fence info strings cannot contain backticks.
+            if ch != "`" or "`" not in info:
+                in_fence_char = ch
+                in_fence_len = len(fence_match.group(1))
+                in_fence_bq = bq_depth
+                out_lines.append("")
+                continue
+
+        out_lines.append(_INLINE_CODE_RE.sub("", line))
     return "\n".join(out_lines)
 
 

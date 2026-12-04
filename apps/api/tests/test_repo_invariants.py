@@ -222,43 +222,84 @@ def _count_query_calls(node: ast.AST) -> int:
     )
 
 
+def _is_descendant(node: ast.AST, ancestor: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    cur = parents.get(node)
+    while cur is not None:
+        if cur is ancestor:
+            return True
+        cur = parents.get(cur)
+    return False
+
+
+def _query_target_models(node: ast.Call, soft_models: set[str]) -> list[str]:
+    """Return deduplicated soft-deletable model names referenced directly as `db.query(...)` args."""
+    found: list[str] = []
+    for arg in node.args:
+        name: str | None = None
+        if isinstance(arg, ast.Name) and arg.id in soft_models:
+            name = arg.id
+        elif (
+            isinstance(arg, ast.Attribute)
+            and isinstance(arg.value, ast.Name)
+            and arg.value.id in soft_models
+        ):
+            name = arg.value.id
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
 def _find_soft_delete_violations(source: str, filename: str, soft_models: set[str]) -> list[str]:
     tree = ast.parse(source, filename=filename)
     parents = _build_parent_map(tree)
     comment_map = _comment_lines_in_source(source)
     lines = source.splitlines()
-    violations: list[str] = []
+
+    # Precompute every `.query(...)` chain and its line span so overlapping/ambiguous
+    # inline opt-out comments cannot exempt sibling or enclosing queries.
+    all_chains: list[tuple[ast.Call, ast.AST, int, int]] = []
     for node in ast.walk(tree):
-        if not (
+        if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "query"
-            and node.args
         ):
-            continue
-        arg0 = node.args[0]
-        model_name: str | None = None
-        if isinstance(arg0, ast.Name) and arg0.id in soft_models:
-            model_name = arg0.id
-        elif (
-            isinstance(arg0, ast.Attribute)
-            and isinstance(arg0.value, ast.Name)
-            and arg0.value.id in soft_models
-        ):
-            model_name = arg0.value.id
-        if not model_name:
+            chain_expr = _enclosing_query_expr(node, parents)
+            start_ln = getattr(chain_expr, "lineno", node.lineno)
+            end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
+            all_chains.append((node, chain_expr, start_ln, end_ln))
+
+    violations: list[str] = []
+    for node, chain_expr, start_ln, end_ln in all_chains:
+        target_models = _query_target_models(node, soft_models)
+        if not target_models:
             continue
 
-        chain_expr = _enclosing_query_expr(node, parents)
-        if _ast_has_deleted_at_filter_predicate(node, chain_expr, model_name):
-            continue
+        # Exclude lines that overlap with nested or sibling queries (and shared start/end
+        # lines with an enclosing query) so one inline marker cannot exempt another query.
+        excluded_lns: set[int] = set()
+        other_starts_same_line = False
+        for o_node, o_chain, o_start, o_end in all_chains:
+            if o_node is node:
+                continue
+            if o_start == start_ln:
+                other_starts_same_line = True
+            if _is_descendant(chain_expr, o_chain, parents):
+                # `chain_expr` is nested inside `o_chain`: lines shared with `o_chain`'s
+                # opening/closing lines are ambiguous with the outer query.
+                if o_start == o_end:
+                    excluded_lns.add(o_start)
+                else:
+                    excluded_lns.add(o_start)
+                    excluded_lns.add(o_end)
+            else:
+                # `o_chain` is either a nested inner query or a sibling query: never
+                # credit comments on lines belonging to `o_chain`.
+                excluded_lns.update(range(o_start, o_end + 1))
 
-        start_ln = getattr(chain_expr, "lineno", node.lineno)
-        end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
-        # Always allow inline comments on this query chain's own lines and up to two
-        # contiguous comment-only lines immediately above it.
-        candidate_lns = list(range(start_ln, end_ln + 1))
-        candidate_lns.extend(_preceding_comment_lines(lines, start_ln))
+        candidate_lns = [ln for ln in range(start_ln, end_ln + 1) if ln not in excluded_lns]
+        if not other_starts_same_line:
+            candidate_lns.extend(_preceding_comment_lines(lines, start_ln))
 
         # For a single-query parenthesized statement like `x = (\n db.query(...))`
         # or `return (\n db.query(...))`, also check the statement's header line and
@@ -274,7 +315,8 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             stmt_anchor = parent
         if _count_query_calls(stmt_anchor) == 1:
             anchor_ln = getattr(stmt_anchor, "lineno", start_ln)
-            candidate_lns.append(anchor_ln)
+            if anchor_ln not in excluded_lns:
+                candidate_lns.append(anchor_ln)
             candidate_lns.extend(_preceding_comment_lines(lines, anchor_ln))
 
         has_opt_out = any(
@@ -282,12 +324,15 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             for c_ln in candidate_lns
             if c_ln in comment_map
         )
-        if has_opt_out:
-            continue
 
-        violations.append(
-            f"{filename}:{node.lineno} queries {model_name} without {model_name}.deleted_at.is_(None) in .filter()/.where()"
-        )
+        for model_name in target_models:
+            if _ast_has_deleted_at_filter_predicate(node, chain_expr, model_name):
+                continue
+            if has_opt_out:
+                continue
+            violations.append(
+                f"{filename}:{node.lineno} queries {model_name} without {model_name}.deleted_at.is_(None) in .filter()/.where()"
+            )
     return violations
 
 
@@ -390,6 +435,43 @@ def test_soft_delete_ast_checker_rejects_bypasses():
             models,
         )
     ) == 2
+    # Two sibling queries on the same line cannot share a single inline or preceding opt-out
+    assert len(
+        _find_soft_delete_violations(
+            "pair = (db.query(Asset).all(), db.query(Project).all())  # allow-soft-deleted: ambiguous\n",
+            "bad.py",
+            models,
+        )
+    ) == 2
+    assert len(
+        _find_soft_delete_violations(
+            "# allow-soft-deleted: ambiguous\npair = (db.query(Asset).all(), db.query(Project).all())\n",
+            "bad.py",
+            models,
+        )
+    ) == 2
+    # Inline opt-out on an inner nested query must not exempt its unfiltered outer query
+    nested_violations = _find_soft_delete_violations(
+        "x = db.query(Asset).filter(\n    Asset.id.in_(db.query(Project.id)),  # allow-soft-deleted: inner only\n).all()\n",
+        "bad.py",
+        models,
+    )
+    assert len(nested_violations) == 1 and "Asset" in nested_violations[0]
+    # Single-line nested query marker is ambiguous and must reject both queries
+    assert len(
+        _find_soft_delete_violations(
+            "x = db.query(Asset).filter(Asset.id.in_(db.query(Project.id))).all()  # allow-soft-deleted: ambiguous\n",
+            "bad.py",
+            models,
+        )
+    ) == 2
+    # Multi-model db.query(Asset, Project) checks every direct target model
+    multi_model = _find_soft_delete_violations(
+        "db.query(Asset, Project).filter(Asset.deleted_at.is_(None)).all()\n",
+        "bad.py",
+        models,
+    )
+    assert len(multi_model) == 1 and "Project" in multi_model[0]
     # Non-opt-out comment mentioning allow-soft-deleted
     assert _find_soft_delete_violations(
         "# Do not allow-soft-deleted rows here\ndb.query(Project).all()\n",
@@ -409,14 +491,16 @@ def test_soft_delete_ast_checker_rejects_bypasses():
 
 
 def test_soft_delete_queries_filter_deleted_at():
-    """Every `db.query(Model)` or `db.query(Model.col)` in routers/services for a
-    soft-deletable model must enforce `<Model>.deleted_at IS NULL` in `.filter()`
-    or `.where()` on its own query chain, unless explicitly opted out with
-    `# allow-soft-deleted: <reason>` on the query chain or up to two contiguous
-    comment-only lines immediately above it (or above a single-query statement).
+    """Every `db.query(Model, ...)` or `db.query(Model.col, ...)` in routers/services
+    for a soft-deletable model must enforce `<Model>.deleted_at IS NULL` in `.filter()`
+    or `.where()` on its own query chain, unless explicitly opted out with an
+    unambiguous `# allow-soft-deleted: <reason>` on the query chain or up to two
+    contiguous comment-only lines immediately above it (or above a single-query
+    statement).
 
-    Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` primary targets in
-    `routers/` and `services/`. It does not inspect joined models (`.join(Other)`),
+    Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` direct model/column
+    targets in `routers/` and `services/`. It does not inspect aggregate expressions
+    like `db.query(func.count(Model.id))`, joined models (`.join(Other)`),
     SQLAlchemy 2.0 `select()`, `db.get()`, or `tasks/`.
     """
     soft_models = _soft_deletable_model_names()
@@ -736,15 +820,23 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
             [
                 "[![badge](./missing-badge.svg)](./missing-target.md)",
                 "[![ok](https://example.com/b.svg)](./ok.md)",
-                "See [guide][g] and `[inline](./ignored-inline.md)`.",
+                "See [guide][g], [next][n], and `[inline](./ignored-inline.md)` or ```inline```.",
+                "Real link after inline triple-backtick: [broken](./missing-after-span.md).",
                 "",
+                "[^1]: See the docs footnote (not a link).",
                 "[g]: ./missing-ref.md",
+                "[n]:",
+                "    ./missing-next-line-ref.md",
                 "[okref]: ./ok.md",
                 "",
                 "```markdown",
                 "[example](./ignored-fenced.md)",
                 "[fencedref]: ./ignored-fenced-ref.md",
                 "```",
+                "",
+                "> ```markdown",
+                "> [quoted](./ignored-quoted-fenced.md)",
+                "> ```",
             ]
         )
         + "\n",
@@ -755,6 +847,8 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
         "README.md -> ./missing-target.md",
         "README.md -> ./missing-badge.svg",
         "README.md -> ./missing-ref.md",
+        "README.md -> ./missing-next-line-ref.md",
+        "README.md -> ./missing-after-span.md",
     }
 
 
