@@ -80,13 +80,13 @@ function extractOnKeyDownExpr(tag: string): string | null {
   return tag.slice(idx + 'onKeyDown={'.length, j - 1).trim()
 }
 
-/** Extract the body of a named `function foo(...) { ... }` or `const foo = (...) => { ... }`. */
+/** Extract the body of a named `function foo(...) { ... }` or `const foo = [useCallback]((...) => { ... })`. */
 function extractNamedHandlerBody(src: string, name: string): string | null {
-  const fnRe = new RegExp(`(?:function\\s+${name}\\b|const\\s+${name}\\s*=)`)
+  const fnRe = new RegExp(`(?:function\\s+${name}\\b|const\\s+${name}\\s*=\\s*(?:(?:React\\.)?useCallback\\s*\\(\\s*)?)`)
   const match = fnRe.exec(src)
   if (!match) return null
   // Skip past the parameter list `(...)` so destructured params don't match as the body `{`
-  const parenStart = src.indexOf('(', match.index)
+  const parenStart = src.indexOf('(', match.index + match[0].length)
   if (parenStart === -1) return null
   let p = parenStart + 1
   let pDepth = 1
@@ -95,8 +95,10 @@ function extractNamedHandlerBody(src: string, name: string): string | null {
     else if (src[p] === ')') pDepth--
     p++
   }
-  const braceStart = src.indexOf('{', p)
-  if (braceStart === -1) return null
+  const rest = src.slice(p)
+  const bodyPrefix = /^\s*(?::[^=>{]+)?(?:=>)?\s*\{/.exec(rest)
+  if (!bodyPrefix) return null
+  const braceStart = p + bodyPrefix[0].length - 1
   let j = braceStart + 1
   let depth = 1
   let quote: string | null = null

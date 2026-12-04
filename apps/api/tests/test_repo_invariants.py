@@ -97,18 +97,35 @@ def _enclosing_query_expr(query_call: ast.Call, parents: dict[ast.AST, ast.AST])
     return expr
 
 
-def _ast_has_deleted_at_filter_predicate(chain_expr: ast.AST, model_name: str) -> bool:
-    """True only when a `.filter(...)` or `.where(...)` call on the query chain
-    receives an actual AST `<model_name>.deleted_at` predicate (not a comment
-    and not merely an `.order_by(Model.deleted_at)` sort)."""
-    for node in ast.walk(chain_expr):
+_OPT_OUT_COMMENT_RE = re.compile(r"^#\s*allow-soft-deleted:\s+\S")
+
+
+def _ast_has_deleted_at_filter_predicate(
+    query_call: ast.Call,
+    chain_expr: ast.AST,
+    model_name: str,
+) -> bool:
+    """True only when a `.filter(...)` or `.where(...)` call directly on
+    `query_call`'s own receiver chain passes an AST `<model_name>.deleted_at`
+    predicate (ignoring nested subqueries inside `.order_by(...)` or `.filter(...)`)."""
+    cur: ast.AST | None = chain_expr
+    while cur is not None and cur is not query_call:
         if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("filter", "where")
+            isinstance(cur, ast.Call)
+            and isinstance(cur.func, ast.Attribute)
+            and cur.func.attr in ("filter", "where")
         ):
-            for arg in (*node.args, *(kw.value for kw in node.keywords)):
-                for child in ast.walk(arg):
+            for arg in (*cur.args, *(kw.value for kw in cur.keywords)):
+                # Walk argument expression without descending into nested .query(...) subqueries
+                stack: list[ast.AST] = [arg]
+                while stack:
+                    child = stack.pop()
+                    if (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "query"
+                    ):
+                        continue
                     if (
                         isinstance(child, ast.Attribute)
                         and child.attr == "deleted_at"
@@ -116,7 +133,60 @@ def _ast_has_deleted_at_filter_predicate(chain_expr: ast.AST, model_name: str) -
                         and child.value.id == model_name
                     ):
                         return True
+                    stack.extend(ast.iter_child_nodes(child))
+        if isinstance(cur, ast.Call):
+            cur = cur.func
+        elif isinstance(cur, ast.Attribute):
+            cur = cur.value
+        else:
+            break
     return False
+
+
+def _find_soft_delete_violations(source: str, filename: str, soft_models: set[str]) -> list[str]:
+    tree = ast.parse(source, filename=filename)
+    parents = _build_parent_map(tree)
+    comment_map = _comment_lines_in_source(source)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "query"
+            and node.args
+        ):
+            continue
+        arg0 = node.args[0]
+        model_name: str | None = None
+        if isinstance(arg0, ast.Name) and arg0.id in soft_models:
+            model_name = arg0.id
+        elif (
+            isinstance(arg0, ast.Attribute)
+            and isinstance(arg0.value, ast.Name)
+            and arg0.value.id in soft_models
+        ):
+            model_name = arg0.value.id
+        if not model_name:
+            continue
+
+        chain_expr = _enclosing_query_expr(node, parents)
+        if _ast_has_deleted_at_filter_predicate(node, chain_expr, model_name):
+            continue
+
+        start_ln = getattr(chain_expr, "lineno", node.lineno)
+        end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
+        has_opt_out = any(
+            _OPT_OUT_COMMENT_RE.match(comment_map[ln].strip())
+            for ln in range(max(1, start_ln - 2), end_ln + 1)
+            if ln in comment_map
+        )
+        if has_opt_out:
+            continue
+
+        violations.append(
+            f"{filename}:{node.lineno} queries {model_name} without {model_name}.deleted_at in .filter()/.where()"
+        )
+    return violations
 
 
 def _comment_lines_in_source(source: str) -> dict[int, str]:
@@ -140,12 +210,51 @@ def _ast_calls_function(tree: ast.AST, func_name: str) -> bool:
     return False
 
 
+def test_soft_delete_ast_checker_rejects_bypasses():
+    """Verify the AST soft-delete checker rejects comments, sorts, nested subqueries, and spoofed opt-outs."""
+    models = {"Project"}
+    # Commented-out predicate
+    assert _find_soft_delete_violations(
+        "db.query(Project).filter(\n    # Project.deleted_at.is_(None)\n    Project.id == x,\n).first()\n",
+        "bad.py",
+        models,
+    )
+    # Sorting on deleted_at without filtering
+    assert _find_soft_delete_violations(
+        "db.query(Project).order_by(Project.deleted_at.desc()).all()\n",
+        "bad.py",
+        models,
+    )
+    # Nested subquery filter inside order_by must not satisfy the outer query
+    assert _find_soft_delete_violations(
+        "db.query(Project).order_by(db.query(Project.id).filter(Project.deleted_at.is_(None)).scalar_subquery()).all()\n",
+        "bad.py",
+        models,
+    )
+    # Non-opt-out comment mentioning allow-soft-deleted
+    assert _find_soft_delete_violations(
+        "# Do not allow-soft-deleted rows here\ndb.query(Project).all()\n",
+        "bad.py",
+        models,
+    )
+    # Proper filter and proper opt-out both pass
+    assert not _find_soft_delete_violations(
+        "db.query(Project).filter(Project.deleted_at.is_(None)).all()\n",
+        "ok.py",
+        models,
+    )
+    assert not _find_soft_delete_violations(
+        "# allow-soft-deleted: audit query\ndb.query(Project).all()\n",
+        "ok.py",
+        models,
+    )
+
+
 def test_soft_delete_queries_filter_deleted_at():
     """Every `db.query(Model)` or `db.query(Model.col)` in routers/services for a
     soft-deletable model must pass a live `<Model>.deleted_at` AST predicate to
-    `.filter(...)` or `.where(...)` in its query chain, unless explicitly opted out
-    with a `# allow-soft-deleted: <reason>` comment on the chain or up to two
-    preceding lines.
+    `.filter(...)` or `.where(...)` on its own query chain, unless explicitly opted
+    out with `# allow-soft-deleted: <reason>` on the chain or up to two preceding lines.
 
     Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` primary targets in
     `routers/` and `services/`. It does not inspect joined models (`.join(Other)`),
@@ -158,48 +267,9 @@ def test_soft_delete_queries_filter_deleted_at():
     for folder in (API_DIR / "routers", API_DIR / "services"):
         for path in sorted(folder.glob("*.py")):
             source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=str(path))
-            parents = _build_parent_map(tree)
-            comment_map = _comment_lines_in_source(source)
-            for node in ast.walk(tree):
-                if not (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "query"
-                    and node.args
-                ):
-                    continue
-                arg0 = node.args[0]
-                model_name: str | None = None
-                if isinstance(arg0, ast.Name) and arg0.id in soft_models:
-                    model_name = arg0.id
-                elif (
-                    isinstance(arg0, ast.Attribute)
-                    and isinstance(arg0.value, ast.Name)
-                    and arg0.value.id in soft_models
-                ):
-                    model_name = arg0.value.id
-                if not model_name:
-                    continue
-
-                chain_expr = _enclosing_query_expr(node, parents)
-                if _ast_has_deleted_at_filter_predicate(chain_expr, model_name):
-                    continue
-
-                start_ln = getattr(chain_expr, "lineno", node.lineno)
-                end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
-                relevant_comments = "\n".join(
-                    comment_map[ln]
-                    for ln in range(max(1, start_ln - 2), end_ln + 1)
-                    if ln in comment_map
-                )
-                if "allow-soft-deleted" in relevant_comments:
-                    continue
-
-                rel = path.relative_to(REPO_ROOT)
-                violations.append(
-                    f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at in .filter()/.where()"
-                )
+            violations.extend(
+                _find_soft_delete_violations(source, str(path.relative_to(REPO_ROOT)), soft_models)
+            )
 
     assert not violations, (
         "Soft-delete filter missing (add `.filter(<Model>.deleted_at.is_(None))` or `# allow-soft-deleted: <reason>`):\n"
