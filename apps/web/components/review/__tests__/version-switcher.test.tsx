@@ -64,6 +64,17 @@ describe('VersionSwitcher trigger status indicator (#118)', () => {
 
     expect(screen.queryByTestId('version-status-indicator')).toBeNull()
   })
+
+  it('draws the trigger text in the accent foreground, not a fixed white', () => {
+    const v1 = makeVersion({ version_number: 1, processing_status: 'ready' })
+    useReviewStore.getState().setCurrentVersion(v1)
+
+    render(<VersionSwitcher versions={[v1]} />)
+
+    const trigger = screen.getByRole('button', { name: /^v1/ })
+    expect(trigger).toHaveClass('bg-accent', 'text-accent-foreground')
+    expect(trigger).not.toHaveClass('text-white')
+  })
 })
 
 // ─── Per-version ⋯ menu: delete and restore (#419) ───────────────────────────
