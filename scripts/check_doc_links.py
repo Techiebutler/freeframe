@@ -19,18 +19,30 @@ _REF_LINK_RE = re.compile(
 )
 _BQ_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)*")
 _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_LIST_MARKER_RE = re.compile(r"^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+")
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+\1")
-_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
 _MD_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
+
+
+def _leading_indent(s: str) -> int:
+    expanded = s.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip(" "))
 
 
 def _strip_markdown_code(text: str) -> str:
     """Remove fenced code blocks (including blockquoted/list-indented fences),
-    inline code spans, and HTML comments so non-rendered examples are skipped."""
+    standalone 4-space indented code blocks, inline code spans, and HTML comments
+    so non-rendered examples are skipped without swallowing subsequent links."""
     out_lines: list[str] = []
     in_fence_char: str | None = None
     in_fence_len = 0
     in_fence_bq = 0
+    in_fence_max_indent = 3
+    in_html_comment = False
+    list_indent: int | None = None
+    prev_blank_or_indented = True
+
     for line in text.splitlines():
         bq_match = _BQ_PREFIX_RE.match(line)
         bq_prefix = bq_match.group(0) if bq_match else ""
@@ -38,18 +50,17 @@ def _strip_markdown_code(text: str) -> str:
         rest = line[len(bq_prefix) :]
         fence_match = _FENCE_RE.match(rest)
 
+        # 1. Inside an open fenced code block: HTML comments and list markers are literal.
         if in_fence_char is not None:
-            # Leaving the enclosing blockquote closes any fence opened inside it.
             if bq_depth < in_fence_bq:
                 in_fence_char = None
                 in_fence_len = 0
                 in_fence_bq = 0
             else:
-                # Only close at the exact blockquote depth that opened the fence
-                # (deeper `> > \`\`\`` lines are literal content inside the fence).
                 if (
                     bq_depth == in_fence_bq
                     and fence_match
+                    and _leading_indent(rest) <= in_fence_max_indent
                     and fence_match.group(1)[0] == in_fence_char
                     and len(fence_match.group(1)) >= in_fence_len
                     and rest[fence_match.end() :].strip() == ""
@@ -57,10 +68,37 @@ def _strip_markdown_code(text: str) -> str:
                     in_fence_char = None
                     in_fence_len = 0
                     in_fence_bq = 0
+                    prev_blank_or_indented = True
                 out_lines.append("")
                 continue
 
-        if fence_match:
+        # 2. Inside a multiline HTML comment: never interpret fences or links until `-->`.
+        if in_html_comment:
+            end_idx = line.find("-->")
+            if end_idx == -1:
+                out_lines.append("")
+                continue
+            in_html_comment = False
+            line = line[end_idx + 3 :]
+            bq_match = _BQ_PREFIX_RE.match(line)
+            bq_prefix = bq_match.group(0) if bq_match else ""
+            bq_depth = bq_prefix.count(">")
+            rest = line[len(bq_prefix) :]
+            fence_match = _FENCE_RE.match(rest)
+
+        if not rest.strip():
+            prev_blank_or_indented = True
+            out_lines.append("")
+            continue
+
+        indent = _leading_indent(rest)
+        if list_indent is not None and indent < list_indent and not _LIST_MARKER_RE.match(rest):
+            list_indent = None
+
+        max_fence_indent = (list_indent + 3) if list_indent is not None else 3
+
+        # 3. Fenced code block opener (requires <= 3 spaces, or <= list_indent + 3 inside a list).
+        if fence_match and indent <= max_fence_indent:
             ch = fence_match.group(1)[0]
             info = rest[fence_match.end() :]
             # CommonMark §4.5: backtick fence info strings cannot contain backticks.
@@ -68,11 +106,33 @@ def _strip_markdown_code(text: str) -> str:
                 in_fence_char = ch
                 in_fence_len = len(fence_match.group(1))
                 in_fence_bq = bq_depth
+                in_fence_max_indent = max_fence_indent
+                prev_blank_or_indented = False
                 out_lines.append("")
                 continue
 
-        out_lines.append(_INLINE_CODE_RE.sub("", line))
-    return _HTML_COMMENT_RE.sub("", "\n".join(out_lines))
+        # 4. Standalone 4-space indented code block (CommonMark §4.4, outside list context).
+        if list_indent is None and indent >= 4 and prev_blank_or_indented:
+            prev_blank_or_indented = True
+            out_lines.append("")
+            continue
+
+        list_match = _LIST_MARKER_RE.match(rest)
+        if list_match:
+            list_indent = len(rest[: list_match.end()].expandtabs(4))
+
+        prev_blank_or_indented = False
+
+        # 5. Normal text line: strip inline code spans, then single-line/opening HTML comments.
+        cleaned = _INLINE_CODE_RE.sub("", line)
+        cleaned = _HTML_COMMENT_RE.sub("", cleaned)
+        open_idx = cleaned.find("<!--")
+        if open_idx != -1:
+            cleaned = cleaned[:open_idx]
+            in_html_comment = True
+        out_lines.append(cleaned)
+
+    return "\n".join(out_lines)
 
 
 def find_broken_doc_links(root: Path) -> list[str]:

@@ -5,14 +5,18 @@ on:
     branches: [main]
     paths:
       - "**/*.md"
+      - "LICENSE"
       - "docker-compose*.yml"
       - "scripts/check_doc_links.py"
+      - ".github/workflows/docs-check.yml"
   pull_request:
     branches: [main]
     paths:
       - "**/*.md"
+      - "LICENSE"
       - "docker-compose*.yml"
       - "scripts/check_doc_links.py"
+      - ".github/workflows/docs-check.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

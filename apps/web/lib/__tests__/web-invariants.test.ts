@@ -270,23 +270,29 @@ const EQ_OPS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.ExclamationEqualsEqualsToken,
 ])
 
-function isKeyExpr(node: ts.Expression): boolean {
+function isPropNamed(node: ts.Expression, names: ReadonlySet<string>): boolean {
   return (
-    (ts.isIdentifier(node) && node.text === 'key') ||
-    (ts.isPropertyAccessExpression(node) && node.name.text === 'key')
+    (ts.isIdentifier(node) && names.has(node.text)) ||
+    (ts.isPropertyAccessExpression(node) && names.has(node.name.text)) ||
+    (ts.isElementAccessExpression(node) &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      names.has(node.argumentExpression.text))
   )
+}
+
+const KEY_PROPS = new Set(['key', 'code'])
+const KEYCODE_PROPS = new Set(['keyCode', 'which'])
+
+function isKeyExpr(node: ts.Expression): boolean {
+  return isPropNamed(node, KEY_PROPS)
 }
 
 function isKeyCodeExpr(node: ts.Expression): boolean {
-  return (
-    (ts.isIdentifier(node) && (node.text === 'keyCode' || node.text === 'which')) ||
-    (ts.isPropertyAccessExpression(node) &&
-      (node.name.text === 'keyCode' || node.name.text === 'which'))
-  )
+  return isPropNamed(node, KEYCODE_PROPS)
 }
 
 function isEnterLiteral(node: ts.Expression): boolean {
-  return ts.isStringLiteralLike(node) && node.text === 'Enter'
+  return ts.isStringLiteralLike(node) && (node.text === 'Enter' || node.text === 'NumpadEnter')
 }
 
 function isNumeric13(node: ts.Expression): boolean {
@@ -294,8 +300,8 @@ function isNumeric13(node: ts.Expression): boolean {
 }
 
 /** True when `fn` (or a directly-called local helper, excluding uncalled nested functions)
- * checks raw Enter key handling (`e.key === 'Enter'`, `switch (e.key)`, `e.keyCode === 13`,
- * or `['Enter'].includes(e.key)`). */
+ * checks raw Enter key handling (`e.key === 'Enter'`, `e['key']`, `e.code`, `switch (e.key)`,
+ * `e.keyCode === 13`, `switch (e.keyCode)`, or `['Enter'].includes(e.key)`). */
 function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase, checker: ts.TypeChecker): boolean {
   for (const target of collectDirectlyInvokedHandlers(fn, checker)) {
     if (!target.body) continue
@@ -313,11 +319,21 @@ function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase, checker: ts.TypeC
           return
         }
       }
-      if (ts.isSwitchStatement(node) && isKeyExpr(node.expression)) {
-        for (const clause of node.caseBlock.clauses) {
-          if (ts.isCaseClause(clause) && isEnterLiteral(clause.expression)) {
-            found = true
-            return
+      if (ts.isSwitchStatement(node)) {
+        if (isKeyExpr(node.expression)) {
+          for (const clause of node.caseBlock.clauses) {
+            if (ts.isCaseClause(clause) && isEnterLiteral(clause.expression)) {
+              found = true
+              return
+            }
+          }
+        }
+        if (isKeyCodeExpr(node.expression)) {
+          for (const clause of node.caseBlock.clauses) {
+            if (ts.isCaseClause(clause) && isNumeric13(clause.expression)) {
+              found = true
+              return
+            }
           }
         }
       }
@@ -392,6 +408,10 @@ describe('web repository invariants', () => {
           handlerCallsImported(handler!, '@/lib/utils', 'isSendEnter', checker),
           `<textarea> onKeyDown handler in ${rel} must call isSendEnter imported from '@/lib/utils'`,
         ).toBe(true)
+        expect(
+          checksRawEnterKey(handler!, checker),
+          `<textarea> onKeyDown handler in ${rel} must not bypass isSendEnter with raw Enter checks`,
+        ).toBe(false)
       }
       expect(keyDownCount, `${rel} must have at least one <textarea> using isSendEnter`).toBeGreaterThan(0)
     }
@@ -407,7 +427,8 @@ describe('web repository invariants', () => {
         `${rel} touches scrollHeight directly; reuse useAutoGrow from '@/hooks/use-auto-grow'`,
       ).toBe(false)
 
-      // Inspect every <textarea> onKeyDown handler via TypeScript symbol resolution.
+      // Inspect every <textarea> onKeyDown handler via TypeScript symbol resolution;
+      // raw Enter checks are forbidden even alongside a call to isSendEnter.
       for (const el of findTextareaElements(sf)) {
         const keyDownAttr = getJsxAttr(el, 'onKeyDown')
         if (!keyDownAttr) continue
@@ -416,12 +437,10 @@ describe('web repository invariants', () => {
           handler,
           `Could not resolve <textarea> onKeyDown handler in ${rel}`,
         ).not.toBeNull()
-        if (checksRawEnterKey(handler!, checker)) {
-          expect(
-            handlerCallsImported(handler!, '@/lib/utils', 'isSendEnter', checker),
-            `<textarea> onKeyDown in ${rel} hand-rolls Enter handling; reuse isSendEnter from '@/lib/utils'`,
-          ).toBe(true)
-        }
+        expect(
+          checksRawEnterKey(handler!, checker),
+          `<textarea> onKeyDown in ${rel} hand-rolls raw Enter handling; use only isSendEnter from '@/lib/utils'`,
+        ).toBe(false)
       }
     }
   })
@@ -531,6 +550,27 @@ describe('web repository invariants', () => {
       )!
       expect(checksRawEnterKey(h, wrapped.checker)).toBe(true)
       expect(handlerCallsImported(h, '@/lib/utils', 'isSendEnter', wrapped.checker)).toBe(false)
+    }
+
+    // Raw Enter alongside isSendEnter (`isSendEnter(e) || e.key === 'Enter'`) is still flagged
+    for (const bypassBody of [
+      `if (isSendEnter(e) || e.key === 'Enter') submit()`,
+      `if (e['key'] === 'Enter') submit()`,
+      `if (e.code === 'Enter') submit()`,
+      `switch (e.keyCode) { case 13: submit(); break }`,
+    ]) {
+      const bypass = parseTsxWithChecker(`
+        import { isSendEnter } from '@/lib/utils'
+        function Comp() {
+          const onKey = (e: KeyboardEvent) => { ${bypassBody} }
+          return <textarea onKeyDown={onKey} />
+        }
+      `)
+      const bh = resolveOnKeyDownHandler(
+        getJsxAttr(findTextareaElements(bypass.sf)[0], 'onKeyDown')!,
+        bypass.checker,
+      )!
+      expect(checksRawEnterKey(bh, bypass.checker)).toBe(true)
     }
 
     // Commented-out isSendEnter must not pass

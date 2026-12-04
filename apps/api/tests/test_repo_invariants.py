@@ -865,7 +865,16 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
                 "    [indented](./ignored-list-fenced.md)",
                 "    ```",
                 "",
-                "<!-- [commented](./ignored-html-comment.md) -->",
+                "<!--",
+                "```",
+                "[commented](./ignored-html-comment.md)",
+                "-->",
+                "Visible after comment fence: [broken](./missing-after-html-comment.md)",
+                "",
+                "    ```",
+                "    [indented-code](./ignored-indented-code.md)",
+                "",
+                "Visible after indented code block: [broken](./missing-after-indented-code.md)",
             ]
         )
         + "\n",
@@ -879,6 +888,8 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
         "README.md -> ./missing-next-line-ref.md",
         "README.md -> ./missing-after-span.md",
         "README.md -> ./missing-bq-next-line.md",
+        "README.md -> ./missing-after-html-comment.md",
+        "README.md -> ./missing-after-indented-code.md",
     }
 
 
