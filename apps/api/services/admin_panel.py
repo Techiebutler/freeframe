@@ -877,17 +877,16 @@ def _still_being_written(db: Session, project_ids: list, asset_ids: list, versio
     An upload without its own deletion stamp may still be transferring under
     a trashed parent. Keep it while its activity is inside the reaper window.
     Explicitly discarded uploads can go. A processing version without its own
-    stamp is always in flight: deleting an asset or a project stamps only the
-    parent, and the stuck-processing requeue sweep keeps redispatching such a
-    version under it. That refusal ends only when the job reaches `ready` or
-    `failed`, or when the retention collector takes the parent. A job that never
-    finishes (a hung or poison file) therefore keeps Empty trash and that row
-    refused until the collector runs, which it never does at
-    `SOFT_DELETE_RETENTION_DAYS=0`. A version stamped itself is skipped by that
-    sweep and goes once its last upload activity is older than the requeue
-    window; that age is not refreshed by a job already re-sent before the stamp,
-    so it does not prove no job is running. A disabled sweep provides no age at
-    which work is known to be abandoned.
+    stamp is in flight while its job runs: deleting an asset or a project stamps
+    only the parent. The stuck-processing requeue sweep does not re-send such a
+    version; it marks it `failed` once no attempt has started on it for
+    `STUCK_PROCESSING_TIMEOUT_HOURS`, which ends the refusal. Until then, or
+    with that sweep disabled, the refusal ends only when the job reaches `ready`
+    or `failed`, or when the retention collector takes the parent. A version
+    stamped itself is skipped by that sweep and goes once its last activity is
+    older than the requeue window; every transcode attempt refreshes that age
+    when it starts, and the window clears the transcoder's 4-hour ceiling. A
+    disabled sweep provides no age at which work is known to be abandoned.
     """
     if not project_ids and not asset_ids and not version_ids:
         return []
@@ -921,7 +920,8 @@ def _still_being_written(db: Session, project_ids: list, asset_ids: list, versio
             hours = settings.stuck_processing_timeout_hours
             setting = "STUCK_PROCESSING_TIMEOUT_HOURS"
             if version.deleted_at is None:
-                # Under a trashed parent the requeue sweep still redispatches it.
+                # Under a trashed parent the requeue sweep no longer re-sends
+                # it, but marks it failed once it is past the sweep's cutoff.
                 in_flight.add(_InFlight(label, uploading, setting if hours <= 0 else None))
                 continue
         activity = version.last_activity_at or version.created_at

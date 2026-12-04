@@ -3,7 +3,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone, timedelta
 
 from botocore.exceptions import ClientError
-from sqlalchemy import text, func
+from sqlalchemy import text, func, or_
 from sqlalchemy.orm import Session
 
 from .celery_app import celery_app
@@ -634,81 +634,138 @@ def requeue_stuck_processing():
     reaper filters on `uploading` and `failed` only, so the bytes kept counting
     against the storage cap and the upload sat in the panel's Active tab forever.
 
-    This re-dispatches rather than condemning. Marking such a version `failed`
-    would be worse than leaving it: CompleteMultipartUpload has already run by
-    then, so the raw object is fully assembled, and nothing ever re-queues a
-    `failed` version -- a twenty-second broker restart after a large upload would
-    leave that master untranscoded for good.
+    A live version is re-dispatched rather than condemned on its first misses.
+    CompleteMultipartUpload has already run by then, so the raw object is fully
+    assembled, and nothing ever re-queues a `failed` version -- marking it failed
+    at once would leave that master untranscoded for good after a twenty-second
+    broker restart.
 
-    Versions whose asset or project is soft-deleted are skipped: a worker should
-    not keep running for content already in the trash. Re-dispatches of one
-    version are capped by `stuck_processing_max_requeues` (default 3). Once the
-    cap is reached the version is marked failed, because a worker killed
-    outright (OOM, a segfault) would otherwise be re-sent every hour forever.
+    Re-dispatches of one version are capped by `stuck_processing_max_requeues`
+    (default 3), because a worker killed outright (OOM, a segfault) would
+    otherwise be re-sent forever. Each re-dispatch stamps `last_activity_at`, and
+    so does the start of every `process_asset` attempt, so the version has to sit
+    a full timeout window without an attempt starting before it is counted again:
+    with the defaults it is re-sent at 6, 12 and 18 hours and marked failed at 24.
     A cap of 0 disables that limit.
+
+    A version whose asset or project is in the trash is not re-sent; it is marked
+    failed once it is past the cutoff. No attempt has started on it for a full
+    timeout window, which is longer than the transcoder's 4-hour ceiling, so
+    nothing is still writing it, and leaving it at `processing` would keep Delete
+    permanently and Empty trash refusing it.
     """
     hours = settings.stuck_processing_timeout_hours
     if hours <= 0:
         log.warning("requeue: disabled (stuck_processing_timeout_hours=%s)", hours)
         return 0
 
+    db = SessionLocal()
+    try:
+        requeued, capped = _requeue_stuck_processing(db, hours)
+        db.commit()
+    finally:
+        db.close()
+
+    # Announce only what the commit made true, as `process_asset` does after its
+    # last retry. Only the cap path: a trashed asset has no page left to update.
+    from .transcode_tasks import _notify_webhook, _publish_event
+    for project_id, asset_id, version_id in capped:
+        _publish_event(str(project_id), "transcode_failed", {
+            "asset_id": str(asset_id),
+            "version_id": str(version_id),
+            "error": "Transcode did not finish after repeated attempts",
+        })
+        _notify_webhook("transcode_failed", str(asset_id), str(version_id))
+    return requeued
+
+
+def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
+    """The sweep's work on `db`, without the commit. Returns the number of
+    re-dispatches and the (project_id, asset_id, version_id) of each version the
+    cap marked failed. `now` is a parameter so a test can age rows between sweeps.
+    """
+    now = now or datetime.now(timezone.utc)
     # The cutoff must clear the transcoder's own 4-hour ceiling, or a legitimately
     # slow encode gets a second worker started on top of the one still running.
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    cutoff = now - timedelta(hours=hours)
     from .celery_app import send_task_safe
     from .transcode_tasks import process_asset
 
-    db = SessionLocal()
-    try:
-        stuck = (
-            db.query(AssetVersion)
-            .join(Asset, Asset.id == AssetVersion.asset_id)
-            .join(Project, Project.id == Asset.project_id)
-            .filter(
-                AssetVersion.processing_status == ProcessingStatus.processing,
-                AssetVersion.deleted_at.is_(None),
-                Asset.deleted_at.is_(None),
-                Project.deleted_at.is_(None),
-                func.coalesce(AssetVersion.last_activity_at, AssetVersion.created_at) < cutoff,
-            )
-            .all()
+    parent_trashed = or_(Asset.deleted_at.isnot(None), Project.deleted_at.isnot(None))
+    stuck = (
+        db.query(AssetVersion, Asset.project_id, parent_trashed)
+        .join(Asset, Asset.id == AssetVersion.asset_id)
+        .join(Project, Project.id == Asset.project_id)
+        .filter(
+            AssetVersion.processing_status == ProcessingStatus.processing,
+            AssetVersion.deleted_at.is_(None),
+            # `<=`: a version stamped by the sweep one timeout ago is due now,
+            # not an hour later.
+            func.coalesce(AssetVersion.last_activity_at, AssetVersion.created_at) <= cutoff,
         )
+        .all()
+    )
 
-        requeued = 0
-        cap = settings.stuck_processing_max_requeues
-        for v in stuck:
-            # A version whose output is already written finished its transcode and
-            # simply never had its status updated. Re-running it would redo hours
-            # of work to reach the same bytes, so treat the output as the truth.
-            done = db.query(MediaFile).filter(
-                MediaFile.version_id == v.id,
-                MediaFile.s3_key_processed.isnot(None),
-            ).first()
-            if done is not None:
-                v.processing_status = ProcessingStatus.ready
-                log.info("requeue: version %s already had output; marking ready", v.id)
-                continue
+    requeued = 0
+    capped = []
+    cap = settings.stuck_processing_max_requeues
+    for v, project_id, trashed in stuck:
+        # A version whose output is already written finished its transcode and
+        # simply never had its status updated. Re-running it would redo hours
+        # of work to reach the same bytes, so treat the output as the truth.
+        done = db.query(MediaFile).filter(
+            MediaFile.version_id == v.id,
+            MediaFile.s3_key_processed.isnot(None),
+        ).first()
+        if done is not None:
+            v.processing_status = ProcessingStatus.ready
+            _clear_stuck_requeue_attempts(v.id)
+            log.info("requeue: version %s already had output; marking ready", v.id)
+            continue
 
-            if cap > 0:
-                attempts = _stuck_requeue_attempts(v.id, cap, hours)
-                if attempts is not None and attempts > cap:
-                    v.processing_status = ProcessingStatus.failed
+        if trashed:
+            if _fail_if_still_processing(db, v.id):
+                log.warning("requeue: version %s is stuck under a trashed parent; marking failed", v.id)
+            continue
+
+        if cap > 0:
+            attempts = _stuck_requeue_attempts(v.id, cap, hours)
+            if attempts is not None and attempts > cap:
+                if _fail_if_still_processing(db, v.id):
+                    capped.append((project_id, v.asset_id, v.id))
                     log.warning(
                         "requeue: version %s reached the cap of %s re-dispatches; marking failed",
                         v.id, cap,
                     )
-                    continue
+                continue
 
-            send_task_safe(process_asset, str(v.asset_id), str(v.id))
-            log.info("requeue: re-dispatched transcode for version %s", v.id)
-            requeued += 1
+        # Restart the clock, so the next sweep counts this version again only
+        # after a full timeout window with no attempt started.
+        v.last_activity_at = now
+        send_task_safe(process_asset, str(v.asset_id), str(v.id))
+        log.info("requeue: re-dispatched transcode for version %s", v.id)
+        requeued += 1
 
-        db.commit()
-        if stuck:
-            log.info("requeue: %s stuck, %s re-dispatched", len(stuck), requeued)
-        return requeued
-    finally:
-        db.close()
+    if stuck:
+        log.info("requeue: %s stuck, %s re-dispatched", len(stuck), requeued)
+    return requeued, capped
+
+
+def _fail_if_still_processing(db, version_id) -> bool:
+    """Mark the version failed only if it is still `processing`, so a `ready`
+    a worker commits while the sweep runs is never overwritten (the claim
+    pattern /upload/complete uses)."""
+    return bool(
+        db.query(AssetVersion)
+        .filter(
+            AssetVersion.id == version_id,
+            AssetVersion.processing_status == ProcessingStatus.processing,
+        )
+        .update(
+            {AssetVersion.processing_status: ProcessingStatus.failed},
+            synchronize_session=False,
+        )
+    )
 
 
 _STUCK_REQUEUE_KEY_PREFIX = "stuck_processing_requeue:"
@@ -726,20 +783,32 @@ def _stuck_requeue_attempts(version_id, cap: int, timeout_hours: int) -> int | N
     """
     try:
         from ..services.redis_service import get_redis
-        r = get_redis()
         key = f"{_STUCK_REQUEUE_KEY_PREFIX}{version_id}"
-        count = int(r.incr(key))
         ttl_seconds = max(int(timeout_hours * 3600) * (cap + 1), _STUCK_REQUEUE_TTL_FLOOR_SECONDS)
-        # Refresh the expiry on every increment so a version that keeps failing
-        # close to the cap cannot lose its count when the first TTL elapses.
-        r.expire(key, ttl_seconds)
-        return count
+        # One MULTI/EXEC, so the key cannot be left without a TTL. The expiry is
+        # refreshed on every increment so a version close to the cap cannot lose
+        # its count when the first TTL elapses.
+        pipe = get_redis().pipeline(transaction=True)
+        pipe.incr(key)
+        pipe.expire(key, ttl_seconds)
+        count, _ = pipe.execute()
+        return int(count)
     except Exception as exc:
         log.warning(
             "requeue: could not count attempts for version %s: %s",
             version_id, exc,
         )
         return None
+
+
+def _clear_stuck_requeue_attempts(version_id) -> None:
+    """Drop the re-dispatch counter once the version is ready. Best effort:
+    the key expires on its own."""
+    try:
+        from ..services.redis_service import get_redis
+        get_redis().delete(f"{_STUCK_REQUEUE_KEY_PREFIX}{version_id}")
+    except Exception as exc:
+        log.warning("requeue: could not clear the count for version %s: %s", version_id, exc)
 
 
 @celery_app.task(name="cleanup_soft_deleted")

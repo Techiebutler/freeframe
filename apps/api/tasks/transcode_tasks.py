@@ -4,6 +4,7 @@ import os
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 
 # Ensure the workspace root is on the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
@@ -51,8 +52,11 @@ def process_asset(self, asset_id: str, version_id: str):
             _notify_webhook("transcode_failed", asset_id, version_id)
             return
 
-        # Reset to processing status before each attempt
+        # Reset to processing status before each attempt, and mark when the
+        # attempt started: the stuck-processing sweep ages the version from
+        # this, so a retry chain still running is not taken for a stuck one.
         version.processing_status = ProcessingStatus.processing
+        version.last_activity_at = datetime.now(timezone.utc)
         db.commit()
 
         output_prefix = f"processed/{asset.project_id}/{asset_id}/{version_id}"
@@ -80,6 +84,8 @@ def process_asset(self, asset_id: str, version_id: str):
             _record_derived_size(db, media_file, output_prefix)
             version.processing_status = ProcessingStatus.ready
             db.commit()
+            from .cleanup_tasks import _clear_stuck_requeue_attempts
+            _clear_stuck_requeue_attempts(version.id)
 
             # Publish SSE event (best-effort)
             _publish_event(str(asset.project_id), "transcode_complete", {
