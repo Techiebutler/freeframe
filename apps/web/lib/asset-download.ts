@@ -1,9 +1,14 @@
 import { api } from '@/lib/api'
 import type { DownloadOption } from '@/types'
 
-/** What an asset can be downloaded as: the original, then the transcode. */
-export function fetchAssetDownloadOptions(assetId: string): Promise<DownloadOption[]> {
-  return api.get<DownloadOption[]>(`/assets/${assetId}/downloads`)
+/**
+ * What an asset can be downloaded as: the original, then the transcode.
+ * `versionId` is the version to list; left out, the one the asset shows.
+ * Each version has its own files.
+ */
+export function fetchAssetDownloadOptions(assetId: string, versionId?: string): Promise<DownloadOption[]> {
+  const query = versionId ? `?version_id=${encodeURIComponent(versionId)}` : ''
+  return api.get<DownloadOption[]>(`/assets/${assetId}/downloads${query}`)
 }
 
 /**
@@ -11,6 +16,8 @@ export function fetchAssetDownloadOptions(assetId: string): Promise<DownloadOpti
  * left out, the server serves the transcode where there is one. `preferOriginal`
  * (bulk downloads) asks for the original when the instance allows originals.
  * `versionId` is the version to download; left out, the one the asset shows.
+ * List with fetchAssetDownloadOptions for the same version: a rendition id
+ * names a file of the version it was listed for.
  */
 export async function downloadAsset(
   assetId: string, rendition?: string, preferOriginal = false, versionId?: string,
