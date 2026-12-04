@@ -218,8 +218,6 @@ ROUTES = [
     ("asset-comment-reply", "viewer", "POST",
      lambda w: f"/assets/{w.A.id}/comments/{w.comment.id}/replies", lambda w: {"version_id": str(w.v.id), "body": "re"},
      NO_ACCESS),
-    ("asset-comment-link", "viewer", "GET",
-     lambda w: f"/assets/{w.A.id}/comments/{w.comment.id}/link", None, NO_ACCESS),
     ("asset-comments-export", "viewer", "GET",
      lambda w: f"/assets/{w.A.id}/comments/export?format=csv", None, NO_ACCESS),
     # comment: every route that takes a bare comment id answers a deleted

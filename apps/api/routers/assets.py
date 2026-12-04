@@ -366,10 +366,10 @@ def delete_asset_version(
 
     Until the retention purge, or an admin's permanent delete from the trash, it
     keeps its media, comments and approvals. The version, comment and approval
-    listings leave them out with it, share links included, while a notification
-    keeps quoting such a comment. The purge then reclaims them as it does for
-    any soft-deleted version. Its number stays burned either way (see
-    `next_version_number`).
+    listings leave them out with it, share links included, and so do the
+    notifications, the Mentioned list and the routes handed one of them by id.
+    The purge then reclaims them as it does for any soft-deleted version. Its
+    number stays burned either way (see `next_version_number`).
 
     Answers with the asset's latest version afterwards, because deleting the
     newest one quietly makes the previous one current, share links set to show

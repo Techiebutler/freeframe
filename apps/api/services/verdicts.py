@@ -304,12 +304,20 @@ def remove_verdict(db: Session, asset: Asset, verdict_id: uuid.UUID, remover: Us
     (owner or editor). The log names who removed it and whose it was. Notifies nobody.
 
     404 when no such verdict exists on this asset, so an id from another asset reads
-    the same as one that was never there.
+    the same as one that was never there. So does one on a version deleted on its
+    own (#419): that verdict is kept for a restore and left out of every listing,
+    and this delete is a hard one, so it would not come back with its version.
     """
     row = db.query(Approval).filter(
         Approval.id == verdict_id,
         Approval.asset_id == asset.id,
         Approval.deleted_at.is_(None),
+        Approval.version_id.in_(
+            select(AssetVersion.id).where(
+                AssetVersion.asset_id == asset.id,
+                AssetVersion.deleted_at.is_(None),
+            )
+        ),
     ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Verdict not found")

@@ -781,6 +781,44 @@ def test_a_comment_the_listing_no_longer_shows_is_not_reached_by_id(
     assert w.deleted_objects == []
 
 
+@pytest.mark.parametrize("route", ["patch", "resolve", "react", "reactions", "attach",
+                                   "delete-attachment", "delete"])
+@pytest.mark.parametrize("thread_on", ["deleted", "live"])
+def test_a_reply_on_another_version_than_its_thread_goes_with_the_thread(
+        client, db, w, route, thread_on):
+    """A reply written before replies took their parent's version (#615) can sit
+    on another version than the comment its thread begins with. The listing goes
+    by the thread's root, so a route handed the reply's id does too: hidden with
+    a thread on a deleted version, reached under a root on a live one, whatever
+    the reply's own version says."""
+    from apps.api.models.comment import Comment, CommentAttachment
+    live, gone = w.v[0], w.v[1]
+    root_version, own_version = (gone, live) if thread_on == "deleted" else (live, gone)
+    root = Comment(asset_id=w.A.id, version_id=root_version.id, author_id=w.viewer.id, body="root")
+    db.add(root); db.flush()
+    reply = Comment(asset_id=w.A.id, version_id=own_version.id, parent_id=root.id,
+                    author_id=w.viewer.id, body="an older reply")
+    db.add(reply); db.flush()
+    att = _attach(client, w, reply.id, w.viewer, "viewer.png")
+    r = client.delete(f"/assets/{w.A.id}/versions/{gone.id}", headers=_auth(w.editor))
+    assert r.status_code == 200, r.text
+    listed = client.get(f"/assets/{w.A.id}/comments", headers=_auth(w.viewer)).json()
+    assert ("an older reply" in str(listed)) == (thread_on == "live")
+
+    r = _by_id(client, w, w.viewer, reply.id, att)[route]()
+    if thread_on == "live":
+        assert r.status_code < 300, (route, r.status_code, r.text)
+        return
+    unknown = _by_id(client, w, w.viewer, uuid.uuid4(), att)[route]()
+    assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()) == (404, NOT_FOUND), (
+        route, r.status_code, r.text)
+    db.expire_all()
+    row = db.get(Comment, reply.id)
+    assert (row.body, row.resolved, row.deleted_at) == ("an older reply", False, None)
+    assert db.query(CommentAttachment).filter(CommentAttachment.comment_id == reply.id).count() == 1
+    assert w.deleted_objects == []
+
+
 def test_a_comment_under_a_deleted_one_takes_no_replies(client, db, w):
     """Each reply route answers a comment under a deleted one as it answers an
     unknown parent, and writes nothing."""
