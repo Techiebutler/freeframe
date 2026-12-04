@@ -216,12 +216,12 @@ export function VersionSwitcher({
         }}
       >
         <DropdownMenu.Trigger asChild>
-          <button ref={triggerRef} className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 bg-accent text-white text-xs font-medium hover:bg-accent/90 transition-colors outline-none">
+          <button ref={triggerRef} className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 bg-accent text-accent-foreground text-xs font-medium hover:bg-accent/90 transition-colors outline-none">
             <span>v{currentVersion?.version_number ?? latest.version_number}</span>
             {inFlightCfg && (
               <span
                 data-testid="version-status-indicator"
-                className="inline-flex items-center gap-1 text-[11px] text-white/90"
+                className="inline-flex items-center gap-1 text-[11px] text-accent-foreground opacity-90"
                 title={`v${latest.version_number} — ${inFlightCfg.label}`}
               >
                 {inFlightCfg.icon}

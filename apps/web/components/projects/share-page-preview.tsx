@@ -61,7 +61,7 @@ export function SharePagePreviewFrame({
           <span className="truncate text-[13px] font-medium text-text-primary">{title}</span>
         </div>
         {allowDownload && (
-          <span className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11px] font-medium text-white">
+          <span className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11px] font-medium text-accent-foreground">
             <Download className="h-3 w-3" />
             Download All
           </span>
