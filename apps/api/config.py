@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # ceiling, or a legitimately slow encode gets a second worker on top of it.
     # 0 disables the sweep.
     stuck_processing_timeout_hours: int = 6
+    # How many times the stuck-processing sweep will re-dispatch one version.
+    # Once the cap is reached the version is marked failed, because nothing
+    # re-queues a failed version. 0 disables the cap (the previous behaviour).
+    stuck_processing_max_requeues: int = 3
     stale_upload_timeout_hours: int = 24
 
     # Retention GC: rows soft-deleted (deleted_at) longer than this are hard-deleted and their
