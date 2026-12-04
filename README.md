@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker)](docker-compose.aio.yml)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](docs/contributing.md)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 freeframed is a fork of [FreeFrame](https://github.com/Techiebutler/freeframe), tuned for
 a single creator who wants to self-host media review on a NAS, mini PC, or office
@@ -35,7 +35,7 @@ deployments. If that is the direction you want, use or contribute to mainline
 ## Quick Start: NAS / All-In-One
 
 The primary deployment path is [`docker-compose.aio.yml`](docker-compose.aio.yml)
-and [`deploy/allinone`](deploy/allinone/README.md). It runs the web UI, API,
+and [`docs/deployment.md`](docs/deployment.md). It runs the web UI, API,
 workers, PostgreSQL, Redis, MinIO, nginx, and supervisor in one container. All
 state lives in a bind mount.
 
@@ -60,10 +60,8 @@ Reverse proxy is optional on a trusted LAN. If you put nginx, Nginx Proxy
 Manager, Caddy, or another proxy in front, forward it to port `8080` and set
 `FRONTEND_URL` and `CORS_ORIGINS` to the public origin.
 
-See [deploy/allinone/README.md](deploy/allinone/README.md) for GPU flags,
-reverse proxy examples, backups, and object-storage notes.
-
-Full deployment details are in [docs/deployment.md](docs/deployment.md). If you
+See [docs/deployment.md](docs/deployment.md) for GPU flags,
+reverse proxy examples, backups, and object-storage notes. If you
 need a multi-container stack with separately managed services, use mainline
 [FreeFrame](https://github.com/Techiebutler/freeframe) — this fork ships only
 the all-in-one path.
@@ -116,15 +114,14 @@ nginx :80 in container, usually published as host :8080
 | Transcoding  | FFmpeg (multi-bitrate HLS)                        |
 | Storage      | MinIO in all-in-one, or any S3-compatible service |
 | Proxy        | nginx in the container; bring your own TLS proxy  |
-| Auth         | JWT + magic code email login                      |
+| Auth         | JWT + invite-only accounts + agent API tokens    |
 
 ## Documentation
 
 | Guide | Description |
 |-------|-------------|
 | [Deployment](docs/deployment.md) | NAS all-in-one setup, proxy, storage, backups |
-| [Architecture](docs/architecture.md) | System design, data flow, media pipeline, permissions |
-| [Contributing](docs/contributing.md) | Dev setup, testing, code style, PR process |
+| [Contributing](CONTRIBUTING.md) | Dev setup, testing, PR process |
 | [Environment Variables](.env.example) | Full config reference with comments |
 
 ## Contributing
@@ -132,7 +129,7 @@ nginx :80 in container, usually published as host :8080
 Contributions that improve the single-box creator workflow belong here. Work
 aimed at SaaS, multi-tenant, or production-house deployments belongs upstream in
 [FreeFrame](https://github.com/Techiebutler/freeframe). See
-[docs/contributing.md](docs/contributing.md).
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

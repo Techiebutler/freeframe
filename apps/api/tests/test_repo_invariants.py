@@ -31,6 +31,7 @@ from apps.api.schemas.auth import (
     ChangePasswordRequest,
     ResetPasswordRequest,
 )
+from apps.api.schemas.comment import AuthorInfo, GuestAuthorInfo
 from apps.api.tasks.celery_app import celery_app
 import apps.api.tasks.email_tasks  # noqa: F401
 import apps.api.tasks.purge_tasks  # noqa: F401
@@ -311,7 +312,35 @@ def test_shipped_review_skill_matches_ffd_cli():
     assert f"{ffd.EXIT_FAILED} means" in skill_text
 
 
-# ── 8. pnpm-only lockfile guard ────────────────────────────────────────────────
+# ── 8. Guest privacy & documentation link integrity ────────────────────────────
+
+def test_guest_and_comment_author_schemas_never_expose_email():
+    """Comment/guest author payloads shown on share links must not expose email addresses."""
+    assert "email" not in AuthorInfo.model_fields
+    assert "email" not in GuestAuthorInfo.model_fields
+
+
+def test_no_broken_local_markdown_links():
+    """Relative file links in repo markdown docs must resolve to existing files."""
+    md_files = list(REPO_ROOT.glob("*.md")) + list((REPO_ROOT / "docs").glob("*.md"))
+    link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    broken: list[str] = []
+    for md in sorted(md_files):
+        text = md.read_text(encoding="utf-8")
+        for match in link_re.finditer(text):
+            target = match.group(1).strip()
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            rel_path = target.split("#", 1)[0]
+            if not rel_path:
+                continue
+            resolved = (md.parent / rel_path).resolve()
+            if not resolved.exists():
+                broken.append(f"{md.relative_to(REPO_ROOT)} -> {target}")
+    assert not broken, f"Broken local markdown links: {broken}"
+
+
+# ── 9. pnpm-only lockfile guard ────────────────────────────────────────────────
 
 def test_no_npm_or_yarn_lockfiles():
     """Use pnpm only; never commit package-lock.json or yarn.lock."""

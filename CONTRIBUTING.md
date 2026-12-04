@@ -5,11 +5,10 @@ for individual creators and small teams self-hosting on one box. Contributions t
 improve the single-box, low-ops creator workflow belong here; work aimed at SaaS,
 multi-tenant, or production-house deployments belongs upstream in mainline FreeFrame.
 
-See the full guides:
+See also:
 
-- **[Development Setup & Contributing Guide](docs/contributing.md)** — prerequisites, dev environment, coding standards
-- **[Architecture Overview](docs/architecture.md)** — system design, tech stack, data flow
 - **[Deployment Guide](docs/deployment.md)** — NAS all-in-one setup, Docker, environment variables
+- **[Agent Instructions](AGENTS.md)** — product scope boundaries and operational constraints
 
 ## Quick Start
 
@@ -25,7 +24,7 @@ docker compose -f docker-compose.dev.yml up --build
 
 1. Fork and create a branch: `git checkout -b feat/my-feature`
 2. Make your changes and write tests
-3. Ensure CI passes: `python -m pytest apps/api/tests/ -v` and `pnpm -C apps/web build`
+3. Ensure CI passes: `python -m pytest apps/api/tests/ -v` and in `apps/web`: `pnpm test`, `pnpm exec tsc --noEmit`, `pnpm lint`, `pnpm build`
 4. Open a PR against `main`
 
 ## Reporting Issues
