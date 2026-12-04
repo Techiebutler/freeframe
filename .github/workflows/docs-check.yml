@@ -1,0 +1,66 @@
+name: Docs Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**/*.md"
+      - "docker-compose*.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/*.md"
+      - "docker-compose*.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  markdown-links:
+    name: Markdown & Doc Links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify local markdown and compose doc links
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          from pathlib import Path
+
+          root = Path(".").resolve()
+          skip = {".git", "node_modules", ".next", ".venv", "__pycache__"}
+          link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+          md_ref_re = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
+          broken = []
+
+          for dirpath, dirnames, filenames in os.walk(root):
+              dirnames[:] = [d for d in dirnames if d not in skip]
+              for name in sorted(filenames):
+                  if not name.endswith(".md"):
+                      continue
+                  md = Path(dirpath) / name
+                  for match in link_re.finditer(md.read_text(encoding="utf-8")):
+                      target = match.group(1).strip()
+                      if target.startswith(("http://", "https://", "mailto:", "#")):
+                          continue
+                      rel_path = target.split("#", 1)[0]
+                      if not rel_path:
+                          continue
+                      if not (md.parent / rel_path).resolve().exists():
+                          broken.append(f"{md.relative_to(root)} -> {target}")
+
+          for compose in sorted(root.glob("docker-compose*.yml")):
+              for match in md_ref_re.finditer(compose.read_text(encoding="utf-8")):
+                  ref = match.group(1)
+                  if not (root / ref).exists():
+                      broken.append(f"{compose.relative_to(root)} -> {ref}")
+
+          if broken:
+              print("Broken local doc links:\n" + "\n".join(broken), file=sys.stderr)
+              sys.exit(1)
+          print("All local markdown and compose doc links resolved.")
+          PY

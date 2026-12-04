@@ -1,0 +1,61 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  copyToClipboard: vi.fn(),
+  get: vi.fn(),
+  post: vi.fn(),
+  del: vi.fn(),
+  mutate: vi.fn(),
+}))
+
+vi.mock('swr', () => ({
+  default: () => ({
+    data: [{ preset: 'claude', name: 'Claude', avatar_url: null, connected_at: null }],
+    error: null,
+    mutate: mocks.mutate,
+  }),
+}))
+vi.mock('@/lib/api', () => ({ api: { get: mocks.get, post: mocks.post, delete: mocks.del } }))
+vi.mock('@/components/shared/avatar', () => ({ Avatar: () => <span>Avatar</span> }))
+vi.mock('@/lib/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/utils')>()
+  return { ...actual, copyToClipboard: mocks.copyToClipboard }
+})
+
+import { AgentsSection } from '../agents-section'
+
+describe('AgentsSection copySetup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.post.mockResolvedValue({
+      agent: { preset: 'claude', name: 'Claude', avatar_url: null, connected_at: '2026-12-01T00:00:00Z' },
+      token: 'ffd_secret_once',
+    })
+  })
+
+  it('shows Copied only when copyToClipboard succeeds', async () => {
+    mocks.copyToClipboard.mockResolvedValue(true)
+    render(<AgentsSection />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    const copyBtn = await screen.findByRole('button', { name: 'Copy setup' })
+    fireEvent.click(copyBtn)
+
+    await waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+  })
+
+  it('does not show Copied and displays an error when copyToClipboard fails', async () => {
+    mocks.copyToClipboard.mockResolvedValue(false)
+    render(<AgentsSection />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    const copyBtn = await screen.findByRole('button', { name: 'Copy setup' })
+    fireEvent.click(copyBtn)
+
+    await waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument()
+    expect(await screen.findByText('Could not copy setup prompt')).toBeInTheDocument()
+  })
+})

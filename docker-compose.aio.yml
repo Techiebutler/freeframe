@@ -16,7 +16,7 @@
 # Reverse proxy is optional. To use one (nginx, Nginx Proxy
 # Manager, Caddy, ...), forward it to this port with websocket
 # support and set FRONTEND_URL/CORS_ORIGINS to your public
-# origin. See deploy/allinone/README.md for examples.
+# origin. See docs/deployment.md#reverse-proxy for examples.
 # ============================================================
 
 services:

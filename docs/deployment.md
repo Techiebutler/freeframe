@@ -63,6 +63,16 @@ docker run -d --name freeframe --device /dev/dri:/dev/dri -p 8080:80 -v /srv/fre
 The current compose and image names still use `freeframe` internally; the fork
 identity is `freeframed`.
 
+### Building from Source
+
+```bash
+docker build -f Dockerfile.allinone -t freeframe:allinone .
+```
+
+The Dockerfile defaults to `linux/amd64` so the bundled Jellyfin ffmpeg build exposes the full NVENC, QSV, and VAAPI encoder set. Other platforms can be built with `--build-arg ALLINONE_PLATFORM=linux/arm64`, though hardware encoder availability may differ.
+
+MinIO is compiled from source in `Dockerfile.allinone` (`MINIO_RELEASE`) because MinIO no longer serves community binaries (`dl.min.io` answers 410) and `quay.io/minio/minio` refuses anonymous pulls. Only ever move `MINIO_RELEASE` forward, since an older MinIO must not open data a newer one wrote. `mc` is not bundled; the API creates the bucket on startup.
+
 ### All-In-One Environment
 
 Common overrides from the all-in-one Dockerfile and compose file:

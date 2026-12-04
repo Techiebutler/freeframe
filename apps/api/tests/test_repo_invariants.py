@@ -8,9 +8,14 @@ from __future__ import annotations
 import ast
 import configparser
 import inspect
+import os
 import re
 import sys
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import sqlalchemy as sa
@@ -41,6 +46,16 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 API_DIR = REPO_ROOT / "apps" / "api"
 PACKAGES_DIR = REPO_ROOT / "packages"
 CLI_DIR = REPO_ROOT / "apps" / "cli"
+_PRUNE_DIRS = {".git", "node_modules", ".next", ".venv", "__pycache__"}
+
+
+def _walk_files(root: Path):
+    """Yield files under root while pruning heavy/non-repo directories in-place."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _PRUNE_DIRS)
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            yield base / name
 
 
 # ── 1. Soft delete everywhere ──────────────────────────────────────────────────
@@ -53,27 +68,29 @@ def _soft_deletable_model_names() -> set[str]:
     return names
 
 
-def _enclosing_statement_source(source: str, tree: ast.AST, target_lineno: int) -> str:
-    """Return the enclosing statement plus two preceding comment lines."""
-    lines = source.splitlines()
+def _enclosing_stmt_bounds(tree: ast.AST, target_lineno: int) -> tuple[int, int]:
+    """Return 1-based (lineno, end_lineno) of the tightest enclosing AST statement."""
     best: ast.stmt | None = None
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt) and hasattr(node, "lineno") and hasattr(node, "end_lineno"):
-            if node.lineno <= target_lineno <= (node.end_lineno or node.lineno):
-                if best is None or (node.end_lineno - node.lineno) <= (best.end_lineno - best.lineno):
+            end_ln = node.end_lineno or node.lineno
+            if node.lineno <= target_lineno <= end_ln:
+                if best is None or (end_ln - node.lineno) <= ((best.end_lineno or best.lineno) - best.lineno):
                     best = node
     if best is None:
-        start = max(0, target_lineno - 3)
-        end = min(len(lines), target_lineno + 10)
-    else:
-        start = max(0, best.lineno - 3)
-        end = min(len(lines), (best.end_lineno or best.lineno) + 2)
-    return "\n".join(lines[start:end])
+        return target_lineno, target_lineno
+    return best.lineno, best.end_lineno or best.lineno
 
 
 def test_soft_delete_queries_filter_deleted_at():
-    """Every db.query(<SoftDeletableModel>) in routers/services must filter deleted_at
-    unless explicitly opted out with `# allow-soft-deleted: <reason>`."""
+    """Every db.query(Model) or db.query(Model.col) in routers/services for a
+    soft-deletable model must reference `<Model>.deleted_at` within the enclosing
+    statement itself, unless explicitly opted out with `# allow-soft-deleted: <reason>`.
+
+    Scope note: covers SQLAlchemy 1.x-style `db.query(...)` calls in `routers/` and
+    `services/` (the pattern used across this codebase). It does not inspect `select()`,
+    `db.get()`, or `tasks/`.
+    """
     soft_models = _soft_deletable_model_names()
     assert soft_models, "Expected soft-deletable ORM models"
 
@@ -81,23 +98,46 @@ def test_soft_delete_queries_filter_deleted_at():
     for folder in (API_DIR / "routers", API_DIR / "services"):
         for path in sorted(folder.glob("*.py")):
             source = path.read_text(encoding="utf-8")
+            lines = source.splitlines()
             tree = ast.parse(source, filename=str(path))
             for node in ast.walk(tree):
-                if (
+                if not (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "query"
                     and node.args
-                    and isinstance(node.args[0], ast.Name)
-                    and node.args[0].id in soft_models
                 ):
-                    snippet = _enclosing_statement_source(source, tree, node.lineno)
-                    if "deleted_at" not in snippet and "allow-soft-deleted" not in snippet:
-                        rel = path.relative_to(REPO_ROOT)
-                        violations.append(f"{rel}:{node.lineno} queries {node.args[0].id} without deleted_at filter")
+                    continue
+                arg0 = node.args[0]
+                model_name: str | None = None
+                if isinstance(arg0, ast.Name) and arg0.id in soft_models:
+                    model_name = arg0.id
+                elif (
+                    isinstance(arg0, ast.Attribute)
+                    and isinstance(arg0.value, ast.Name)
+                    and arg0.value.id in soft_models
+                ):
+                    model_name = arg0.value.id
+                if not model_name:
+                    continue
+
+                start_ln, end_ln = _enclosing_stmt_bounds(tree, node.lineno)
+                stmt_src = "\n".join(lines[start_ln - 1 : end_ln])
+                # Allow opt-out comment on the statement or up to two preceding comment lines
+                preceding = "\n".join(
+                    line for line in lines[max(0, start_ln - 3) : start_ln - 1]
+                    if line.lstrip().startswith("#")
+                )
+                has_opt_out = "allow-soft-deleted" in preceding or "allow-soft-deleted" in stmt_src
+                has_model_filter = f"{model_name}.deleted_at" in stmt_src
+                if not has_model_filter and not has_opt_out:
+                    rel = path.relative_to(REPO_ROOT)
+                    violations.append(
+                        f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at filter"
+                    )
 
     assert not violations, (
-        "Soft-delete filter missing (add `.filter(Model.deleted_at.is_(None))` or `# allow-soft-deleted: <reason>`):\n"
+        "Soft-delete filter missing (add `.filter(<Model>.deleted_at.is_(None))` or `# allow-soft-deleted: <reason>`):\n"
         + "\n".join(violations)
     )
 
@@ -119,8 +159,8 @@ def test_no_naive_utcnow_calls():
     """Compare against datetime.now(timezone.utc), never naive datetime.utcnow()."""
     violations: list[str] = []
     for root in (API_DIR, PACKAGES_DIR, CLI_DIR):
-        for path in sorted(root.rglob("*.py")):
-            if "tests" in path.parts or "alembic" in path.parts:
+        for path in _walk_files(root):
+            if path.suffix != ".py" or "tests" in path.parts or "alembic" in path.parts:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -305,7 +345,7 @@ def test_shipped_review_skill_matches_ffd_cli():
     valid_cmds = set(subparsers_action.choices.keys())
 
     skill_text = (CLI_DIR / "skills" / "freeframed-review" / "SKILL.md").read_text(encoding="utf-8")
-    referenced_cmds = set(re.findall(r"`ffd\s+([a-z]+)\b", skill_text))
+    referenced_cmds = set(re.findall(r"`ffd\s+([a-z0-9_-]+)\b", skill_text))
     unknown = sorted(referenced_cmds - valid_cmds)
     assert not unknown, f"SKILL.md references unknown ffd subcommands: {unknown} (valid: {sorted(valid_cmds)})"
     assert f"Exit codes: {ffd.EXIT_TIMEOUT}" in skill_text
@@ -314,19 +354,75 @@ def test_shipped_review_skill_matches_ffd_cli():
 
 # ── 8. Guest privacy & documentation link integrity ────────────────────────────
 
-def test_guest_and_comment_author_schemas_never_expose_email():
-    """Comment/guest author payloads shown on share links must not expose email addresses."""
+def test_guest_share_comments_never_serialize_private_emails(client, mock_db):
+    """Guest-facing comment schemas and serialized /share/{token}/comments payloads
+    must never leak user or guest email addresses."""
     assert "email" not in AuthorInfo.model_fields
     assert "email" not in GuestAuthorInfo.model_fields
 
+    asset_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    owner_id = uuid.uuid4()
+    guest_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
 
-def test_no_broken_local_markdown_links():
-    """Relative file links in repo markdown docs must resolve to existing files."""
-    md_files = list(REPO_ROOT.glob("*.md")) + list((REPO_ROOT / "docs").glob("*.md"))
+    owner = SimpleNamespace(
+        id=owner_id, name="Creator", email="secret-owner@example.com",
+        avatar_url=None, avatar_s3_key=None, is_agent=False,
+    )
+    guest = SimpleNamespace(id=guest_id, name="Client", email="secret-guest@example.com")
+
+    c1 = SimpleNamespace(
+        id=uuid.uuid4(), asset_id=asset_id, version_id=version_id, parent_id=None,
+        author_id=owner_id, guest_author_id=None, timecode_start=1.0, timecode_end=None,
+        body="Creator note", resolved=False, visibility="public", is_cut=False,
+        created_at=now, updated_at=now,
+    )
+    c2 = SimpleNamespace(
+        id=uuid.uuid4(), asset_id=asset_id, version_id=version_id, parent_id=None,
+        author_id=None, guest_author_id=guest_id, timecode_start=2.0, timecode_end=None,
+        body="Guest note", resolved=False, visibility="public", is_cut=False,
+        created_at=now, updated_at=now,
+    )
+    link = SimpleNamespace(id=uuid.uuid4(), asset_id=asset_id, folder_id=None, show_versions=True)
+    asset = SimpleNamespace(id=asset_id, name="Cut.mp4")
+
+    mock_db.join.return_value = mock_db
+    mock_db.order_by.return_value = mock_db
+    mock_db.all.return_value = [c1, c2]
+
+    tree_data = {
+        "comments_by_parent": {},
+        "annotations": {},
+        "attachments": {},
+        "reactions": {},
+        "users": {owner_id: owner},
+        "guests": {guest_id: guest},
+    }
+
+    with (
+        patch("apps.api.routers.comments.validate_share_link_with_session", return_value=link),
+        patch("apps.api.routers.comments._get_asset", return_value=asset),
+        patch("apps.api.routers.comments.validate_asset_in_share", return_value=None),
+        patch("apps.api.routers.comments._fetch_comment_tree_data", return_value=tree_data),
+    ):
+        resp = client.get("/share/tok-privacy/comments")
+
+    assert resp.status_code == 200
+    assert "secret-owner@example.com" not in resp.text
+    assert "secret-guest@example.com" not in resp.text
+
+
+def test_no_broken_local_markdown_and_compose_doc_links():
+    """Relative file links across all repo markdown files and docker-compose comments must resolve."""
     link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    md_ref_re = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
     broken: list[str] = []
-    for md in sorted(md_files):
-        text = md.read_text(encoding="utf-8")
+
+    for path in _walk_files(REPO_ROOT):
+        if path.suffix != ".md":
+            continue
+        text = path.read_text(encoding="utf-8")
         for match in link_re.finditer(text):
             target = match.group(1).strip()
             if target.startswith(("http://", "https://", "mailto:", "#")):
@@ -334,20 +430,28 @@ def test_no_broken_local_markdown_links():
             rel_path = target.split("#", 1)[0]
             if not rel_path:
                 continue
-            resolved = (md.parent / rel_path).resolve()
+            resolved = (path.parent / rel_path).resolve()
             if not resolved.exists():
-                broken.append(f"{md.relative_to(REPO_ROOT)} -> {target}")
-    assert not broken, f"Broken local markdown links: {broken}"
+                broken.append(f"{path.relative_to(REPO_ROOT)} -> {target}")
+
+    for compose in sorted(REPO_ROOT.glob("docker-compose*.yml")):
+        text = compose.read_text(encoding="utf-8")
+        for match in md_ref_re.finditer(text):
+            ref = match.group(1)
+            if not (REPO_ROOT / ref).exists():
+                broken.append(f"{compose.relative_to(REPO_ROOT)} -> {ref}")
+
+    assert not broken, f"Broken local doc links: {broken}"
 
 
 # ── 9. pnpm-only lockfile guard ────────────────────────────────────────────────
 
 def test_no_npm_or_yarn_lockfiles():
     """Use pnpm only; never commit package-lock.json or yarn.lock."""
-    forbidden = []
-    for name in ("package-lock.json", "yarn.lock"):
-        for match in REPO_ROOT.rglob(name):
-            if "node_modules" not in match.parts:
-                forbidden.append(str(match.relative_to(REPO_ROOT)))
+    forbidden = [
+        str(path.relative_to(REPO_ROOT))
+        for path in _walk_files(REPO_ROOT)
+        if path.name in ("package-lock.json", "yarn.lock")
+    ]
     assert not forbidden, f"Forbidden lockfiles present (use pnpm only): {forbidden}"
     assert (REPO_ROOT / "apps" / "web" / "pnpm-lock.yaml").is_file()

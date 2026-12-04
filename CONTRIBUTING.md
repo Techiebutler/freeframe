@@ -20,6 +20,23 @@ docker compose -f docker-compose.dev.yml up --build
 # Open http://localhost:3000
 ```
 
+## Database Migrations
+
+When you change SQLAlchemy models, create an append-only Alembic migration (never edit an applied migration):
+
+```bash
+# Generate a new migration
+docker compose -f docker-compose.dev.yml exec api sh -c "cd apps/api && alembic revision --autogenerate -m 'describe your change'"
+
+# Apply migrations
+docker compose -f docker-compose.dev.yml exec api sh -c "cd apps/api && alembic upgrade head"
+
+# Roll back one migration
+docker compose -f docker-compose.dev.yml exec api sh -c "cd apps/api && alembic downgrade -1"
+```
+
+Always review auto-generated migrations before committing.
+
 ## Pull Request Process
 
 1. Fork and create a branch: `git checkout -b feat/my-feature`

@@ -2,6 +2,7 @@
 const nextConfig = {
   output: 'standalone',
   eslint: {
+    dirs: ['app', 'components', 'hooks', 'lib', 'stores'],
     ignoreDuringBuilds: true,
   },
   images: {

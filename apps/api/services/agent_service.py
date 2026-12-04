@@ -57,6 +57,7 @@ def issue_token(agent: User) -> str:
 
 
 def find_agent(db: Session, preset: AgentPreset, include_deleted: bool = False) -> Optional[User]:
+    # allow-soft-deleted: filtered on the next line unless caller passes include_deleted=True
     query = db.query(User).filter(User.email == preset.email, User.is_agent.is_(True))
     if not include_deleted:
         query = query.filter(User.deleted_at.is_(None))

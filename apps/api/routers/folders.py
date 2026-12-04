@@ -228,6 +228,7 @@ def _get_descendant_ids_including_deleted(db: Session, folder_id: uuid.UUID) -> 
                 detail="Folder hierarchy contains a cycle",
             )
         visited.add(current)
+        # allow-soft-deleted: function intentionally traverses soft-deleted descendants
         children = db.query(Folder.id).filter(Folder.parent_id == current).all()
         for (child_id,) in children:
             descendants.append(child_id)

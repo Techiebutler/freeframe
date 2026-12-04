@@ -144,6 +144,7 @@ def _quick_share_creator_names(db: Session, projects: list[Project], viewer: Use
     creator_ids = [p.created_by for p in projects if p.is_quick_share and p.created_by != viewer.id]
     if not creator_ids:
         return {}
+    # allow-soft-deleted: project cards retain creator names for removed users
     return dict(db.query(User.id, User.name).filter(User.id.in_(creator_ids)).all())
 
 
@@ -333,6 +334,7 @@ def add_project_member(project_id: uuid.UUID, body: AddProjectMemberRequest, db:
     ).first()
     if target_user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    # allow-soft-deleted: looks up any prior membership row to reactivate it below
     existing = db.query(ProjectMember).filter(ProjectMember.project_id == project_id, ProjectMember.user_id == body.user_id).first()
     if existing:
         if existing.deleted_at is None:
