@@ -46,6 +46,7 @@ def _get_folder(db: Session, folder_id: uuid.UUID) -> Folder:
 
 
 def _get_deleted_folder(db: Session, folder_id: uuid.UUID) -> Folder:
+    # allow-soft-deleted: lookup trashed folder for restore/purge
     folder = (
         db.query(Folder)
         .filter(Folder.id == folder_id, Folder.deleted_at.isnot(None))
@@ -613,6 +614,7 @@ def list_trash(
 ):
     require_project_role(db, project_id, current_user, ProjectRole.editor)
 
+    # allow-soft-deleted: list trashed folders
     deleted_folders = (
         db.query(Folder)
         .filter(Folder.project_id == project_id, Folder.deleted_at.isnot(None))
@@ -622,6 +624,7 @@ def list_trash(
         .all()
     )
 
+    # allow-soft-deleted: list trashed assets
     deleted_assets = (
         db.query(Asset)
         .filter(Asset.project_id == project_id, Asset.deleted_at.isnot(None))
@@ -676,6 +679,7 @@ def restore_asset(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # allow-soft-deleted: lookup trashed asset for restore
     asset = db.query(Asset).filter(Asset.id == asset_id, Asset.deleted_at.isnot(None)).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Deleted asset not found")
@@ -730,9 +734,11 @@ def restore_folder(
     folder.deleted_at = None
     all_ids = [folder_id] + descendant_ids
 
+    # allow-soft-deleted: restore folders deleted in the same cascade
     db.query(Folder).filter(Folder.id.in_(all_ids), Folder.deleted_at == cascade_deleted_at).update(
         {"deleted_at": None}, synchronize_session="fetch"
     )
+    # allow-soft-deleted: restore assets deleted in the same cascade
     db.query(Asset).filter(Asset.folder_id.in_(all_ids), Asset.deleted_at == cascade_deleted_at).update(
         {"deleted_at": None}, synchronize_session="fetch"
     )

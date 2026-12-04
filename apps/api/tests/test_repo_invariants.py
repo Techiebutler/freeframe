@@ -100,15 +100,75 @@ def _enclosing_query_expr(query_call: ast.Call, parents: dict[ast.AST, ast.AST])
 _OPT_OUT_COMMENT_RE = re.compile(r"^#\s*allow-soft-deleted:\s+\S")
 
 
-def _is_nested_query_call(node: ast.AST) -> bool:
-    """True for nested query/subquery builder calls whose internal filters must not
-    satisfy an outer query's soft-delete check."""
-    if not isinstance(node, ast.Call):
-        return False
-    if isinstance(node.func, ast.Name) and node.func.id == "select":
+def _is_model_deleted_at(node: ast.AST, model_name: str) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "deleted_at"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == model_name
+    )
+
+
+def _is_none_const(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _expr_enforces_active_row(expr: ast.AST, model_name: str) -> bool:
+    """True only when `expr` guarantees `<model_name>.deleted_at IS NULL` for
+    every returned row (atomic `deleted_at.is_(None)` / `deleted_at == None`,
+    a conjunction `and_(...)` / `&` containing one, or a disjunction `or_(...)` / `|`
+    where every branch guarantees it). Rejects `.is_not(None)`, `!= None`,
+    negations, partial `OR` branches, and nested subqueries."""
+    # `<Model>.deleted_at.is_(None)`
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "is_"
+        and _is_model_deleted_at(expr.func.value, model_name)
+        and len(expr.args) == 1
+        and not expr.keywords
+        and _is_none_const(expr.args[0])
+    ):
         return True
-    if isinstance(node.func, ast.Attribute) and node.func.attr in ("query", "filter", "where", "select"):
+
+    # `<Model>.deleted_at == None` or `None == <Model>.deleted_at`
+    if (
+        isinstance(expr, ast.Compare)
+        and len(expr.ops) == 1
+        and isinstance(expr.ops[0], ast.Eq)
+        and len(expr.comparators) == 1
+        and (
+            (_is_model_deleted_at(expr.left, model_name) and _is_none_const(expr.comparators[0]))
+            or (_is_none_const(expr.left) and _is_model_deleted_at(expr.comparators[0], model_name))
+        )
+    ):
         return True
+
+    # Conjunctions: `and_(...)` / `sa.and_(...)` and `a & b`
+    if isinstance(expr, ast.Call):
+        fn_name = (
+            expr.func.id
+            if isinstance(expr.func, ast.Name)
+            else expr.func.attr
+            if isinstance(expr.func, ast.Attribute)
+            else None
+        )
+        if fn_name == "and_":
+            return any(_expr_enforces_active_row(arg, model_name) for arg in expr.args)
+        if fn_name == "or_":
+            return bool(expr.args) and all(
+                _expr_enforces_active_row(arg, model_name) for arg in expr.args
+            )
+    if isinstance(expr, ast.BinOp):
+        if isinstance(expr.op, ast.BitAnd):
+            return _expr_enforces_active_row(expr.left, model_name) or _expr_enforces_active_row(
+                expr.right, model_name
+            )
+        if isinstance(expr.op, ast.BitOr):
+            return _expr_enforces_active_row(expr.left, model_name) and _expr_enforces_active_row(
+                expr.right, model_name
+            )
+
     return False
 
 
@@ -118,9 +178,8 @@ def _ast_has_deleted_at_filter_predicate(
     model_name: str,
 ) -> bool:
     """True only when a `.filter(...)` or `.where(...)` call directly on
-    `query_call`'s own receiver chain passes an AST `<model_name>.deleted_at`
-    predicate (ignoring nested subqueries inside `.order_by(...)`, `.exists()`,
-    `select(...)`, or nested `.filter(...)`/`.where(...)` calls)."""
+    `query_call`'s own receiver chain enforces `<model_name>.deleted_at IS NULL`
+    on every returned row."""
     cur: ast.AST | None = chain_expr
     while cur is not None and cur is not query_call:
         if (
@@ -128,21 +187,8 @@ def _ast_has_deleted_at_filter_predicate(
             and isinstance(cur.func, ast.Attribute)
             and cur.func.attr in ("filter", "where")
         ):
-            for arg in (*cur.args, *(kw.value for kw in cur.keywords)):
-                # Walk argument expression without descending into nested queries/subqueries
-                stack: list[ast.AST] = [arg]
-                while stack:
-                    child = stack.pop()
-                    if _is_nested_query_call(child):
-                        continue
-                    if (
-                        isinstance(child, ast.Attribute)
-                        and child.attr == "deleted_at"
-                        and isinstance(child.value, ast.Name)
-                        and child.value.id == model_name
-                    ):
-                        return True
-                    stack.extend(ast.iter_child_nodes(child))
+            if any(_expr_enforces_active_row(arg, model_name) for arg in cur.args):
+                return True
         if isinstance(cur, ast.Call):
             cur = cur.func
         elif isinstance(cur, ast.Attribute):
@@ -150,6 +196,30 @@ def _ast_has_deleted_at_filter_predicate(
         else:
             break
     return False
+
+
+def _preceding_comment_lines(lines: list[str], start_ln: int, max_above: int = 2) -> list[int]:
+    """Return contiguous comment-only 1-based line numbers immediately above `start_ln`."""
+    found: list[int] = []
+    ln = start_ln - 1
+    while ln >= 1 and (start_ln - ln) <= max_above:
+        stripped = lines[ln - 1].strip()
+        if stripped.startswith("#"):
+            found.append(ln)
+            ln -= 1
+            continue
+        break
+    return found
+
+
+def _count_query_calls(node: ast.AST) -> int:
+    return sum(
+        1
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)
+        and isinstance(child.func, ast.Attribute)
+        and child.func.attr == "query"
+    )
 
 
 def _find_soft_delete_violations(source: str, filename: str, soft_models: set[str]) -> list[str]:
@@ -185,8 +255,15 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
 
         start_ln = getattr(chain_expr, "lineno", node.lineno)
         end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
-        # If the query sits inside `x = (\n db.query(...))` or `return (\n db.query(...))`,
-        # anchor upward comment lookup at that enclosing simple statement's start line.
+        # Always allow inline comments on this query chain's own lines and up to two
+        # contiguous comment-only lines immediately above it.
+        candidate_lns = list(range(start_ln, end_ln + 1))
+        candidate_lns.extend(_preceding_comment_lines(lines, start_ln))
+
+        # For a single-query parenthesized statement like `x = (\n db.query(...))`
+        # or `return (\n db.query(...))`, also check the statement's header line and
+        # up to two contiguous comment-only lines above it (never when multiple queries
+        # share the same statement, so sibling queries cannot exempt each other).
         stmt_anchor: ast.AST = chain_expr
         while stmt_anchor in parents and not isinstance(
             stmt_anchor, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return, ast.Expr)
@@ -195,20 +272,11 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             if isinstance(parent, (ast.If, ast.For, ast.While, ast.With, ast.FunctionDef, ast.AsyncFunctionDef)):
                 break
             stmt_anchor = parent
-        anchor_ln = getattr(stmt_anchor, "lineno", start_ln)
-        # Inspect comments on the chain plus contiguous comment-only lines immediately above anchor_ln
-        candidate_lns = list(range(anchor_ln, end_ln + 1))
-        ln = anchor_ln - 1
-        while ln >= 1 and (anchor_ln - ln) <= 3:
-            stripped = lines[ln - 1].strip()
-            if not stripped:
-                ln -= 1
-                continue
-            if stripped.startswith("#"):
-                candidate_lns.append(ln)
-                ln -= 1
-                continue
-            break
+        if _count_query_calls(stmt_anchor) == 1:
+            anchor_ln = getattr(stmt_anchor, "lineno", start_ln)
+            candidate_lns.append(anchor_ln)
+            candidate_lns.extend(_preceding_comment_lines(lines, anchor_ln))
+
         has_opt_out = any(
             _OPT_OUT_COMMENT_RE.match(comment_map[c_ln].strip())
             for c_ln in candidate_lns
@@ -218,7 +286,7 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             continue
 
         violations.append(
-            f"{filename}:{node.lineno} queries {model_name} without {model_name}.deleted_at in .filter()/.where()"
+            f"{filename}:{node.lineno} queries {model_name} without {model_name}.deleted_at.is_(None) in .filter()/.where()"
         )
     return violations
 
@@ -245,8 +313,9 @@ def _ast_calls_function(tree: ast.AST, func_name: str) -> bool:
 
 
 def test_soft_delete_ast_checker_rejects_bypasses():
-    """Verify the AST soft-delete checker rejects comments, sorts, nested subqueries, and spoofed opt-outs."""
-    models = {"Project"}
+    """Verify the AST soft-delete checker rejects non-active predicates, OR branches,
+    sorts, nested subqueries, sibling-query bleed, and spoofed opt-outs."""
+    models = {"Project", "Asset"}
     # Commented-out predicate
     assert _find_soft_delete_violations(
         "db.query(Project).filter(\n    # Project.deleted_at.is_(None)\n    Project.id == x,\n).first()\n",
@@ -256,6 +325,28 @@ def test_soft_delete_ast_checker_rejects_bypasses():
     # Sorting on deleted_at without filtering
     assert _find_soft_delete_violations(
         "db.query(Project).order_by(Project.deleted_at.desc()).all()\n",
+        "bad.py",
+        models,
+    )
+    # Non-active predicates (is_not / isnot / != None / negated) require explicit opt-out
+    for expr in (
+        "Project.deleted_at.is_not(None)",
+        "Project.deleted_at.isnot(None)",
+        "Project.deleted_at != None",
+        "~Project.deleted_at.is_(None)",
+        "not_(Project.deleted_at.is_(None))",
+    ):
+        assert _find_soft_delete_violations(
+            f"db.query(Project).filter({expr}).all()\n", "bad.py", models
+        ), f"Expected violation for {expr}"
+    # OR branch that can return deleted rows must be rejected
+    assert _find_soft_delete_violations(
+        "db.query(Project).filter(or_(Project.deleted_at.is_(None), Project.id == x)).all()\n",
+        "bad.py",
+        models,
+    )
+    assert _find_soft_delete_violations(
+        "db.query(Project).filter((Project.deleted_at.is_(None)) | (Project.id == x)).all()\n",
         "bad.py",
         models,
     )
@@ -283,30 +374,46 @@ def test_soft_delete_ast_checker_rejects_bypasses():
         "bad.py",
         models,
     )
+    # Inline opt-out on one query in a multiline tuple must not exempt a sibling query
+    assert len(
+        _find_soft_delete_violations(
+            "pair = (\n    db.query(Asset).all(),  # allow-soft-deleted: first only\n    db.query(Project).all(),\n)\n",
+            "bad.py",
+            models,
+        )
+    ) == 1
+    # Statement-level opt-out above a multi-query return must not silently exempt all queries inside
+    assert len(
+        _find_soft_delete_violations(
+            "# allow-soft-deleted: ambiguous\nreturn (\n    db.query(Asset).all(),\n    db.query(Project).all(),\n)\n",
+            "bad.py",
+            models,
+        )
+    ) == 2
     # Non-opt-out comment mentioning allow-soft-deleted
     assert _find_soft_delete_violations(
         "# Do not allow-soft-deleted rows here\ndb.query(Project).all()\n",
         "bad.py",
         models,
     )
-    # Proper filter and proper opt-out both pass
-    assert not _find_soft_delete_violations(
+    # Proper active-row filters (direct, == None, and_, &, per-query opt-out) pass
+    for ok_src in (
         "db.query(Project).filter(Project.deleted_at.is_(None)).all()\n",
-        "ok.py",
-        models,
-    )
-    assert not _find_soft_delete_violations(
+        "db.query(Project).where(Project.deleted_at == None).all()\n",
+        "db.query(Project).filter(and_(Project.id == x, Project.deleted_at.is_(None))).all()\n",
+        "db.query(Project).filter((Project.id == x) & (Project.deleted_at.is_(None))).all()\n",
         "# allow-soft-deleted: audit query\ndb.query(Project).all()\n",
-        "ok.py",
-        models,
-    )
+        "pair = (\n    # allow-soft-deleted: first\n    db.query(Asset).all(),\n    # allow-soft-deleted: second\n    db.query(Project).all(),\n)\n",
+    ):
+        assert not _find_soft_delete_violations(ok_src, "ok.py", models), f"Unexpected violation for {ok_src}"
 
 
 def test_soft_delete_queries_filter_deleted_at():
     """Every `db.query(Model)` or `db.query(Model.col)` in routers/services for a
-    soft-deletable model must pass a live `<Model>.deleted_at` AST predicate to
-    `.filter(...)` or `.where(...)` on its own query chain, unless explicitly opted
-    out with `# allow-soft-deleted: <reason>` on the chain or up to two preceding lines.
+    soft-deletable model must enforce `<Model>.deleted_at IS NULL` in `.filter()`
+    or `.where()` on its own query chain, unless explicitly opted out with
+    `# allow-soft-deleted: <reason>` on the query chain or up to two contiguous
+    comment-only lines immediately above it (or above a single-query statement).
 
     Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` primary targets in
     `routers/` and `services/`. It does not inspect joined models (`.join(Other)`),
@@ -612,6 +719,43 @@ def test_no_broken_local_markdown_and_compose_doc_links():
 
     broken = mod.find_broken_doc_links(REPO_ROOT)
     assert not broken, f"Broken local doc links: {broken}"
+
+
+def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
+    """Doc link checker validates linked badges and reference links while ignoring fenced code."""
+    spec = importlib.util.spec_from_file_location(
+        "check_doc_links", REPO_ROOT / "scripts" / "check_doc_links.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    (tmp_path / "ok.md").write_text("ok\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        "\n".join(
+            [
+                "[![badge](./missing-badge.svg)](./missing-target.md)",
+                "[![ok](https://example.com/b.svg)](./ok.md)",
+                "See [guide][g] and `[inline](./ignored-inline.md)`.",
+                "",
+                "[g]: ./missing-ref.md",
+                "[okref]: ./ok.md",
+                "",
+                "```markdown",
+                "[example](./ignored-fenced.md)",
+                "[fencedref]: ./ignored-fenced-ref.md",
+                "```",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    broken = mod.find_broken_doc_links(tmp_path)
+    assert set(broken) == {
+        "README.md -> ./missing-target.md",
+        "README.md -> ./missing-badge.svg",
+        "README.md -> ./missing-ref.md",
+    }
 
 
 # ── 9. pnpm-only lockfile guard ────────────────────────────────────────────────
