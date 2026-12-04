@@ -46,8 +46,8 @@ describe('AgentsSection copySetup', () => {
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
   })
 
-  it('does not show Copied and displays an error when copyToClipboard fails', async () => {
-    mocks.copyToClipboard.mockResolvedValue(false)
+  it('does not show Copied and displays an error when copyToClipboard fails, then clears error on retry', async () => {
+    mocks.copyToClipboard.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     render(<AgentsSection />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -57,5 +57,11 @@ describe('AgentsSection copySetup', () => {
     await waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1))
     expect(screen.queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument()
     expect(await screen.findByText('Could not copy setup prompt')).toBeInTheDocument()
+
+    // Retry succeeds: clears prior error and switches button label to Copied
+    fireEvent.click(screen.getByRole('button', { name: 'Copy setup' }))
+    await waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+    expect(screen.queryByText('Could not copy setup prompt')).not.toBeInTheDocument()
   })
 })

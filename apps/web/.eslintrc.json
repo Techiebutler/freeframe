@@ -12,6 +12,10 @@
     "no-restricted-syntax": [
       "error",
       {
+        "selector": "MemberExpression[property.name='clipboard']",
+        "message": "Use copyToClipboard from '@/lib/utils' instead; navigator.clipboard is undefined on plain-HTTP LAN origins."
+      },
+      {
         "selector": "JSXOpeningElement[name.name='video']:has(JSXAttribute[name.name='src'])",
         "message": "Reuse useVideoPlayer (/stream/hls/*) instead of raw <video src>. For local/attachment previews, add an explicit eslint-disable-next-line with justification."
       }
@@ -21,7 +25,14 @@
     {
       "files": ["lib/utils.ts", "lib/__tests__/copy-to-clipboard.test.ts"],
       "rules": {
-        "no-restricted-properties": "off"
+        "no-restricted-properties": "off",
+        "no-restricted-syntax": [
+          "error",
+          {
+            "selector": "JSXOpeningElement[name.name='video']:has(JSXAttribute[name.name='src'])",
+            "message": "Reuse useVideoPlayer (/stream/hls/*) instead of raw <video src>. For local/attachment previews, add an explicit eslint-disable-next-line with justification."
+          }
+        ]
       }
     }
   ]

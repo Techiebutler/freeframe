@@ -157,7 +157,7 @@ services:
     volumes:
       - ./apps/web:/app
       - web_node_modules:/app/node_modules
-    command: sh -c "npm install && npx next dev --hostname 0.0.0.0"
+    command: sh -c "corepack enable && corepack prepare pnpm@10 --activate && pnpm install --frozen-lockfile && pnpm exec next dev --hostname 0.0.0.0"
     depends_on:
       - api
     healthcheck:

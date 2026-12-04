@@ -270,3 +270,41 @@ describe("CommentInput attachments", () => {
     expect(screen.getByTitle("Send (Enter)").textContent).toBe("");
   });
 });
+
+describe("CommentInput keyboard submission", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockReturnValue({ matches: false }),
+    });
+  });
+
+  it("submits on desktop Enter but ignores Shift+Enter, IME composition/229, and touch keyboards", async () => {
+    const onSubmit = setup();
+    const textarea = screen.getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "Check cut timing" } });
+
+    // Shift+Enter inserts a newline instead of submitting
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // IME composition Enter (standard and Safari/Vietnamese keyCode 229) must not submit
+    fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Coarse pointer (touch keyboard) Return must not submit
+    (window.matchMedia as ReturnType<typeof vi.fn>).mockReturnValue({ matches: true });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Desktop fine pointer plain Enter submits
+    (window.matchMedia as ReturnType<typeof vi.fn>).mockReturnValue({ matches: false });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ body: "Check cut timing" })),
+    );
+  });
+});

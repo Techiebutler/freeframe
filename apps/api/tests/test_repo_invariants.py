@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import ast
 import configparser
+import importlib.util
 import inspect
 import os
 import re
+import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -68,28 +70,51 @@ def _soft_deletable_model_names() -> set[str]:
     return names
 
 
-def _enclosing_stmt_bounds(tree: ast.AST, target_lineno: int) -> tuple[int, int]:
-    """Return 1-based (lineno, end_lineno) of the tightest enclosing AST statement."""
-    best: ast.stmt | None = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.stmt) and hasattr(node, "lineno") and hasattr(node, "end_lineno"):
-            end_ln = node.end_lineno or node.lineno
-            if node.lineno <= target_lineno <= end_ln:
-                if best is None or (end_ln - node.lineno) <= ((best.end_lineno or best.lineno) - best.lineno):
-                    best = node
-    if best is None:
-        return target_lineno, target_lineno
-    return best.lineno, best.end_lineno or best.lineno
+def _build_parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return parents
+
+
+def _enclosing_query_expr(query_call: ast.Call, parents: dict[ast.AST, ast.AST]) -> ast.AST:
+    """Climb chained attribute/call expressions around `db.query(...)` (e.g.
+    `db.query(Model).join(...).filter(...).first()`) without crossing into
+    compound statement bodies (`if`/`for`/`while`/`with` suites)."""
+    expr: ast.AST = query_call
+    while True:
+        parent = parents.get(expr)
+        if isinstance(parent, (ast.Attribute, ast.Call)):
+            expr = parent
+        else:
+            break
+    return expr
+
+
+def _ast_has_deleted_at_attr(node: ast.AST, model_name: str) -> bool:
+    """True only when an actual AST expression references `<model_name>.deleted_at`
+    (comments are never AST nodes, so commented-out predicates cannot pass)."""
+    for child in ast.walk(node):
+        if (
+            isinstance(child, ast.Attribute)
+            and child.attr == "deleted_at"
+            and isinstance(child.value, ast.Name)
+            and child.value.id == model_name
+        ):
+            return True
+    return False
 
 
 def test_soft_delete_queries_filter_deleted_at():
-    """Every db.query(Model) or db.query(Model.col) in routers/services for a
-    soft-deletable model must reference `<Model>.deleted_at` within the enclosing
-    statement itself, unless explicitly opted out with `# allow-soft-deleted: <reason>`.
+    """Every `db.query(Model)` or `db.query(Model.col)` in routers/services for a
+    soft-deletable model must contain a live `<Model>.deleted_at` AST attribute
+    in its query expression chain, unless explicitly opted out with
+    `# allow-soft-deleted: <reason>` on the query or up to two preceding comment lines.
 
-    Scope note: covers SQLAlchemy 1.x-style `db.query(...)` calls in `routers/` and
-    `services/` (the pattern used across this codebase). It does not inspect `select()`,
-    `db.get()`, or `tasks/`.
+    Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` primary targets in
+    `routers/` and `services/`. It does not inspect joined models (`.join(Other)`),
+    SQLAlchemy 2.0 `select()`, `db.get()`, or `tasks/`.
     """
     soft_models = _soft_deletable_model_names()
     assert soft_models, "Expected soft-deletable ORM models"
@@ -100,6 +125,7 @@ def test_soft_delete_queries_filter_deleted_at():
             source = path.read_text(encoding="utf-8")
             lines = source.splitlines()
             tree = ast.parse(source, filename=str(path))
+            parents = _build_parent_map(tree)
             for node in ast.walk(tree):
                 if not (
                     isinstance(node, ast.Call)
@@ -121,20 +147,25 @@ def test_soft_delete_queries_filter_deleted_at():
                 if not model_name:
                     continue
 
-                start_ln, end_ln = _enclosing_stmt_bounds(tree, node.lineno)
-                stmt_src = "\n".join(lines[start_ln - 1 : end_ln])
-                # Allow opt-out comment on the statement or up to two preceding comment lines
-                preceding = "\n".join(
+                chain_expr = _enclosing_query_expr(node, parents)
+                if _ast_has_deleted_at_attr(chain_expr, model_name):
+                    continue
+
+                # Check opt-out comment on the query chain or up to two preceding comment lines
+                start_ln = getattr(chain_expr, "lineno", node.lineno)
+                end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
+                chain_lines = "\n".join(lines[start_ln - 1 : end_ln])
+                preceding_comments = "\n".join(
                     line for line in lines[max(0, start_ln - 3) : start_ln - 1]
                     if line.lstrip().startswith("#")
                 )
-                has_opt_out = "allow-soft-deleted" in preceding or "allow-soft-deleted" in stmt_src
-                has_model_filter = f"{model_name}.deleted_at" in stmt_src
-                if not has_model_filter and not has_opt_out:
-                    rel = path.relative_to(REPO_ROOT)
-                    violations.append(
-                        f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at filter"
-                    )
+                if "allow-soft-deleted" in preceding_comments or "allow-soft-deleted" in chain_lines:
+                    continue
+
+                rel = path.relative_to(REPO_ROOT)
+                violations.append(
+                    f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at filter"
+                )
 
     assert not violations, (
         "Soft-delete filter missing (add `.filter(<Model>.deleted_at.is_(None))` or `# allow-soft-deleted: <reason>`):\n"
@@ -333,8 +364,6 @@ def test_dockerfiles_copy_apps_cli():
 
 def test_shipped_review_skill_matches_ffd_cli():
     """The runtime skill served by /cli/guide must stay in sync with ffd.py commands and exit codes."""
-    import importlib.util
-
     spec = importlib.util.spec_from_file_location("ffd", CLI_DIR / "ffd.py")
     assert spec and spec.loader
     ffd = importlib.util.module_from_spec(spec)
@@ -356,7 +385,7 @@ def test_shipped_review_skill_matches_ffd_cli():
 
 def test_guest_share_comments_never_serialize_private_emails(client, mock_db):
     """Guest-facing comment schemas and serialized /share/{token}/comments payloads
-    must never leak user or guest email addresses."""
+    must include comment authors/bodies while never leaking email addresses."""
     assert "email" not in AuthorInfo.model_fields
     assert "email" not in GuestAuthorInfo.model_fields
 
@@ -409,38 +438,23 @@ def test_guest_share_comments_never_serialize_private_emails(client, mock_db):
         resp = client.get("/share/tok-privacy/comments")
 
     assert resp.status_code == 200
+    payload = resp.json()
+    assert len(payload) == 2
+    assert "Creator note" in resp.text and "Client" in resp.text
     assert "secret-owner@example.com" not in resp.text
     assert "secret-guest@example.com" not in resp.text
 
 
 def test_no_broken_local_markdown_and_compose_doc_links():
     """Relative file links across all repo markdown files and docker-compose comments must resolve."""
-    link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-    md_ref_re = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
-    broken: list[str] = []
+    spec = importlib.util.spec_from_file_location(
+        "check_doc_links", REPO_ROOT / "scripts" / "check_doc_links.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
 
-    for path in _walk_files(REPO_ROOT):
-        if path.suffix != ".md":
-            continue
-        text = path.read_text(encoding="utf-8")
-        for match in link_re.finditer(text):
-            target = match.group(1).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            rel_path = target.split("#", 1)[0]
-            if not rel_path:
-                continue
-            resolved = (path.parent / rel_path).resolve()
-            if not resolved.exists():
-                broken.append(f"{path.relative_to(REPO_ROOT)} -> {target}")
-
-    for compose in sorted(REPO_ROOT.glob("docker-compose*.yml")):
-        text = compose.read_text(encoding="utf-8")
-        for match in md_ref_re.finditer(text):
-            ref = match.group(1)
-            if not (REPO_ROOT / ref).exists():
-                broken.append(f"{compose.relative_to(REPO_ROOT)} -> {ref}")
-
+    broken = mod.find_broken_doc_links(REPO_ROOT)
     assert not broken, f"Broken local doc links: {broken}"
 
 
@@ -448,10 +462,17 @@ def test_no_broken_local_markdown_and_compose_doc_links():
 
 def test_no_npm_or_yarn_lockfiles():
     """Use pnpm only; never commit package-lock.json or yarn.lock."""
-    forbidden = [
-        str(path.relative_to(REPO_ROOT))
-        for path in _walk_files(REPO_ROOT)
-        if path.name in ("package-lock.json", "yarn.lock")
-    ]
-    assert not forbidden, f"Forbidden lockfiles present (use pnpm only): {forbidden}"
+    forbidden_names = {"package-lock.json", "yarn.lock"}
+    if (REPO_ROOT / ".git").exists():
+        tracked = subprocess.check_output(
+            ["git", "ls-files"], cwd=REPO_ROOT, text=True,
+        ).splitlines()
+        forbidden = [p for p in tracked if Path(p).name in forbidden_names]
+    else:
+        forbidden = [
+            str(path.relative_to(REPO_ROOT))
+            for path in _walk_files(REPO_ROOT)
+            if path.name in forbidden_names
+        ]
+    assert not forbidden, f"Forbidden tracked lockfiles present (use pnpm only): {forbidden}"
     assert (REPO_ROOT / "apps" / "web" / "pnpm-lock.yaml").is_file()

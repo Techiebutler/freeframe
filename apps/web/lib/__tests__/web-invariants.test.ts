@@ -53,6 +53,63 @@ function extractTextareaTags(src: string): string[] {
   return tags
 }
 
+/** Extract the brace-delimited expression of `onKeyDown={...}` from a JSX tag. */
+function extractOnKeyDownExpr(tag: string): string | null {
+  const idx = tag.indexOf('onKeyDown={')
+  if (idx === -1) return null
+  let j = idx + 'onKeyDown={'.length
+  let depth = 1
+  let quote: string | null = null
+  while (j < tag.length && depth > 0) {
+    const ch = tag[j]
+    if (quote) {
+      if (ch === '\\') {
+        j += 2
+        continue
+      }
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+    }
+    j++
+  }
+  return tag.slice(idx + 'onKeyDown={'.length, j - 1).trim()
+}
+
+/** Extract the body of a named `function foo(...) { ... }` or `const foo = (...) => { ... }`. */
+function extractNamedHandlerBody(src: string, name: string): string | null {
+  const fnRe = new RegExp(`(?:function\\s+${name}\\b|const\\s+${name}\\s*=)`)
+  const match = fnRe.exec(src)
+  if (!match) return null
+  const braceStart = src.indexOf('{', match.index)
+  if (braceStart === -1) return null
+  let j = braceStart + 1
+  let depth = 1
+  let quote: string | null = null
+  while (j < src.length && depth > 0) {
+    const ch = src[j]
+    if (quote) {
+      if (ch === '\\') {
+        j += 2
+        continue
+      }
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+    }
+    j++
+  }
+  return src.slice(braceStart, j)
+}
+
 describe('web repository invariants', () => {
   it('disables ManagedMediaSource in hls.js so iOS Safari uses native HLS', () => {
     const player = readWebFile('hooks/use-video-player.ts')
@@ -65,13 +122,25 @@ describe('web repository invariants', () => {
       const tags = extractTextareaTags(src)
       expect(tags.length, `${rel} must render at least one <textarea>`).toBeGreaterThan(0)
       expect(src, `${rel} must use useAutoGrow`).toContain('useAutoGrow')
-      expect(src, `${rel} must submit via isSendEnter`).toContain('isSendEnter')
+      let keyDownCount = 0
       for (const tag of tags) {
         expect(
           tag,
           `Every <textarea> in ${rel} must use 16px mobile font size to prevent iOS Safari zoom`,
         ).toMatch(/(?:^|\s|["'`])(text-\[16px\]|text-base)(?:\s|["'`]|$)/)
+
+        const keyDown = extractOnKeyDownExpr(tag)
+        if (!keyDown) continue
+        keyDownCount++
+        const handlerSrc = /^[A-Za-z_$][\w$]*$/.test(keyDown)
+          ? extractNamedHandlerBody(src, keyDown) ?? keyDown
+          : keyDown
+        expect(
+          handlerSrc,
+          `<textarea> onKeyDown handler in ${rel} must call isSendEnter`,
+        ).toContain('isSendEnter(')
       }
+      expect(keyDownCount, `${rel} must have at least one <textarea> using isSendEnter`).toBeGreaterThan(0)
     }
   })
 
@@ -85,14 +154,19 @@ describe('web repository invariants', () => {
         `${rel} touches scrollHeight directly; reuse useAutoGrow from '@/hooks/use-auto-grow'`,
       ).not.toMatch(/\bscrollHeight\b/)
 
-      // Inspect every individual <textarea> tag so a file cannot pass by using isSendEnter
-      // on one textarea while hand-rolling Enter handling on another.
+      // Inspect every individual <textarea> tag (inline or named handler) so a file
+      // cannot hand-roll Enter handling while keeping an unused isSendEnter import.
       for (const tag of extractTextareaTags(src)) {
-        if (/\bkey\s*[!=]==?\s*['"]Enter['"]/.test(tag)) {
+        const keyDown = extractOnKeyDownExpr(tag)
+        if (!keyDown) continue
+        const handlerSrc = /^[A-Za-z_$][\w$]*$/.test(keyDown)
+          ? extractNamedHandlerBody(src, keyDown) ?? keyDown
+          : keyDown
+        if (/\bkey\s*[!=]==?\s*['"]Enter['"]/.test(handlerSrc)) {
           expect(
-            tag,
-            `<textarea> in ${rel} hand-rolls Enter handling; reuse isSendEnter from '@/lib/utils'`,
-          ).toContain('isSendEnter')
+            handlerSrc,
+            `<textarea> onKeyDown in ${rel} hand-rolls Enter handling; reuse isSendEnter from '@/lib/utils'`,
+          ).toContain('isSendEnter(')
         }
       }
     }
