@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Download on a share link that shows all versions serves the version on screen.** With v1 picked in the version switcher, Download listed and saved the newest ready version instead, under the same name and with nothing on screen saying so. The menu now lists, and downloads, the version being watched. Where more than one version can be downloaded, the file name also says which one it is, `Name v1.mp4` (`Name v1 (720p).mp4` for an MP4 upload's transcode), so two cuts of one asset no longer save as `Name.mp4` and `Name (1).mp4`. That holds on the project page and on share links that show all versions; a link that hides the version history keeps the plain name. (#673 by @NopeCharon)
+
 ## [1.23.1] - 2026-11-29
 
 Security release: fixes [GHSA-75cm-4v75-674f](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-75cm-4v75-674f). A comment's author could keep reading the replies under their comment, internal ones included, after losing access to its asset, and a share link's comment list gave out the email addresses of the guests who commented through it. Upgrading is strongly recommended. It contains only these fixes on top of v1.23.0, and no migrations.
