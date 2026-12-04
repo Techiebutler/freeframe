@@ -193,7 +193,7 @@ export function ShareSignInActions({ from = currentAppPath(), onContinueAsGuest,
           onCancel?.()
           signInAgain(from)
         }}
-        className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-white outline-none
+        className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-accent-foreground outline-none
           hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
       >
         Sign in

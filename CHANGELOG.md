@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A reply sent with `parent_id` to `POST /assets/{asset_id}/comments` takes its parent's version.** `version_id` still has to name a live version of the asset, but the reply is filed under the version of the comment it answers, as `POST /assets/{asset_id}/comments/{comment_id}/replies` and share-link replies already were. This came with v1.23.0 (#615) and was not noted there. (#672, #677 by @Lennart-Pingpong)
+
+### Removed
+- `GET /assets/{asset_id}/comments/{comment_id}/link`. Nothing called it, and the link it built, `/assets/{asset_id}?comment=`, is not a page the web app serves. (#672, #677 by @Lennart-Pingpong)
+
 ### Fixed
+- **A renamed instance no longer names FreeFrame in its own screens.** The setup wizard says "Welcome to" the instance's name, Settings > Appearance uses it, and the built-in logo on the sign-in page, the share page and the share link's password page is described by it to screen readers. The frame-rate prompt no longer names a product at all. (#684 by @danceballos)
+- **Badges and controls on a light brand accent are easier to read.** Badges and controls painted in the accent (the version badge, selected pills and checkboxes, the active-uploads count, share-page verdict and send buttons) hard-coded white text, which a light accent such as a lime or yellow washed out. They now take a `--accent-foreground` derived from the accent, near-black on a light one and white on a dark one, the same rule avatar initials already use. A share link's own accent sets it too. The stock blue accents keep white text, so nothing changes for an instance without branding. Controls that use theme text on the accent, such as the primary button and the comment Send buttons, are unchanged.
+- **A verdict on a deleted version can no longer be removed by id.** `DELETE /assets/{asset_id}/verdicts/{verdict_id}` was the one verdict route that did not check the version, and its delete is permanent, so a verdict removed while its version was deleted did not come back with the restore. It now answers "Verdict not found", as for an unknown id, and the verdict comes back unchanged with its version. (#672, #677 by @Lennart-Pingpong)
+- **Mentioned** (`/me/assets?filter=mentioned`) no longer lists an asset for a mention in a comment the asset's comment list no longer shows: one in a thread that begins on a deleted version, or under a deleted comment. (#672, #677 by @Lennart-Pingpong)
+- Starting an upload no longer changes the asset's `updated_at`, which moved it to the top of the default sort at once, even for an upload that then failed or was discarded. (#672, #677 by @Lennart-Pingpong)
+- **Download on a share link that shows all versions serves the version on screen.** With v1 picked in the version switcher, Download listed and saved the newest ready version instead, under the same name and with nothing on screen saying so. The menu now lists, and downloads, the version being watched. Where more than one version can be downloaded, the file name also says which one it is, `Name v1.mp4` (`Name v1 (720p).mp4` for an MP4 upload's transcode), so two cuts of one asset no longer save as `Name.mp4` and `Name (1).mp4`. That holds on the project page and on share links that show all versions; a link that hides the version history keeps the plain name. (#673 by @NopeCharon)
 - The hourly stuck-processing requeue no longer re-sends a version whose asset or project is in the trash, and it stops after `STUCK_PROCESSING_MAX_REQUEUES` attempts (3 by default, 0 disables the cap) by marking the version failed. (#633)
 
 ## [1.23.1] - 2026-11-29

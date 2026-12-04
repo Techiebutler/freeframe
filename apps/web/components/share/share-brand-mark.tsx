@@ -62,5 +62,5 @@ export function ShareBrandMark({
       />
     )
   }
-  return <ThemedDefaultLogo variant="icon" alt="FreeFrame" className="h-6 w-6 shrink-0" />
+  return <ThemedDefaultLogo variant="icon" alt={orgName} className="h-6 w-6 shrink-0" />
 }

@@ -26,6 +26,7 @@
   --accent: #5b8def;
   --accent-hover: #7aa3f5;
   --accent-muted: #253556;
+  --accent-foreground: #ffffff;
 
   /* Status */
   --status-success: #34d399;
@@ -66,6 +67,7 @@
   --accent: #4a7de8;
   --accent-hover: #3a6dd8;
   --accent-muted: #e8eef8;
+  --accent-foreground: #ffffff;
 
   --status-success: #16a34a;
   --status-warning: #ca8a04;

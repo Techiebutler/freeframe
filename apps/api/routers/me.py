@@ -15,6 +15,7 @@ from ..models.activity import Mention, Notification
 from ..models.comment import Comment
 from ..schemas.asset import AssetResponse, NotificationResponse
 from ..routers.assets import _build_asset_response, _build_asset_responses_bulk
+from ..routers.comments import _comment_is_listed
 from ..services.search import escape_like
 from ..services.permissions import accessible_asset_clause
 
@@ -47,19 +48,25 @@ def list_my_assets(
         )
 
     elif filter == "mentioned":
-        mentioned_asset_ids = (
-            db.query(Asset.id)
-            .join(Comment, Comment.asset_id == Asset.id)
+        mentioned = (
+            db.query(Comment)
+            .join(Asset, Comment.asset_id == Asset.id)
             .join(Mention, Mention.comment_id == Comment.id)
             .filter(
                 Mention.mentioned_user_id == current_user.id,
                 Asset.deleted_at.is_(None),
                 Comment.deleted_at.is_(None),
             )
-            .distinct()
             .all()
         )
-        ids = [r[0] for r in mentioned_asset_ids]
+        # Only a mention in a comment the asset's listing still shows, as the
+        # bell does: not one in a thread that begins on a deleted version (#419)
+        # or under a deleted comment. SQL cannot see that, so each comment is
+        # walked up its thread, until its asset is already in.
+        ids: set[uuid.UUID] = set()
+        for comment in mentioned:
+            if comment.asset_id not in ids and _comment_is_listed(db, comment):
+                ids.add(comment.asset_id)
         query = db.query(Asset).filter(Asset.id.in_(ids), Asset.deleted_at.is_(None))
 
     elif filter == "assigned":

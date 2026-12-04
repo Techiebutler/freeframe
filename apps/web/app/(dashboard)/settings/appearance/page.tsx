@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Monitor, Moon, Sun, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useThemeStore, type Theme } from '@/stores/theme-store'
+import { useBranding } from '@/components/shared/branding-provider'
 
 const themes: { value: Theme; label: string; description: string; icon: React.ElementType }[] = [
   {
@@ -28,13 +29,14 @@ const themes: { value: Theme; label: string; description: string; icon: React.El
 
 export default function AppearancePage() {
   const { theme, setTheme } = useThemeStore()
+  const { orgName } = useBranding()
 
   return (
     <div className="p-6 max-w-2xl">
       <div className="mb-6">
         <h2 className="text-lg font-semibold text-text-primary">Appearance</h2>
         <p className="text-sm text-text-tertiary mt-1">
-          Customize how FreeFrame looks on your device.
+          Customize how {orgName} looks on your device.
         </p>
       </div>
 
@@ -104,7 +106,7 @@ export default function AppearancePage() {
 
                 {/* Active indicator */}
                 {isActive && (
-                  <div className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white">
+                  <div className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-accent-foreground">
                     <Check className="h-3 w-3" />
                   </div>
                 )}
