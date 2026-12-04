@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Text on a light brand accent is readable.** Badges and controls painted in the accent (the version badge, selected pills and checkboxes, the notification count, share-page verdict and send buttons) hard-coded white text, which a light accent such as a lime or yellow washed out. They now take a `--accent-foreground` derived from the accent, near-black on a light one and white on a dark one, the same rule avatar initials already use. A share link's own accent sets it too. The stock blue accents keep white text, so nothing changes for an instance without branding.
+- **Badges and controls on a light brand accent are easier to read.** Badges and controls painted in the accent (the version badge, selected pills and checkboxes, the active-uploads count, share-page verdict and send buttons) hard-coded white text, which a light accent such as a lime or yellow washed out. They now take a `--accent-foreground` derived from the accent, near-black on a light one and white on a dark one, the same rule avatar initials already use. A share link's own accent sets it too. The stock blue accents keep white text, so nothing changes for an instance without branding. Controls that use theme text on the accent, such as the primary button and the comment Send buttons, are unchanged.
 
 ## [1.23.1] - 2026-11-29
 
