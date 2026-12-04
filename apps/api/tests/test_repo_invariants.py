@@ -887,6 +887,12 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
                 "> unclosed blockquoted comment",
                 "",
                 "Visible after blockquote ends: [broken](./missing-after-bq-comment.md)",
+                "",
+                "- list item with unclosed HTML comment",
+                "  <!--",
+                "  note inside list comment",
+                "",
+                "Visible after list comment ends: [broken](./missing-after-list-comment.md)",
             ]
         )
         + "\n",
@@ -905,6 +911,7 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
         "README.md -> ./missing-after-escaped-comment.md",
         "README.md -> ./missing-after-list-fence.md",
         "README.md -> ./missing-after-bq-comment.md",
+        "README.md -> ./missing-after-list-comment.md",
     }
 
 

@@ -139,7 +139,7 @@ function resolveOnKeyDownHandler(
   if (!attr.initializer || !ts.isJsxExpression(attr.initializer) || !attr.initializer.expression) {
     return null
   }
-  const expr = attr.initializer.expression
+  const expr = unwrapExpr(attr.initializer.expression)
   const inline = unwrapHandlerFunction(expr)
   if (inline) return inline
   if (ts.isIdentifier(expr)) {
@@ -167,8 +167,9 @@ function isImportedFrom(
   exportName: string,
   checker: ts.TypeChecker,
 ): boolean {
-  if (ts.isIdentifier(callee)) {
-    const sym = checker.getSymbolAtLocation(callee)
+  const cur = unwrapExpr(callee)
+  if (ts.isIdentifier(cur)) {
+    const sym = checker.getSymbolAtLocation(cur)
     for (const decl of sym?.declarations ?? []) {
       if (ts.isImportSpecifier(decl)) {
         const imported = (decl.propertyName ?? decl.name).text
@@ -179,15 +180,14 @@ function isImportedFrom(
     }
     return false
   }
-  if (
-    ts.isPropertyAccessExpression(callee) &&
-    callee.name.text === exportName &&
-    ts.isIdentifier(callee.expression)
-  ) {
-    const sym = checker.getSymbolAtLocation(callee.expression)
-    for (const decl of sym?.declarations ?? []) {
-      if (ts.isNamespaceImport(decl) && importDeclModuleSpecifier(decl) === moduleSpec) {
-        return true
+  if (ts.isPropertyAccessExpression(cur) && cur.name.text === exportName) {
+    const base = unwrapExpr(cur.expression)
+    if (ts.isIdentifier(base)) {
+      const sym = checker.getSymbolAtLocation(base)
+      for (const decl of sym?.declarations ?? []) {
+        if (ts.isNamespaceImport(decl) && importDeclModuleSpecifier(decl) === moduleSpec) {
+          return true
+        }
       }
     }
   }
@@ -210,9 +210,12 @@ function collectDirectlyInvokedHandlers(
 
     function visit(node: ts.Node) {
       if (ts.isFunctionLike(node)) return
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-        const localTarget = resolveIdentifierHandler(node.expression, checker)
-        if (localTarget) scan(localTarget)
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapExpr(node.expression)
+        if (ts.isIdentifier(callee)) {
+          const localTarget = resolveIdentifierHandler(callee, checker)
+          if (localTarget) scan(localTarget)
+        }
       }
       ts.forEachChild(node, visit)
     }
@@ -344,17 +347,23 @@ function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase, checker: ts.TypeC
           }
         }
       }
-      if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === 'includes'
-      ) {
-        const recv = unwrapExpr(node.expression.expression)
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapExpr(node.expression)
+        let includesRecv: ts.Expression | null = null
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'includes') {
+          includesRecv = unwrapExpr(callee.expression)
+        } else if (ts.isElementAccessExpression(callee)) {
+          const propArg = unwrapExpr(callee.argumentExpression)
+          if (ts.isStringLiteralLike(propArg) && propArg.text === 'includes') {
+            includesRecv = unwrapExpr(callee.expression)
+          }
+        }
         if (
-          ts.isArrayLiteralExpression(recv) &&
-          ((recv.elements.some((el) => ts.isExpression(el) && isEnterLiteral(el)) &&
+          includesRecv &&
+          ts.isArrayLiteralExpression(includesRecv) &&
+          ((includesRecv.elements.some((el) => ts.isExpression(el) && isEnterLiteral(el)) &&
             node.arguments.some((arg) => isKeyExpr(arg))) ||
-            (recv.elements.some((el) => ts.isExpression(el) && isNumeric13(el)) &&
+            (includesRecv.elements.some((el) => ts.isExpression(el) && isNumeric13(el)) &&
               node.arguments.some((arg) => isKeyCodeExpr(arg))))
         ) {
           found = true
@@ -565,10 +574,12 @@ describe('web repository invariants', () => {
       expect(handlerCallsImported(h, '@/lib/utils', 'isSendEnter', wrapped.checker)).toBe(false)
     }
 
-    // Raw Enter alongside isSendEnter (including parenthesized/cast operands) is still flagged
+    // Raw Enter alongside isSendEnter (including parenthesized/cast operands or callees) is still flagged
     for (const bypassBody of [
       `if (isSendEnter(e) || e.key === 'Enter') submit()`,
       `if (isSendEnter(e) || (e.key) === ('Enter')) submit()`,
+      `if (isSendEnter(e) || (['Enter'].includes)(e.key)) submit()`,
+      `if (isSendEnter(e) || (['Enter']['includes'])(e.key)) submit()`,
       `if (e['key'] === 'Enter') submit()`,
       `if (e.code === 'Enter') submit()`,
       `if ([13].includes((e.keyCode))) submit()`,
@@ -623,7 +634,7 @@ describe('web repository invariants', () => {
         }
         return (
           <>
-            <textarea onKeyDown={overloaded} />
+            <textarea onKeyDown={(overloaded)} />
             <textarea onKeyDown={$onKey} />
             <textarea onKeyDown={onAsync} />
           </>

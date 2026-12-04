@@ -43,6 +43,7 @@ def _strip_markdown_code(text: str) -> str:
     in_fence_list_indent: int | None = None
     in_html_comment = False
     in_comment_bq = 0
+    in_comment_list_indent: int | None = None
     list_indent: int | None = None
     prev_bq_depth = 0
     prev_blank_or_indented = True
@@ -92,21 +93,27 @@ def _strip_markdown_code(text: str) -> str:
                 continue
 
         # 2. Inside a multiline HTML comment block: never interpret fences or links until
-        # `-->` or exiting the enclosing blockquote.
+        # `-->` or exiting the enclosing blockquote / list item (CommonMark §4.6).
         if in_html_comment:
-            if bq_depth < in_comment_bq:
+            exited_comment_bq = bq_depth < in_comment_bq
+            exited_comment_list = (
+                in_comment_list_indent is not None
+                and bool(rest.strip())
+                and _leading_indent(rest) < in_comment_list_indent
+            )
+            if exited_comment_bq or exited_comment_list:
                 in_html_comment = False
                 in_comment_bq = 0
+                in_comment_list_indent = None
+                if exited_comment_list:
+                    list_indent = None
             else:
-                end_idx = rest.find("-->")
-                if end_idx == -1:
-                    out_lines.append("")
-                    continue
-                in_html_comment = False
-                in_comment_bq = 0
-                rest = rest[end_idx + 3 :]
-                line = bq_prefix + rest
-                fence_match = _FENCE_RE.match(rest)
+                if "-->" in rest:
+                    in_html_comment = False
+                    in_comment_bq = 0
+                    in_comment_list_indent = None
+                out_lines.append("")
+                continue
 
         if not rest.strip():
             prev_blank_or_indented = True
@@ -123,20 +130,13 @@ def _strip_markdown_code(text: str) -> str:
         # at block start (after optional blockquote prefix and <= max_fence_indent spaces).
         stripped_rest = rest.lstrip(" \t")
         if indent <= max_fence_indent and stripped_rest.startswith("<!--"):
-            end_idx = stripped_rest.find("-->", 4)
-            if end_idx == -1:
+            if stripped_rest.find("-->", 4) == -1:
                 in_html_comment = True
                 in_comment_bq = bq_depth
-                out_lines.append("")
-                continue
-            rest = stripped_rest[end_idx + 3 :]
-            line = bq_prefix + rest
-            if not rest.strip():
-                prev_blank_or_indented = True
-                out_lines.append("")
-                continue
-            indent = _leading_indent(rest)
-            fence_match = _FENCE_RE.match(rest)
+                in_comment_list_indent = list_indent
+            prev_blank_or_indented = True
+            out_lines.append("")
+            continue
 
         # 4. Fenced code block opener (requires <= 3 spaces, or <= list_indent + 3 inside a list).
         if fence_match and indent <= max_fence_indent:
