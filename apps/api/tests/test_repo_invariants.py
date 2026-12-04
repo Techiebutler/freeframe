@@ -875,6 +875,18 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
                 "    [indented-code](./ignored-indented-code.md)",
                 "",
                 "Visible after indented code block: [broken](./missing-after-indented-code.md)",
+                "",
+                r"Escaped \<!-- opener and mid-line <!-- must not hide [broken](./missing-after-escaped-comment.md)",
+                "",
+                "- list item with unclosed fence",
+                "  ```",
+                "  [in-list-fence](./ignored-unclosed-list-fence.md)",
+                "Visible after list ends: [broken](./missing-after-list-fence.md)",
+                "",
+                "> <!--",
+                "> unclosed blockquoted comment",
+                "",
+                "Visible after blockquote ends: [broken](./missing-after-bq-comment.md)",
             ]
         )
         + "\n",
@@ -890,6 +902,9 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
         "README.md -> ./missing-bq-next-line.md",
         "README.md -> ./missing-after-html-comment.md",
         "README.md -> ./missing-after-indented-code.md",
+        "README.md -> ./missing-after-escaped-comment.md",
+        "README.md -> ./missing-after-list-fence.md",
+        "README.md -> ./missing-after-bq-comment.md",
     }
 
 

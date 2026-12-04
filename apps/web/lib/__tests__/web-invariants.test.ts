@@ -73,7 +73,7 @@ function getJsxAttr(
   return undefined
 }
 
-function unwrapHandlerFunction(expr: ts.Expression): ts.FunctionLikeDeclarationBase | null {
+function unwrapExpr(expr: ts.Expression): ts.Expression {
   let cur: ts.Expression = expr
   while (true) {
     if (
@@ -86,8 +86,12 @@ function unwrapHandlerFunction(expr: ts.Expression): ts.FunctionLikeDeclarationB
       cur = cur.expression
       continue
     }
-    break
+    return cur
   }
+}
+
+function unwrapHandlerFunction(expr: ts.Expression): ts.FunctionLikeDeclarationBase | null {
+  const cur = unwrapExpr(expr)
   if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) {
     return cur
   }
@@ -271,12 +275,13 @@ const EQ_OPS = new Set<ts.SyntaxKind>([
 ])
 
 function isPropNamed(node: ts.Expression, names: ReadonlySet<string>): boolean {
+  const cur = unwrapExpr(node)
   return (
-    (ts.isIdentifier(node) && names.has(node.text)) ||
-    (ts.isPropertyAccessExpression(node) && names.has(node.name.text)) ||
-    (ts.isElementAccessExpression(node) &&
-      ts.isStringLiteralLike(node.argumentExpression) &&
-      names.has(node.argumentExpression.text))
+    (ts.isIdentifier(cur) && names.has(cur.text)) ||
+    (ts.isPropertyAccessExpression(cur) && names.has(cur.name.text)) ||
+    (ts.isElementAccessExpression(cur) &&
+      ts.isStringLiteralLike(unwrapExpr(cur.argumentExpression)) &&
+      names.has((unwrapExpr(cur.argumentExpression) as ts.StringLiteralLike).text))
   )
 }
 
@@ -292,11 +297,13 @@ function isKeyCodeExpr(node: ts.Expression): boolean {
 }
 
 function isEnterLiteral(node: ts.Expression): boolean {
-  return ts.isStringLiteralLike(node) && (node.text === 'Enter' || node.text === 'NumpadEnter')
+  const cur = unwrapExpr(node)
+  return ts.isStringLiteralLike(cur) && (cur.text === 'Enter' || cur.text === 'NumpadEnter')
 }
 
 function isNumeric13(node: ts.Expression): boolean {
-  return ts.isNumericLiteral(node) && Number(node.text) === 13
+  const cur = unwrapExpr(node)
+  return ts.isNumericLiteral(cur) && Number(cur.text) === 13
 }
 
 /** True when `fn` (or a directly-called local helper, excluding uncalled nested functions)
@@ -340,13 +347,19 @@ function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase, checker: ts.TypeC
       if (
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === 'includes' &&
-        ts.isArrayLiteralExpression(node.expression.expression) &&
-        node.expression.expression.elements.some((el) => ts.isExpression(el) && isEnterLiteral(el)) &&
-        node.arguments.some((arg) => isKeyExpr(arg))
+        node.expression.name.text === 'includes'
       ) {
-        found = true
-        return
+        const recv = unwrapExpr(node.expression.expression)
+        if (
+          ts.isArrayLiteralExpression(recv) &&
+          ((recv.elements.some((el) => ts.isExpression(el) && isEnterLiteral(el)) &&
+            node.arguments.some((arg) => isKeyExpr(arg))) ||
+            (recv.elements.some((el) => ts.isExpression(el) && isNumeric13(el)) &&
+              node.arguments.some((arg) => isKeyCodeExpr(arg))))
+        ) {
+          found = true
+          return
+        }
       }
       ts.forEachChild(node, visit)
     }
@@ -552,11 +565,13 @@ describe('web repository invariants', () => {
       expect(handlerCallsImported(h, '@/lib/utils', 'isSendEnter', wrapped.checker)).toBe(false)
     }
 
-    // Raw Enter alongside isSendEnter (`isSendEnter(e) || e.key === 'Enter'`) is still flagged
+    // Raw Enter alongside isSendEnter (including parenthesized/cast operands) is still flagged
     for (const bypassBody of [
       `if (isSendEnter(e) || e.key === 'Enter') submit()`,
+      `if (isSendEnter(e) || (e.key) === ('Enter')) submit()`,
       `if (e['key'] === 'Enter') submit()`,
       `if (e.code === 'Enter') submit()`,
+      `if ([13].includes((e.keyCode))) submit()`,
       `switch (e.keyCode) { case 13: submit(); break }`,
     ]) {
       const bypass = parseTsxWithChecker(`

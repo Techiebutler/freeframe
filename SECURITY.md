@@ -22,7 +22,7 @@ We will acknowledge your report within **48 hours** and provide a timeline for t
 
 ## Security Practices
 
-- All authentication uses JWT with short-lived access tokens (15 min) and refresh tokens (7 days)
+- User session authentication uses JWT with short-lived access tokens (15 min) and refresh tokens (7 days)
 - Passwords are hashed with bcrypt (validated via `NewPassword`: 8+ chars, <= 72 UTF-8 bytes)
 - Agent API tokens (`ffd_*`) store only their SHA-256 hash
 - Global rate limiting (600 read / 300 write per minute per user)

@@ -20,8 +20,9 @@ _REF_LINK_RE = re.compile(
 _BQ_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)*")
 _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _LIST_MARKER_RE = re.compile(r"^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+")
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+\1")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
+_HTML_COMMENT_RE = re.compile(r"(?<!\\)<!--.*?-->")
 _MD_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
 
 
@@ -39,8 +40,11 @@ def _strip_markdown_code(text: str) -> str:
     in_fence_len = 0
     in_fence_bq = 0
     in_fence_max_indent = 3
+    in_fence_list_indent: int | None = None
     in_html_comment = False
+    in_comment_bq = 0
     list_indent: int | None = None
+    prev_bq_depth = 0
     prev_blank_or_indented = True
 
     for line in text.splitlines():
@@ -50,12 +54,26 @@ def _strip_markdown_code(text: str) -> str:
         rest = line[len(bq_prefix) :]
         fence_match = _FENCE_RE.match(rest)
 
+        if bq_depth != prev_bq_depth:
+            list_indent = None
+            prev_bq_depth = bq_depth
+
         # 1. Inside an open fenced code block: HTML comments and list markers are literal.
+        # Exiting the containing blockquote or list item closes the fence per CommonMark.
         if in_fence_char is not None:
-            if bq_depth < in_fence_bq:
+            exited_bq = bq_depth < in_fence_bq
+            exited_list = (
+                in_fence_list_indent is not None
+                and bool(rest.strip())
+                and _leading_indent(rest) < in_fence_list_indent
+            )
+            if exited_bq or exited_list:
                 in_fence_char = None
                 in_fence_len = 0
                 in_fence_bq = 0
+                in_fence_list_indent = None
+                if exited_list:
+                    list_indent = None
             else:
                 if (
                     bq_depth == in_fence_bq
@@ -68,23 +86,27 @@ def _strip_markdown_code(text: str) -> str:
                     in_fence_char = None
                     in_fence_len = 0
                     in_fence_bq = 0
+                    in_fence_list_indent = None
                     prev_blank_or_indented = True
                 out_lines.append("")
                 continue
 
-        # 2. Inside a multiline HTML comment: never interpret fences or links until `-->`.
+        # 2. Inside a multiline HTML comment block: never interpret fences or links until
+        # `-->` or exiting the enclosing blockquote.
         if in_html_comment:
-            end_idx = line.find("-->")
-            if end_idx == -1:
-                out_lines.append("")
-                continue
-            in_html_comment = False
-            line = line[end_idx + 3 :]
-            bq_match = _BQ_PREFIX_RE.match(line)
-            bq_prefix = bq_match.group(0) if bq_match else ""
-            bq_depth = bq_prefix.count(">")
-            rest = line[len(bq_prefix) :]
-            fence_match = _FENCE_RE.match(rest)
+            if bq_depth < in_comment_bq:
+                in_html_comment = False
+                in_comment_bq = 0
+            else:
+                end_idx = rest.find("-->")
+                if end_idx == -1:
+                    out_lines.append("")
+                    continue
+                in_html_comment = False
+                in_comment_bq = 0
+                rest = rest[end_idx + 3 :]
+                line = bq_prefix + rest
+                fence_match = _FENCE_RE.match(rest)
 
         if not rest.strip():
             prev_blank_or_indented = True
@@ -97,7 +119,26 @@ def _strip_markdown_code(text: str) -> str:
 
         max_fence_indent = (list_indent + 3) if list_indent is not None else 3
 
-        # 3. Fenced code block opener (requires <= 3 spaces, or <= list_indent + 3 inside a list).
+        # 3. CommonMark §4.6 HTML comment block opener: must start with unescaped `<!--`
+        # at block start (after optional blockquote prefix and <= max_fence_indent spaces).
+        stripped_rest = rest.lstrip(" \t")
+        if indent <= max_fence_indent and stripped_rest.startswith("<!--"):
+            end_idx = stripped_rest.find("-->", 4)
+            if end_idx == -1:
+                in_html_comment = True
+                in_comment_bq = bq_depth
+                out_lines.append("")
+                continue
+            rest = stripped_rest[end_idx + 3 :]
+            line = bq_prefix + rest
+            if not rest.strip():
+                prev_blank_or_indented = True
+                out_lines.append("")
+                continue
+            indent = _leading_indent(rest)
+            fence_match = _FENCE_RE.match(rest)
+
+        # 4. Fenced code block opener (requires <= 3 spaces, or <= list_indent + 3 inside a list).
         if fence_match and indent <= max_fence_indent:
             ch = fence_match.group(1)[0]
             info = rest[fence_match.end() :]
@@ -107,11 +148,12 @@ def _strip_markdown_code(text: str) -> str:
                 in_fence_len = len(fence_match.group(1))
                 in_fence_bq = bq_depth
                 in_fence_max_indent = max_fence_indent
+                in_fence_list_indent = list_indent
                 prev_blank_or_indented = False
                 out_lines.append("")
                 continue
 
-        # 4. Standalone 4-space indented code block (CommonMark §4.4, outside list context).
+        # 5. Standalone 4-space indented code block (CommonMark §4.4, outside list context).
         if list_indent is None and indent >= 4 and prev_blank_or_indented:
             prev_blank_or_indented = True
             out_lines.append("")
@@ -121,15 +163,12 @@ def _strip_markdown_code(text: str) -> str:
         if list_match:
             list_indent = len(rest[: list_match.end()].expandtabs(4))
 
-        prev_blank_or_indented = False
+        prev_blank_or_indented = bool(_ATX_HEADING_RE.match(rest))
 
-        # 5. Normal text line: strip inline code spans, then single-line/opening HTML comments.
+        # 6. Normal text line: strip inline code spans and same-line unescaped HTML comments.
+        # Bare mid-line or escaped `\<!--` never opens a multiline comment block.
         cleaned = _INLINE_CODE_RE.sub("", line)
         cleaned = _HTML_COMMENT_RE.sub("", cleaned)
-        open_idx = cleaned.find("<!--")
-        if open_idx != -1:
-            cleaned = cleaned[:open_idx]
-            in_html_comment = True
         out_lines.append(cleaned)
 
     return "\n".join(out_lines)
