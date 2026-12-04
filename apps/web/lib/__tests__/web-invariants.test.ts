@@ -85,7 +85,17 @@ function extractNamedHandlerBody(src: string, name: string): string | null {
   const fnRe = new RegExp(`(?:function\\s+${name}\\b|const\\s+${name}\\s*=)`)
   const match = fnRe.exec(src)
   if (!match) return null
-  const braceStart = src.indexOf('{', match.index)
+  // Skip past the parameter list `(...)` so destructured params don't match as the body `{`
+  const parenStart = src.indexOf('(', match.index)
+  if (parenStart === -1) return null
+  let p = parenStart + 1
+  let pDepth = 1
+  while (p < src.length && pDepth > 0) {
+    if (src[p] === '(') pDepth++
+    else if (src[p] === ')') pDepth--
+    p++
+  }
+  const braceStart = src.indexOf('{', p)
   if (braceStart === -1) return null
   let j = braceStart + 1
   let depth = 1

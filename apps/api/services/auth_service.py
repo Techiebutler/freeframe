@@ -176,6 +176,7 @@ def get_email_owner(db: Session, email: str) -> Optional[User]:
     users.email still covers soft-deleted rows. A live row is preferred so the
     caller can tell "already registered" from "belonged to a deleted user".
     """
+    # allow-soft-deleted: users.email unique constraint covers soft-deleted rows; prefers live row first
     return (
         db.query(User)
         .filter(func.lower(User.email) == func.lower(email.strip()))

@@ -25,8 +25,10 @@ def find_broken_doc_links(root: Path) -> list[str]:
             md = base / name
             text = md.read_text(encoding="utf-8")
             for match in _LINK_RE.finditer(text):
-                target = match.group(1).strip()
-                if target.startswith(("http://", "https://", "mailto:", "#")):
+                raw_target = match.group(1).strip()
+                # Strip optional markdown link title, e.g. [Guide](docs/deployment.md "Deployment")
+                target = raw_target.split(None, 1)[0].strip("<>") if raw_target else ""
+                if not target or target.startswith(("http://", "https://", "mailto:", "#")):
                     continue
                 rel_path = target.split("#", 1)[0]
                 if not rel_path:

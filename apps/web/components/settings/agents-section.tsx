@@ -69,6 +69,7 @@ export function AgentsSection() {
       setError('')
       setCopied(true)
     } else {
+      setCopied(false)
       setError('Could not copy setup prompt')
     }
   }

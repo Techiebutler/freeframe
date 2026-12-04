@@ -9,10 +9,13 @@ import ast
 import configparser
 import importlib.util
 import inspect
+import io
 import os
 import re
 import subprocess
 import sys
+import textwrap
+import tokenize
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,38 +82,70 @@ def _build_parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
 
 
 def _enclosing_query_expr(query_call: ast.Call, parents: dict[ast.AST, ast.AST]) -> ast.AST:
-    """Climb chained attribute/call expressions around `db.query(...)` (e.g.
-    `db.query(Model).join(...).filter(...).first()`) without crossing into
-    compound statement bodies (`if`/`for`/`while`/`with` suites)."""
+    """Climb strictly along the method-call chain around `db.query(...)` (e.g.
+    `db.query(Model).join(...).filter(...).first()`), never climbing into an
+    outer call that receives the query as an argument or into compound suites."""
     expr: ast.AST = query_call
     while True:
         parent = parents.get(expr)
-        if isinstance(parent, (ast.Attribute, ast.Call)):
+        if isinstance(parent, ast.Attribute) and parent.value is expr:
+            expr = parent
+        elif isinstance(parent, ast.Call) and parent.func is expr:
             expr = parent
         else:
             break
     return expr
 
 
-def _ast_has_deleted_at_attr(node: ast.AST, model_name: str) -> bool:
-    """True only when an actual AST expression references `<model_name>.deleted_at`
-    (comments are never AST nodes, so commented-out predicates cannot pass)."""
-    for child in ast.walk(node):
+def _ast_has_deleted_at_filter_predicate(chain_expr: ast.AST, model_name: str) -> bool:
+    """True only when a `.filter(...)` or `.where(...)` call on the query chain
+    receives an actual AST `<model_name>.deleted_at` predicate (not a comment
+    and not merely an `.order_by(Model.deleted_at)` sort)."""
+    for node in ast.walk(chain_expr):
         if (
-            isinstance(child, ast.Attribute)
-            and child.attr == "deleted_at"
-            and isinstance(child.value, ast.Name)
-            and child.value.id == model_name
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("filter", "where")
         ):
+            for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                for child in ast.walk(arg):
+                    if (
+                        isinstance(child, ast.Attribute)
+                        and child.attr == "deleted_at"
+                        and isinstance(child.value, ast.Name)
+                        and child.value.id == model_name
+                    ):
+                        return True
+    return False
+
+
+def _comment_lines_in_source(source: str) -> dict[int, str]:
+    """Map 1-based line numbers to actual Python `# ...` comment text."""
+    comments: dict[int, str] = {}
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.COMMENT:
+            comments[tok.start[0]] = tok.string
+    return comments
+
+
+def _ast_calls_function(tree: ast.AST, func_name: str) -> bool:
+    """True only when an actual AST Call invokes `func_name(...)` or `*.func_name(...)`."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == func_name:
+            return True
+        if isinstance(node.func, ast.Attribute) and node.func.attr == func_name:
             return True
     return False
 
 
 def test_soft_delete_queries_filter_deleted_at():
     """Every `db.query(Model)` or `db.query(Model.col)` in routers/services for a
-    soft-deletable model must contain a live `<Model>.deleted_at` AST attribute
-    in its query expression chain, unless explicitly opted out with
-    `# allow-soft-deleted: <reason>` on the query or up to two preceding comment lines.
+    soft-deletable model must pass a live `<Model>.deleted_at` AST predicate to
+    `.filter(...)` or `.where(...)` in its query chain, unless explicitly opted out
+    with a `# allow-soft-deleted: <reason>` comment on the chain or up to two
+    preceding lines.
 
     Scope note: inspects SQLAlchemy 1.x-style `db.query(...)` primary targets in
     `routers/` and `services/`. It does not inspect joined models (`.join(Other)`),
@@ -123,9 +158,9 @@ def test_soft_delete_queries_filter_deleted_at():
     for folder in (API_DIR / "routers", API_DIR / "services"):
         for path in sorted(folder.glob("*.py")):
             source = path.read_text(encoding="utf-8")
-            lines = source.splitlines()
             tree = ast.parse(source, filename=str(path))
             parents = _build_parent_map(tree)
+            comment_map = _comment_lines_in_source(source)
             for node in ast.walk(tree):
                 if not (
                     isinstance(node, ast.Call)
@@ -148,23 +183,22 @@ def test_soft_delete_queries_filter_deleted_at():
                     continue
 
                 chain_expr = _enclosing_query_expr(node, parents)
-                if _ast_has_deleted_at_attr(chain_expr, model_name):
+                if _ast_has_deleted_at_filter_predicate(chain_expr, model_name):
                     continue
 
-                # Check opt-out comment on the query chain or up to two preceding comment lines
                 start_ln = getattr(chain_expr, "lineno", node.lineno)
                 end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
-                chain_lines = "\n".join(lines[start_ln - 1 : end_ln])
-                preceding_comments = "\n".join(
-                    line for line in lines[max(0, start_ln - 3) : start_ln - 1]
-                    if line.lstrip().startswith("#")
+                relevant_comments = "\n".join(
+                    comment_map[ln]
+                    for ln in range(max(1, start_ln - 2), end_ln + 1)
+                    if ln in comment_map
                 )
-                if "allow-soft-deleted" in preceding_comments or "allow-soft-deleted" in chain_lines:
+                if "allow-soft-deleted" in relevant_comments:
                     continue
 
                 rel = path.relative_to(REPO_ROOT)
                 violations.append(
-                    f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at filter"
+                    f"{rel}:{node.lineno} queries {model_name} without {model_name}.deleted_at in .filter()/.where()"
                 )
 
     assert not violations, (
@@ -291,13 +325,13 @@ def test_share_endpoints_security_invariants():
 
         # Guest sub-endpoints (everything deeper than /share/{token})
         if route.path != "/share/{token}":
-            src = inspect.getsource(route.endpoint)
-            assert "validate_share_link_with_session" in src, (
+            endpoint_tree = ast.parse(textwrap.dedent(inspect.getsource(route.endpoint)))
+            assert _ast_calls_function(endpoint_tree, "validate_share_link_with_session"), (
                 f"{route.methods} {route.path} must call validate_share_link_with_session"
             )
             param_names = {p.name for p in route.dependant.path_params} | query_param_names
             if "asset_id" in param_names or route.path.endswith(("/comments", "/comment")):
-                assert "validate_asset_in_share" in src, (
+                assert _ast_calls_function(endpoint_tree, "validate_asset_in_share"), (
                     f"{route.methods} {route.path} must call validate_asset_in_share"
                 )
 
