@@ -18,7 +18,7 @@ import pytest
 
 from apps.api.tests.test_share_links_trashed_content import _auth, client, db  # noqa: F401  (fixtures)
 from apps.api.tests.test_delete_a_version import _delete, _restore, _top_comment, w  # noqa: F401  (fixture)
-from apps.api.tests.test_comment_reach import _count_queries
+from apps.api.tests.test_comment_reach import _count_queries, _user
 from apps.api.tests.test_share_links_trashed_content import _trash_project
 
 
@@ -60,12 +60,17 @@ def test_a_verdict_on_a_deleted_version_answers_as_an_unknown_id_and_comes_back(
     assert on_v2.id not in [a[0] for a in _approvals(db, w)]
 
 
-@pytest.mark.parametrize("who", ["viewer", "outsider", "reviewer"])
+@pytest.mark.parametrize("who", ["viewer", "outsider", "reviewer", "admin"])
 def test_a_verdict_on_a_deleted_version_answers_anyone_as_an_unknown_id(client, db, w, who):
+    """The instance admin passes the editor check as an owner and so reaches the
+    lookup itself. The viewer, the reviewer and the outsider are refused by that
+    check, ahead of the lookup: for them this pins the order, so a refusal cannot
+    tell whether the id exists."""
     on_v2 = _approval_on(db, w, w.v2)
     assert _delete(client, w, w.v2).status_code == 200
     before = _approvals(db, w)
-    headers = _auth(getattr(w, who))
+    user = _user(db, "admin", is_superadmin=True) if who == "admin" else getattr(w, who)
+    headers = _auth(user)
 
     on_hidden = client.delete(f"/assets/{w.A.id}/verdicts/{on_v2.id}", headers=headers)
     on_unknown = client.delete(f"/assets/{w.A.id}/verdicts/{uuid.uuid4()}", headers=headers)
