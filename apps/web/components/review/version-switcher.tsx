@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { api, ApiError } from '@/lib/api'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { menuContentClass, menuDangerItemClass, menuItemClass, useAfterClose } from '@/components/shared/item-menu'
+import { DownloadSubmenu } from '@/components/shared/download-menu'
+import { downloadAsset, fetchAssetDownloadOptions } from '@/lib/asset-download'
 import { useReviewStore } from '@/stores/review-store'
 import type { AssetVersion, AssetVersionStatus, DeletedAssetVersion } from '@/types'
 
@@ -101,6 +103,13 @@ interface VersionSwitcherProps {
    */
   canDelete?: boolean
   /**
+   * Offer Download in the ⋯ menu of each version that is ready, with the
+   * choice of files the server allows for that version. For everyone who can
+   * open the asset in the app, as on the project page; a share page has its
+   * own Download, which follows the link's settings.
+   */
+  canDownload?: boolean
+  /**
    * Called once a version is deleted, restored or set as current, with what
    * the server now reports as latest.
    */
@@ -122,7 +131,7 @@ const rowItemClass =
   'flex-1 flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-sm cursor-pointer outline-none transition-colors'
 
 export function VersionSwitcher({
-  versions, className, canDelete = false, onVersionsChanged, onShownVersionDeleted, onCurrentVersionSet,
+  versions, className, canDelete = false, canDownload = false, onVersionsChanged, onShownVersionDeleted, onCurrentVersionSet,
 }: VersionSwitcherProps) {
   const currentVersion = useReviewStore((s) => s.currentVersion)
   const setCurrentVersion = useReviewStore((s) => s.setCurrentVersion)
@@ -249,6 +258,9 @@ export function VersionSwitcher({
     ...shownDeleted.map((version): Row => ({ kind: 'deleted', version })),
   ].sort((a, b) => a.version.version_number - b.version.version_number)
   const hasMenu = rows.length > 1
+  const downloadable = (v: AssetVersion) => canDownload && v.processing_status === 'ready'
+  // A row without a ⋯ keeps its place, so the status column lines up.
+  const someRowHasActions = canDelete || sorted.some(downloadable)
   const pinnedVersion = versionSetAsCurrent(sorted)
 
   return (
@@ -332,6 +344,7 @@ export function VersionSwitcher({
                 // newest ready one, and a label on it would say nothing.
                 const isCurrent = pinnedVersion?.id === version.id
                 const settable = version.processing_status === 'ready' && row.version.is_current === false
+                const canDownloadThis = downloadable(version)
                 return (
                   <div key={version.id} data-testid={`version-row-v${version.version_number}`} className="flex items-center gap-0.5 mx-1">
                     <DropdownMenu.Item
@@ -361,9 +374,27 @@ export function VersionSwitcher({
                         {statusCfg.label}
                       </span>
                     </DropdownMenu.Item>
-                    {canDelete && (
-                      <VersionActions version={version.version_number} unavailable={blocker}>
-                        {settable && (
+                    {canDelete || canDownloadThis ? (
+                      // With Download on offer the ⋯ always opens, and a
+                      // refused Delete says why inside it instead.
+                      <VersionActions version={version.version_number} unavailable={canDownloadThis ? null : blocker}>
+                        {canDownloadThis && (
+                          <DownloadSubmenu
+                            // Three menus side by side are wider than the room
+                            // right of the switcher often is, and Radix then
+                            // flips the list of files over the versions. Laid
+                            // over this ⋯ menu instead, it leaves them in view,
+                            // and says which version it is for.
+                            label={`Download v${version.version_number}`}
+                            overParent={ACTIONS_MENU_MIN_WIDTH}
+                            load={() => fetchAssetDownloadOptions(version.asset_id, version.id)}
+                            onPick={(rendition) => {
+                              // Silent on failure, like Download on the project page.
+                              downloadAsset(version.asset_id, rendition, false, version.id).catch(() => {})
+                            }}
+                          />
+                        )}
+                        {canDelete && settable && (
                           <DropdownMenu.Item
                             className={menuItemClass}
                             onSelect={(e) => {
@@ -375,17 +406,23 @@ export function VersionSwitcher({
                             Set as current version
                           </DropdownMenu.Item>
                         )}
-                        <DropdownMenu.Item
-                          className={menuDangerItemClass}
-                          onSelect={() => schedule(() => {
-                            setDeleteError(null)
-                            setPendingDelete(version)
-                          })}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete version
-                        </DropdownMenu.Item>
+                        {canDelete && (blocker ? (
+                          <DeleteUnavailable reason={blocker} />
+                        ) : (
+                          <DropdownMenu.Item
+                            className={menuDangerItemClass}
+                            onSelect={() => schedule(() => {
+                              setDeleteError(null)
+                              setPendingDelete(version)
+                            })}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete version
+                          </DropdownMenu.Item>
+                        ))}
                       </VersionActions>
+                    ) : (
+                      someRowHasActions && <span aria-hidden data-testid="version-actions-placeholder" className="h-8 w-7 shrink-0" />
                     )}
                   </div>
                 )
@@ -426,6 +463,16 @@ export function VersionSwitcher({
   )
 }
 
+// menuContentClass's min-w-[200px], less the margin of the entry the list of
+// files opens from.
+const ACTIONS_MENU_MIN_WIDTH = 190
+
+// While Download's list of files lies over this menu, the menu is hidden
+// rather than show round its edges. It stays in place, so its Download entry
+// keeps the focus it may have; what the list leaves uncovered of it is its
+// padding or a greyed-out Delete, which a click there does nothing with.
+const hiddenUnderFilesClass = '[&:has([data-over-parent][data-state=open])]:opacity-0'
+
 const actionsTriggerClass =
   'flex items-center justify-center h-8 w-7 shrink-0 rounded-lg text-text-tertiary outline-none cursor-pointer data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary'
 
@@ -437,7 +484,8 @@ const actionsTriggerClass =
  * nothing, so the submenu does not spring open on the way to another row.
  *
  * `unavailable` greys it out instead, with the reason as a tooltip on hover and
- * on keyboard focus: it is set when Delete is refused. Set as current is then
+ * on keyboard focus: it is set when Delete is refused and Download is not on
+ * offer, so there is nothing to pick. Set as current is then
  * never on offer either: Delete is refused for the last ready version left,
  * and that one is the current version already. It stays
  * a focusable item rather than a disabled one, which the arrow keys would
@@ -478,6 +526,28 @@ function VersionActions({
   return <ActionsSubmenu version={version}>{children}</ActionsSubmenu>
 }
 
+/**
+ * Delete in a ⋯ that is open for Download, when the server would refuse it:
+ * greyed, with the reason under it. Focusable like the greyed-out ⋯, so the
+ * reason is read out from the keyboard too, and picking it does nothing.
+ */
+function DeleteUnavailable({ reason }: { reason: string }) {
+  return (
+    <DropdownMenu.Item
+      aria-disabled="true"
+      data-unavailable=""
+      onSelect={(e) => e.preventDefault()}
+      className={cn(menuDangerItemClass, 'items-start opacity-50 cursor-not-allowed')}
+    >
+      <Trash2 className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+      <span className="flex flex-col max-w-[220px]">
+        Delete version
+        <span className="text-[11px] text-text-tertiary">{reason}</span>
+      </span>
+    </DropdownMenu.Item>
+  )
+}
+
 function ActionsSubmenu({ version, children }: { version: number; children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
   return (
@@ -501,7 +571,7 @@ function ActionsSubmenu({ version, children }: { version: number; children: Reac
         <MoreHorizontal className="h-3.5 w-3.5" />
       </DropdownMenu.SubTrigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.SubContent sideOffset={4} className={menuContentClass}>
+        <DropdownMenu.SubContent sideOffset={4} className={cn(menuContentClass, hiddenUnderFilesClass)}>
           {children}
         </DropdownMenu.SubContent>
       </DropdownMenu.Portal>
