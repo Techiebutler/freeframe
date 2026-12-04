@@ -49,6 +49,22 @@ describe('BrandingHead accent wiring', () => {
     expect(light).toBe('rgb(219 193 88)')
   })
 
+  it('gives a light accent dark text and a dark accent white text', () => {
+    // Badges and selected pills used to hard-code white, which a lime or
+    // yellow brand colour washed out.
+    syncBranding('#e4ff3d')
+    const { unmount } = render(<BrandingHead />)
+    const onLight = document.documentElement.style.getPropertyValue('--accent-foreground')
+    unmount()
+
+    syncBranding('#1f3a8a')
+    render(<BrandingHead />)
+    const onDark = document.documentElement.style.getPropertyValue('--accent-foreground')
+
+    expect(onLight).toBe('#18181b')
+    expect(onDark).toBe('#ffffff')
+  })
+
   it('removes accent overrides after syncBranding clears the configured color', () => {
     syncBranding('#e2571f')
     const { unmount } = render(<BrandingHead />)
@@ -60,6 +76,7 @@ describe('BrandingHead accent wiring', () => {
     expect(document.documentElement.style.getPropertyValue('--accent')).toBe('')
     expect(document.documentElement.style.getPropertyValue('--accent-hover')).toBe('')
     expect(document.documentElement.style.getPropertyValue('--border-focus')).toBe('')
+    expect(document.documentElement.style.getPropertyValue('--accent-foreground')).toBe('')
   })
 
   it('ignores a value that is not a 6-digit hex rather than writing garbage', () => {

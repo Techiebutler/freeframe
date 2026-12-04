@@ -591,7 +591,7 @@ function GuestIdentityPrompt({ purpose = 'comment', onSave, onCancel }: { purpos
         <button
           disabled={!name.trim() || !email.trim()}
           onClick={() => onSave(name.trim(), email.trim())}
-          className="px-4 py-1.5 rounded-md bg-accent text-xs font-medium text-white hover:bg-accent/90 disabled:opacity-50 transition-colors"
+          className="px-4 py-1.5 rounded-md bg-accent text-xs font-medium text-accent-foreground hover:bg-accent/90 disabled:opacity-50 transition-colors"
         >
           Continue
         </button>
