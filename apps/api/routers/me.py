@@ -1,13 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
-from ..models.asset import Asset
+from ..models.asset import Asset, AssetVersion
 from ..models.folder import Folder
 from ..models.project import Project, ProjectMember
 from ..models.share import AssetShare
@@ -24,18 +24,46 @@ router = APIRouter(prefix="/me", tags=["me"])
 
 @router.get("/assets", response_model=list[AssetResponse])
 def list_my_assets(
-    filter: Optional[str] = Query(default=None, description="owned|shared|mentioned|assigned|due_soon"),
+    filter: Optional[str] = Query(default=None, description="owned|uploaded|shared|mentioned|assigned|due_soon"),
     q: Optional[str] = Query(default=None, description="Search by asset name"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Newest first, by when the asset was created; `uploaded` pages by its own time.
+    newest_first = Asset.created_at.desc()
+
     if filter == "owned":
         query = db.query(Asset).filter(
             Asset.created_by == current_user.id,
             Asset.deleted_at.is_(None),
         )
+
+    elif filter == "uploaded":
+        # Every asset the caller has uploaded a live version of, whoever created
+        # the asset: a new version of a colleague's asset is the caller's upload,
+        # and `owned` (the asset's creator) leaves it out. Newest upload first,
+        # so an asset created long ago that the caller sent a version of today is
+        # on the first page. A version deleted on its own, a discarded upload
+        # included, no longer counts. Each response carries the version it is
+        # listed for as `uploaded_version`.
+        uploads = (
+            db.query(
+                AssetVersion.asset_id,
+                func.max(AssetVersion.created_at).label("uploaded_at"),
+            )
+            .filter(
+                AssetVersion.created_by == current_user.id,
+                AssetVersion.deleted_at.is_(None),
+            )
+            .group_by(AssetVersion.asset_id)
+            .subquery()
+        )
+        query = db.query(Asset).join(uploads, uploads.c.asset_id == Asset.id).filter(
+            Asset.deleted_at.is_(None),
+        )
+        newest_first = uploads.c.uploaded_at.desc()
 
     elif filter == "shared":
         shared_ids = db.query(AssetShare.asset_id).filter(
@@ -116,8 +144,10 @@ def list_my_assets(
     if q and q.strip():
         query = query.filter(Asset.name.ilike(f"%{escape_like(q.strip())}%"))
 
-    assets = query.order_by(Asset.created_at.desc()).offset(skip).limit(limit).all()
-    return _build_asset_responses_bulk(assets, db)
+    assets = query.order_by(newest_first).offset(skip).limit(limit).all()
+    return _build_asset_responses_bulk(
+        assets, db, uploaded_by=current_user.id if filter == "uploaded" else None,
+    )
 
 
 @router.get("/folders")
