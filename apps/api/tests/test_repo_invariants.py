@@ -100,6 +100,18 @@ def _enclosing_query_expr(query_call: ast.Call, parents: dict[ast.AST, ast.AST])
 _OPT_OUT_COMMENT_RE = re.compile(r"^#\s*allow-soft-deleted:\s+\S")
 
 
+def _is_nested_query_call(node: ast.AST) -> bool:
+    """True for nested query/subquery builder calls whose internal filters must not
+    satisfy an outer query's soft-delete check."""
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name) and node.func.id == "select":
+        return True
+    if isinstance(node.func, ast.Attribute) and node.func.attr in ("query", "filter", "where", "select"):
+        return True
+    return False
+
+
 def _ast_has_deleted_at_filter_predicate(
     query_call: ast.Call,
     chain_expr: ast.AST,
@@ -107,7 +119,8 @@ def _ast_has_deleted_at_filter_predicate(
 ) -> bool:
     """True only when a `.filter(...)` or `.where(...)` call directly on
     `query_call`'s own receiver chain passes an AST `<model_name>.deleted_at`
-    predicate (ignoring nested subqueries inside `.order_by(...)` or `.filter(...)`)."""
+    predicate (ignoring nested subqueries inside `.order_by(...)`, `.exists()`,
+    `select(...)`, or nested `.filter(...)`/`.where(...)` calls)."""
     cur: ast.AST | None = chain_expr
     while cur is not None and cur is not query_call:
         if (
@@ -116,15 +129,11 @@ def _ast_has_deleted_at_filter_predicate(
             and cur.func.attr in ("filter", "where")
         ):
             for arg in (*cur.args, *(kw.value for kw in cur.keywords)):
-                # Walk argument expression without descending into nested .query(...) subqueries
+                # Walk argument expression without descending into nested queries/subqueries
                 stack: list[ast.AST] = [arg]
                 while stack:
                     child = stack.pop()
-                    if (
-                        isinstance(child, ast.Call)
-                        and isinstance(child.func, ast.Attribute)
-                        and child.func.attr == "query"
-                    ):
+                    if _is_nested_query_call(child):
                         continue
                     if (
                         isinstance(child, ast.Attribute)
@@ -147,6 +156,7 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
     tree = ast.parse(source, filename=filename)
     parents = _build_parent_map(tree)
     comment_map = _comment_lines_in_source(source)
+    lines = source.splitlines()
     violations: list[str] = []
     for node in ast.walk(tree):
         if not (
@@ -175,10 +185,34 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
 
         start_ln = getattr(chain_expr, "lineno", node.lineno)
         end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
+        # If the query sits inside `x = (\n db.query(...))` or `return (\n db.query(...))`,
+        # anchor upward comment lookup at that enclosing simple statement's start line.
+        stmt_anchor: ast.AST = chain_expr
+        while stmt_anchor in parents and not isinstance(
+            stmt_anchor, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return, ast.Expr)
+        ):
+            parent = parents[stmt_anchor]
+            if isinstance(parent, (ast.If, ast.For, ast.While, ast.With, ast.FunctionDef, ast.AsyncFunctionDef)):
+                break
+            stmt_anchor = parent
+        anchor_ln = getattr(stmt_anchor, "lineno", start_ln)
+        # Inspect comments on the chain plus contiguous comment-only lines immediately above anchor_ln
+        candidate_lns = list(range(anchor_ln, end_ln + 1))
+        ln = anchor_ln - 1
+        while ln >= 1 and (anchor_ln - ln) <= 3:
+            stripped = lines[ln - 1].strip()
+            if not stripped:
+                ln -= 1
+                continue
+            if stripped.startswith("#"):
+                candidate_lns.append(ln)
+                ln -= 1
+                continue
+            break
         has_opt_out = any(
-            _OPT_OUT_COMMENT_RE.match(comment_map[ln].strip())
-            for ln in range(max(1, start_ln - 2), end_ln + 1)
-            if ln in comment_map
+            _OPT_OUT_COMMENT_RE.match(comment_map[c_ln].strip())
+            for c_ln in candidate_lns
+            if c_ln in comment_map
         )
         if has_opt_out:
             continue
@@ -228,6 +262,24 @@ def test_soft_delete_ast_checker_rejects_bypasses():
     # Nested subquery filter inside order_by must not satisfy the outer query
     assert _find_soft_delete_violations(
         "db.query(Project).order_by(db.query(Project.id).filter(Project.deleted_at.is_(None)).scalar_subquery()).all()\n",
+        "bad.py",
+        models,
+    )
+    # Nested EXISTS subquery filter inside outer .filter(...) must not satisfy the outer query
+    assert _find_soft_delete_violations(
+        "db.query(Project).filter(db.query(Project.id).filter(Project.deleted_at.is_(None)).exists()).all()\n",
+        "bad.py",
+        models,
+    )
+    # Nested SQLAlchemy 2.0 select(...).where(...) subquery must not satisfy the outer query
+    assert _find_soft_delete_violations(
+        "db.query(Project).filter(Project.id.in_(select(Project.id).where(Project.deleted_at.is_(None)))).all()\n",
+        "bad.py",
+        models,
+    )
+    # Opt-out comment on an earlier statement must not bleed into the next query
+    assert _find_soft_delete_violations(
+        "# allow-soft-deleted: earlier statement\na = db.query(Other).all()\nb = db.query(Project).all()\n",
         "bad.py",
         models,
     )

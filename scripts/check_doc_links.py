@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 
 PRUNE_DIRS = {".git", "node_modules", ".next", ".venv", "__pycache__"}
-_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+# Match standard markdown links, linked badges like [![alt](img)](target), and nested images.
+_LINK_RE = re.compile(r"\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^)]+)\)")
+_IMAGE_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _MD_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
 
 
@@ -24,20 +26,25 @@ def find_broken_doc_links(root: Path) -> list[str]:
                 continue
             md = base / name
             text = md.read_text(encoding="utf-8")
-            for match in _LINK_RE.finditer(text):
-                raw_target = match.group(1).strip()
-                # CommonMark angle-bracket destinations may contain spaces; otherwise strip optional title.
-                if raw_target.startswith("<") and ">" in raw_target:
-                    target = raw_target[1 : raw_target.index(">")].strip()
-                else:
-                    target = raw_target.split(None, 1)[0] if raw_target else ""
-                if not target or target.startswith(("http://", "https://", "mailto:", "#")):
-                    continue
-                rel_path = target.split("#", 1)[0]
-                if not rel_path:
-                    continue
-                if not (md.parent / rel_path).resolve().exists():
-                    broken.append(f"{md.relative_to(root)} -> {target}")
+            seen_raw: set[str] = set()
+            for pattern in (_LINK_RE, _IMAGE_LINK_RE):
+                for match in pattern.finditer(text):
+                    raw_target = match.group(1).strip()
+                    if raw_target in seen_raw:
+                        continue
+                    seen_raw.add(raw_target)
+                    # CommonMark angle-bracket destinations may contain spaces; otherwise strip optional title.
+                    if raw_target.startswith("<") and ">" in raw_target:
+                        target = raw_target[1 : raw_target.index(">")].strip()
+                    else:
+                        target = raw_target.split(None, 1)[0] if raw_target else ""
+                    if not target or target.startswith(("http://", "https://", "mailto:", "#")):
+                        continue
+                    rel_path = target.split("#", 1)[0]
+                    if not rel_path:
+                        continue
+                    if not (md.parent / rel_path).resolve().exists():
+                        broken.append(f"{md.relative_to(root)} -> {target}")
 
     for compose in sorted(root.glob("docker-compose*.yml")):
         text = compose.read_text(encoding="utf-8")
