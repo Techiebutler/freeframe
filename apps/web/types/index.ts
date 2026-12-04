@@ -308,6 +308,9 @@ export interface DeletedAssetVersion {
 export interface AssetResponse extends Asset {
   latest_version: AssetVersion | null;
   thumbnail_url: string | null;
+  /** The signed-in user's own newest version of the asset, which need not be
+   *  `latest_version`. Only `/me/assets?filter=uploaded` sets it. */
+  uploaded_version?: AssetVersion | null;
 }
 
 export interface MediaFile {

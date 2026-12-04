@@ -174,10 +174,10 @@ describe('rows the panel does not offer a rename on', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('a history row, which may belong to a project the user no longer edits', () => {
-    // `/me/assets?filter=owned` is the user's own assets, which is not the same
-    // as assets they may still edit: that query has no membership term, so an
-    // asset created before a demotion or a removal still comes back and the
-    // rename could only answer 403.
+    // `/me/assets?filter=uploaded` is the user's own uploads, which is not the
+    // same as assets they may still edit: that query asks only that they can
+    // still open the asset, so an upload sent before a demotion still comes
+    // back and the rename could only answer 403.
     open(row({ id: 'history-a1', fromHistory: true, status: 'complete' }))
     // A completed row is not on the Active tab the panel opens on, and a
     // control cannot be absent from a row that was never rendered.
@@ -204,9 +204,10 @@ describe('where the history flag comes from', () => {
         project_id: 'p2',
         created_by: 'u1',
         asset_type: 'video',
-        latest_version: {
+        uploaded_version: {
           id: 'v9',
           processing_status: 'ready',
+          created_by: 'u1',
           created_at: new Date().toISOString(),
           files: [{ original_filename: 'B012.mov', file_size_bytes: 2048, mime_type: 'video/quicktime' }],
         },

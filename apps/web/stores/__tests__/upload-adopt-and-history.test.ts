@@ -14,9 +14,10 @@
  *  * a network error, a 5xx or a 429 settles nothing: checked again next time;
  *  * with nobody signed in, nothing is checked and storage is left alone.
  *
- * History rows take their owner from the asset's `created_by`, a history answer
- * that arrives after the account changed is not used, and a change of account
- * fetches the new account's history from the start.
+ * History rows take their owner from the `created_by` of the upload they list
+ * (`uploaded_version`), a history answer that arrives after the account
+ * changed is not used, and a change of account fetches the new account's
+ * history from the start.
  *
  * Every case that touches storage asserts what localStorage holds, which is
  * what the next page load and every other tab read.
@@ -74,15 +75,17 @@ async function server(path: string, opts?: { pinSubject?: string }): Promise<unk
   return []
 }
 
-/** An asset as `/me/assets` lists it: a version that is still uploading. */
-function asset(id: string, createdBy: string): AssetResponse {
+/** An asset as `/me/assets?filter=uploaded` lists it: `uploadedBy`'s version,
+ *  still uploading, which is also its latest. */
+function asset(id: string, uploadedBy: string, createdBy = uploadedBy): AssetResponse {
+  const version = {
+    id: `${id}-v`, asset_id: id, version_number: 1, processing_status: 'uploading',
+    created_by: uploadedBy, created_at: new Date().toISOString(), deleted_at: null,
+    last_activity_at: new Date(Date.now() - LIVE_WINDOW_MS * 10).toISOString(), files: [],
+  }
   return {
     id, project_id: 'project-1', name: id, asset_type: 'video', created_by: createdBy,
-    latest_version: {
-      id: `${id}-v`, asset_id: id, version_number: 1, processing_status: 'uploading',
-      created_by: createdBy, created_at: new Date().toISOString(), deleted_at: null,
-      last_activity_at: new Date(Date.now() - LIVE_WINDOW_MS * 10).toISOString(), files: [],
-    },
+    latest_version: version, uploaded_version: version,
   } as unknown as AssetResponse
 }
 const pageOf = (prefix: string, owner: string, n = PAGE) =>
@@ -322,17 +325,18 @@ describe('rows saved before this release', () => {
 })
 
 describe('history rows', () => {
-  it('history rows carry created_by as owner', async () => {
+  it("history rows carry their upload's created_by as owner", async () => {
     history = {
-      [Y]: (skip) => (skip === 0 ? [...pageOf('y', Y, PAGE - 1), asset('xs', X)] : [asset('y-more', Y), asset('xs2', X)]),
+      [Y]: (skip) => (skip === 0 ? [...pageOf('y', Y, PAGE - 1), asset('xs', X, Y)] : [asset('y-more', Y, X), asset('xs2', X)]),
     }
 
     await useUploadStore.getState().fetchHistory()
     await useUploadStore.getState().fetchMoreHistory()
 
     expect(rowOf('history-y0').ownerId).toBe(Y)
+    // The upload's, not the asset's creator's.
     expect(rowOf('history-y-more').ownerId).toBe(Y)
-    // Whatever the server says created it, not whoever is signed in.
+    // Whatever the server says uploaded it, not whoever is signed in.
     expect(rowOf('history-xs').ownerId).toBe(X)
     expect(rowOf('history-xs2').ownerId).toBe(X)
     expect(shown()).not.toContain('history-xs')
@@ -392,7 +396,7 @@ describe('history rows', () => {
     expect(files().some((f) => f.id.startsWith('history-ymore'))).toBe(false)
     // The change is applied where it was found: X's history from the start.
     expect(useUploadStore.getState().subject).toBe(X)
-    expect(historyCalls().at(-1)).toEqual([`/me/assets?filter=owned&skip=0&limit=${PAGE}`, { pinSubject: X }])
+    expect(historyCalls().at(-1)).toEqual([`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: X }])
     expect(useUploadStore.getState()).toMatchObject({ historySkip: PAGE, historyHasMore: false, historyLoading: false })
   })
 
@@ -409,7 +413,7 @@ describe('history rows', () => {
     signInAs(Y)
     await settle()
 
-    expect(historyCalls()).toEqual([[`/me/assets?filter=owned&skip=0&limit=${PAGE}`, { pinSubject: Y }]])
+    expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: Y }]])
     expect(useUploadStore.getState()).toMatchObject({
       historyLoaded: true, historySkip: PAGE, historyHasMore: false,
     })
@@ -419,14 +423,15 @@ describe('history rows', () => {
     h.get.mockClear()
     signInAs(X)
     await settle()
-    expect(historyCalls()).toEqual([[`/me/assets?filter=owned&skip=0&limit=${PAGE}`, { pinSubject: X }]])
+    expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: X }]])
     expect(useUploadStore.getState()).toMatchObject({ historySkip: PAGE, historyHasMore: true })
     const all = files().map((f) => f.id)
     expect(new Set(all).size).toBe(all.length)
     expect(shown()).toHaveLength(2 * PAGE)
   })
-  it("another account's row for an asset does not hide it from its creator's history; an ownerless row still does", async () => {
-    // Y sent a new version of an asset X created; this tab still holds Y's row.
+  it("another account's row for an asset does not hide it from its uploader's history; an ownerless row still does", async () => {
+    // Y sent a new version of an asset X created and uploaded the first
+    // version of; this tab still holds Y's row.
     const yRow = row({ id: 'y-version', ownerId: Y, status: 'failed', assetId: 'ax', versionId: 'ax-v2' })
     // A row saved before rows had owners, for another asset of X's, that the
     // server says is not X's. A later 200 for it must not make two rows.
@@ -498,7 +503,7 @@ describe('history rows', () => {
     await settle()
 
     expect(useUploadStore.getState().subject).toBe(X)
-    expect(historyCalls()).toEqual([[`/me/assets?filter=owned&skip=0&limit=${PAGE}`, { pinSubject: X }]])
+    expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: X }]])
     expect(shown()).toEqual(['history-x0'])
     expect(useUploadStore.getState()).toMatchObject({ historySkip: PAGE, historyHasMore: false })
 
@@ -513,7 +518,7 @@ describe('history rows', () => {
     await first
     await settle()
 
-    expect(historyCalls()).toEqual([[`/me/assets?filter=owned&skip=0&limit=${PAGE}`, { pinSubject: Y }]])
+    expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: Y }]])
     // Alongside Y's rows from before, which were only hidden while X was in.
     expect(shown()).toContain('history-y-first')
   })

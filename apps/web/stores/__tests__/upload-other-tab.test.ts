@@ -331,7 +331,7 @@ describe('an upload that only history knows about', () => {
   function assetUploading(lastActivity: Date) {
     return {
       id: 'asset-9', project_id: 'project-1', name: 'clip', asset_type: 'video',
-      latest_version: {
+      uploaded_version: {
         id: 'version-9', asset_id: 'asset-9', version_number: 1,
         processing_status: 'uploading', created_by: 'u', created_at: new Date().toISOString(),
         deleted_at: null, last_activity_at: lastActivity.toISOString(), files: [],
