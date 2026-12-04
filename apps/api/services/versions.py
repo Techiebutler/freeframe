@@ -49,6 +49,10 @@ def next_version_number(db: Session, asset_id: uuid.UUID) -> int:
     commits, so two uploads racing on one asset are handed different numbers
     instead of the second dying on the unique constraint. Must be called inside
     the transaction that inserts the version.
+
+    It leaves `Asset.updated_at` where it was. The column's `onupdate` would
+    otherwise stamp it the moment an upload starts, one that later fails or is
+    discarded included, and move the asset to the top of the default sort.
     """
     highest_row = (
         select(func.coalesce(func.max(AssetVersion.version_number), 0))
@@ -58,6 +62,9 @@ def next_version_number(db: Session, asset_id: uuid.UUID) -> int:
     return db.execute(
         update(Asset)
         .where(Asset.id == asset_id)
-        .values(last_version_number=func.greatest(Asset.last_version_number, highest_row) + 1)
+        .values(
+            last_version_number=func.greatest(Asset.last_version_number, highest_row) + 1,
+            updated_at=Asset.updated_at,
+        )
         .returning(Asset.last_version_number)
     ).scalar_one()
