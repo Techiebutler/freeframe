@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
-import uuid
+from sqlalchemy import func, or_, select
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from ..database import get_db
@@ -15,7 +14,6 @@ from ..models.activity import Mention, Notification
 from ..models.comment import Comment
 from ..schemas.asset import AssetResponse, NotificationResponse
 from ..routers.assets import _build_asset_response, _build_asset_responses_bulk
-from ..routers.comments import _comment_is_listed
 from ..services.search import escape_like
 from ..services.permissions import accessible_asset_clause
 
@@ -76,26 +74,52 @@ def list_my_assets(
         )
 
     elif filter == "mentioned":
-        mentioned = (
-            db.query(Comment)
-            .join(Asset, Comment.asset_id == Asset.id)
+        # Only a mention in a comment the asset's listing still shows: the rule
+        # of `_comment_is_listed`, so the two change together, but in one query
+        # for every mention at once rather than a walk per comment. From each
+        # mentioned comment it goes up `parent_id` only through comments that
+        # are live and on the same asset, and the mention counts when that
+        # reaches a root on a live version of the asset. The root decides, not
+        # the comment's own `version_id`: the listings select a thread by its
+        # root. UNION, not UNION ALL, so a cycle in bad data ends.
+        #
+        # Seeded only from assets the user can still open, so the walk covers
+        # nothing the filters below would drop anyway: nothing in a trashed
+        # project, and nothing the user has lost access to.
+        chain = (
+            select(Comment.id, Comment.parent_id, Comment.asset_id, Comment.version_id)
+            .join(Asset, Asset.id == Comment.asset_id)
             .join(Mention, Mention.comment_id == Comment.id)
-            .filter(
+            .where(
                 Mention.mentioned_user_id == current_user.id,
+                Comment.deleted_at.is_(None),
                 Asset.deleted_at.is_(None),
+                accessible_asset_clause(current_user),
+            )
+            .cte("mentioned_chain", recursive=True)
+        )
+        chain = chain.union(
+            select(Comment.id, Comment.parent_id, Comment.asset_id, Comment.version_id)
+            .where(
+                Comment.id == chain.c.parent_id,
+                Comment.asset_id == chain.c.asset_id,
                 Comment.deleted_at.is_(None),
             )
-            .all()
         )
-        # Only a mention in a comment the asset's listing still shows, as the
-        # bell does: not one in a thread that begins on a deleted version (#419)
-        # or under a deleted comment. SQL cannot see that, so each comment is
-        # walked up its thread, until its asset is already in.
-        ids: set[uuid.UUID] = set()
-        for comment in mentioned:
-            if comment.asset_id not in ids and _comment_is_listed(db, comment):
-                ids.add(comment.asset_id)
-        query = db.query(Asset).filter(Asset.id.in_(ids), Asset.deleted_at.is_(None))
+        # Materialized, so the version check runs once over the roots rather
+        # than once per asset when the planner misjudges the table sizes.
+        listed = (
+            select(chain.c.asset_id)
+            .join(AssetVersion, AssetVersion.id == chain.c.version_id)
+            .where(
+                chain.c.parent_id.is_(None),
+                AssetVersion.asset_id == chain.c.asset_id,
+                AssetVersion.deleted_at.is_(None),
+            )
+            .cte("mentioned_listed")
+            .prefix_with("MATERIALIZED")
+        )
+        query = db.query(Asset).filter(Asset.id.in_(select(listed.c.asset_id)), Asset.deleted_at.is_(None))
 
     elif filter == "assigned":
         query = db.query(Asset).filter(

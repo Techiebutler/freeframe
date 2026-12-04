@@ -218,7 +218,8 @@ def _comment_is_listed(db: Session, comment: Comment) -> bool:
     parent takes its whole thread with it), and the thread begins on a version
     that is not deleted. For a reader outside the listing that quotes a comment
     by id, such as a notification's preview, so it never quotes one the
-    listing has stopped showing.
+    listing has stopped showing. Mentioned (`/me/assets`) applies the same rule
+    to every mention in one query; change the two together.
     """
     if comment.deleted_at is not None:
         return False
