@@ -10,22 +10,23 @@ from pathlib import Path
 PRUNE_DIRS = {".git", "node_modules", ".next", ".venv", "__pycache__"}
 # Match standard markdown links, linked badges like [![alt](img)](target),
 # nested images, and reference-style link definitions (`[label]: target`,
-# including next-line destinations, excluding footnotes `[^1]:`).
+# including next-line and blockquoted destinations, excluding footnotes `[^1]:`).
 _LINK_RE = re.compile(r"\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^)]+)\)")
 _IMAGE_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _REF_LINK_RE = re.compile(
-    r"^[ \t]{0,3}(?:>[ \t]?)*\[(?!\^)[^\]]+\]:[ \t]*(?:\n[ \t]*)?(<[^>]+>|\S+)",
+    r"^[ \t]{0,3}(?:>[ \t]?)*\[(?!\^)[^\]]+\]:[ \t]*(?:\n[ \t]{0,3}(?:>[ \t]?)*[ \t]*)?(<[^>]+>|\S+)",
     re.MULTILINE,
 )
 _BQ_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)*")
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+\1")
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _MD_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.md)(?:#[^\s)]+)?\b")
 
 
 def _strip_markdown_code(text: str) -> str:
-    """Remove fenced code blocks (including blockquoted fences) and inline code spans
-    so code examples are not checked as links."""
+    """Remove fenced code blocks (including blockquoted/list-indented fences),
+    inline code spans, and HTML comments so non-rendered examples are skipped."""
     out_lines: list[str] = []
     in_fence_char: str | None = None
     in_fence_len = 0
@@ -44,8 +45,11 @@ def _strip_markdown_code(text: str) -> str:
                 in_fence_len = 0
                 in_fence_bq = 0
             else:
+                # Only close at the exact blockquote depth that opened the fence
+                # (deeper `> > \`\`\`` lines are literal content inside the fence).
                 if (
-                    fence_match
+                    bq_depth == in_fence_bq
+                    and fence_match
                     and fence_match.group(1)[0] == in_fence_char
                     and len(fence_match.group(1)) >= in_fence_len
                     and rest[fence_match.end() :].strip() == ""
@@ -68,7 +72,7 @@ def _strip_markdown_code(text: str) -> str:
                 continue
 
         out_lines.append(_INLINE_CODE_RE.sub("", line))
-    return "\n".join(out_lines)
+    return _HTML_COMMENT_RE.sub("", "\n".join(out_lines))
 
 
 def find_broken_doc_links(root: Path) -> list[str]:

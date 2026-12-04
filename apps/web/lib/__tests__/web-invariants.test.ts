@@ -105,49 +105,27 @@ function unwrapHandlerFunction(expr: ts.Expression): ts.FunctionLikeDeclarationB
 
 /** Resolve an identifier through TypeScript's symbol checker so every JS/TS scope
  * (including catch bindings, parameters, destructuring, and shadowed blocks) is exact.
- * Fails closed (returns null) for aliases, catch bindings, parameters, or imports. */
+ * Returns null when the symbol is not a local function declaration or function-valued
+ * variable (e.g., catch bindings, parameters, imports, or non-function initializers). */
 function resolveIdentifierHandler(
   id: ts.Identifier,
   checker: ts.TypeChecker,
 ): ts.FunctionLikeDeclarationBase | null {
   const sym = checker.getSymbolAtLocation(id)
-  const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
-  if (!decl) return null
-  if (ts.isFunctionDeclaration(decl)) return decl
+  const decls = sym?.declarations ?? (sym?.valueDeclaration ? [sym.valueDeclaration] : [])
+  if (decls.length === 0) return null
+
+  const fnImpl = decls.find(
+    (d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && Boolean(d.body),
+  )
+  if (fnImpl) return fnImpl
+
+  const decl = sym?.valueDeclaration ?? decls[0]
   if (ts.isVariableDeclaration(decl)) {
     if (ts.isCatchClause(decl.parent) || !decl.initializer) return null
     return unwrapHandlerFunction(decl.initializer)
   }
   return null
-}
-
-/** If a handler is a thin delegating wrapper like `(e) => handleKeyDown(e)` or
- * `(e) => { handleKeyDown(e) }`, follow the local target handler through the checker. */
-function unwrapDelegatingHandler(
-  fn: ts.FunctionLikeDeclarationBase,
-  checker: ts.TypeChecker,
-  seen = new Set<ts.FunctionLikeDeclarationBase>(),
-): ts.FunctionLikeDeclarationBase {
-  if (seen.has(fn) || !fn.body) return fn
-  seen.add(fn)
-  let callExpr: ts.CallExpression | null = null
-  if (ts.isCallExpression(fn.body)) {
-    callExpr = fn.body
-  } else if (ts.isBlock(fn.body) && fn.body.statements.length === 1) {
-    const stmt = fn.body.statements[0]
-    if (ts.isExpressionStatement(stmt) && ts.isCallExpression(stmt.expression)) {
-      callExpr = stmt.expression
-    } else if (ts.isReturnStatement(stmt) && stmt.expression && ts.isCallExpression(stmt.expression)) {
-      callExpr = stmt.expression
-    }
-  }
-  if (callExpr && ts.isIdentifier(callExpr.expression) && callExpr.expression.text !== 'isSendEnter') {
-    const target = resolveIdentifierHandler(callExpr.expression, checker)
-    if (target) {
-      return unwrapDelegatingHandler(target, checker, seen)
-    }
-  }
-  return fn
 }
 
 function resolveOnKeyDownHandler(
@@ -159,27 +137,100 @@ function resolveOnKeyDownHandler(
   }
   const expr = attr.initializer.expression
   const inline = unwrapHandlerFunction(expr)
-  if (inline) return unwrapDelegatingHandler(inline, checker)
+  if (inline) return inline
   if (ts.isIdentifier(expr)) {
-    const resolved = resolveIdentifierHandler(expr, checker)
-    return resolved ? unwrapDelegatingHandler(resolved, checker) : null
+    return resolveIdentifierHandler(expr, checker)
   }
   return null
 }
 
-function callsFunctionInFile(sf: ts.SourceFile, fnName: string): boolean {
+function importDeclModuleSpecifier(node: ts.Node): string | null {
+  let cur: ts.Node | undefined = node.parent
+  while (cur) {
+    if (ts.isImportDeclaration(cur)) {
+      return ts.isStringLiteralLike(cur.moduleSpecifier) ? cur.moduleSpecifier.text : null
+    }
+    cur = cur.parent
+  }
+  return null
+}
+
+/** True only when `callee` resolves through TypeScript's symbol checker to an import
+ * of `exportName` from `moduleSpec` (rejecting shadowed local definitions or other modules). */
+function isImportedFrom(
+  callee: ts.Expression,
+  moduleSpec: string,
+  exportName: string,
+  checker: ts.TypeChecker,
+): boolean {
+  if (ts.isIdentifier(callee)) {
+    const sym = checker.getSymbolAtLocation(callee)
+    for (const decl of sym?.declarations ?? []) {
+      if (ts.isImportSpecifier(decl)) {
+        const imported = (decl.propertyName ?? decl.name).text
+        if (imported === exportName && importDeclModuleSpecifier(decl) === moduleSpec) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === exportName &&
+    ts.isIdentifier(callee.expression)
+  ) {
+    const sym = checker.getSymbolAtLocation(callee.expression)
+    for (const decl of sym?.declarations ?? []) {
+      if (ts.isNamespaceImport(decl) && importDeclModuleSpecifier(decl) === moduleSpec) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Collect `rootFn` plus any local functions directly invoked by its body (recursively),
+ * strictly ignoring uncalled nested function bodies. */
+function collectDirectlyInvokedHandlers(
+  rootFn: ts.FunctionLikeDeclarationBase,
+  checker: ts.TypeChecker,
+): ts.FunctionLikeDeclarationBase[] {
+  const result: ts.FunctionLikeDeclarationBase[] = []
+  const visited = new Set<ts.FunctionLikeDeclarationBase>()
+
+  function scan(fn: ts.FunctionLikeDeclarationBase) {
+    if (visited.has(fn) || !fn.body) return
+    visited.add(fn)
+    result.push(fn)
+
+    function visit(node: ts.Node) {
+      if (ts.isFunctionLike(node)) return
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const localTarget = resolveIdentifierHandler(node.expression, checker)
+        if (localTarget) scan(localTarget)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(fn.body)
+  }
+
+  scan(rootFn)
+  return result
+}
+
+function callsImportedInFile(
+  sf: ts.SourceFile,
+  moduleSpec: string,
+  exportName: string,
+  checker: ts.TypeChecker,
+): boolean {
   let found = false
   function visit(node: ts.Node) {
     if (found) return
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression
-      if (
-        (ts.isIdentifier(callee) && callee.text === fnName) ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === fnName)
-      ) {
-        found = true
-        return
-      }
+    if (ts.isCallExpression(node) && isImportedFrom(node.expression, moduleSpec, exportName, checker)) {
+      found = true
+      return
     }
     ts.forEachChild(node, visit)
   }
@@ -187,26 +238,29 @@ function callsFunctionInFile(sf: ts.SourceFile, fnName: string): boolean {
   return found
 }
 
-/** True only when `fn`'s own body directly invokes `fnName(...)` (ignoring nested function bodies). */
-function handlerCallsFunction(fn: ts.FunctionLikeDeclarationBase, fnName: string): boolean {
-  if (!fn.body) return false
-  let found = false
-  function visit(node: ts.Node) {
-    if (found || ts.isFunctionLike(node)) return
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression
-      if (
-        (ts.isIdentifier(callee) && callee.text === fnName) ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === fnName)
-      ) {
+/** True only when `fn` (or a local helper directly called by `fn`, excluding uncalled nested
+ * function bodies) invokes `exportName` imported from `moduleSpec`. */
+function handlerCallsImported(
+  fn: ts.FunctionLikeDeclarationBase,
+  moduleSpec: string,
+  exportName: string,
+  checker: ts.TypeChecker,
+): boolean {
+  for (const target of collectDirectlyInvokedHandlers(fn, checker)) {
+    if (!target.body) continue
+    let found = false
+    const visit = (node: ts.Node) => {
+      if (found || ts.isFunctionLike(node)) return
+      if (ts.isCallExpression(node) && isImportedFrom(node.expression, moduleSpec, exportName, checker)) {
         found = true
         return
       }
+      ts.forEachChild(node, visit)
     }
-    ts.forEachChild(node, visit)
+    visit(target.body)
+    if (found) return true
   }
-  visit(fn.body)
-  return found
+  return false
 }
 
 const EQ_OPS = new Set<ts.SyntaxKind>([
@@ -223,38 +277,67 @@ function isKeyExpr(node: ts.Expression): boolean {
   )
 }
 
+function isKeyCodeExpr(node: ts.Expression): boolean {
+  return (
+    (ts.isIdentifier(node) && (node.text === 'keyCode' || node.text === 'which')) ||
+    (ts.isPropertyAccessExpression(node) &&
+      (node.name.text === 'keyCode' || node.name.text === 'which'))
+  )
+}
+
 function isEnterLiteral(node: ts.Expression): boolean {
   return ts.isStringLiteralLike(node) && node.text === 'Enter'
 }
 
-/** True when `fn`'s own body checks `key === 'Enter'` or `switch (e.key) { case 'Enter': ... }`
- * (ignoring nested function bodies). */
-function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase): boolean {
-  if (!fn.body) return false
-  let found = false
-  function visit(node: ts.Node) {
-    if (found || ts.isFunctionLike(node)) return
-    if (ts.isBinaryExpression(node) && EQ_OPS.has(node.operatorToken.kind)) {
-      if (
-        (isKeyExpr(node.left) && isEnterLiteral(node.right)) ||
-        (isEnterLiteral(node.left) && isKeyExpr(node.right))
-      ) {
-        found = true
-        return
-      }
-    }
-    if (ts.isSwitchStatement(node) && isKeyExpr(node.expression)) {
-      for (const clause of node.caseBlock.clauses) {
-        if (ts.isCaseClause(clause) && isEnterLiteral(clause.expression)) {
+function isNumeric13(node: ts.Expression): boolean {
+  return ts.isNumericLiteral(node) && Number(node.text) === 13
+}
+
+/** True when `fn` (or a directly-called local helper, excluding uncalled nested functions)
+ * checks raw Enter key handling (`e.key === 'Enter'`, `switch (e.key)`, `e.keyCode === 13`,
+ * or `['Enter'].includes(e.key)`). */
+function checksRawEnterKey(fn: ts.FunctionLikeDeclarationBase, checker: ts.TypeChecker): boolean {
+  for (const target of collectDirectlyInvokedHandlers(fn, checker)) {
+    if (!target.body) continue
+    let found = false
+    const visit = (node: ts.Node) => {
+      if (found || ts.isFunctionLike(node)) return
+      if (ts.isBinaryExpression(node) && EQ_OPS.has(node.operatorToken.kind)) {
+        if (
+          (isKeyExpr(node.left) && isEnterLiteral(node.right)) ||
+          (isEnterLiteral(node.left) && isKeyExpr(node.right)) ||
+          (isKeyCodeExpr(node.left) && isNumeric13(node.right)) ||
+          (isNumeric13(node.left) && isKeyCodeExpr(node.right))
+        ) {
           found = true
           return
         }
       }
+      if (ts.isSwitchStatement(node) && isKeyExpr(node.expression)) {
+        for (const clause of node.caseBlock.clauses) {
+          if (ts.isCaseClause(clause) && isEnterLiteral(clause.expression)) {
+            found = true
+            return
+          }
+        }
+      }
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'includes' &&
+        ts.isArrayLiteralExpression(node.expression.expression) &&
+        node.expression.expression.elements.some((el) => ts.isExpression(el) && isEnterLiteral(el)) &&
+        node.arguments.some((arg) => isKeyExpr(arg))
+      ) {
+        found = true
+        return
+      }
+      ts.forEachChild(node, visit)
     }
-    ts.forEachChild(node, visit)
+    visit(target.body)
+    if (found) return true
   }
-  visit(fn.body)
-  return found
+  return false
 }
 
 function touchesScrollHeight(sf: ts.SourceFile): boolean {
@@ -287,7 +370,10 @@ describe('web repository invariants', () => {
       const { sf, checker } = parseTsxWithChecker(readWebFile(rel), rel)
       const textareas = findTextareaElements(sf)
       expect(textareas.length, `${rel} must render at least one <textarea>`).toBeGreaterThan(0)
-      expect(callsFunctionInFile(sf, 'useAutoGrow'), `${rel} must call useAutoGrow`).toBe(true)
+      expect(
+        callsImportedInFile(sf, '@/hooks/use-auto-grow', 'useAutoGrow', checker),
+        `${rel} must call useAutoGrow imported from '@/hooks/use-auto-grow'`,
+      ).toBe(true)
 
       let keyDownCount = 0
       for (const el of textareas) {
@@ -303,8 +389,8 @@ describe('web repository invariants', () => {
         const handler = resolveOnKeyDownHandler(keyDownAttr, checker)
         expect(handler, `Could not resolve <textarea> onKeyDown handler in ${rel}`).not.toBeNull()
         expect(
-          handlerCallsFunction(handler!, 'isSendEnter'),
-          `<textarea> onKeyDown handler in ${rel} must call isSendEnter`,
+          handlerCallsImported(handler!, '@/lib/utils', 'isSendEnter', checker),
+          `<textarea> onKeyDown handler in ${rel} must call isSendEnter imported from '@/lib/utils'`,
         ).toBe(true)
       }
       expect(keyDownCount, `${rel} must have at least one <textarea> using isSendEnter`).toBeGreaterThan(0)
@@ -330,9 +416,9 @@ describe('web repository invariants', () => {
           handler,
           `Could not resolve <textarea> onKeyDown handler in ${rel}`,
         ).not.toBeNull()
-        if (checksRawEnterKey(handler!)) {
+        if (checksRawEnterKey(handler!, checker)) {
           expect(
-            handlerCallsFunction(handler!, 'isSendEnter'),
+            handlerCallsImported(handler!, '@/lib/utils', 'isSendEnter', checker),
             `<textarea> onKeyDown in ${rel} hand-rolls Enter handling; reuse isSendEnter from '@/lib/utils'`,
           ).toBe(true)
         }
@@ -343,6 +429,7 @@ describe('web repository invariants', () => {
   it('resolves textarea onKeyDown handlers via TS symbol checker and rejects bypasses', () => {
     // Two components in the same file defining `handleKeyDown`: second resolves to its own handler
     const twoComponents = parseTsxWithChecker(`
+      import { isSendEnter } from '@/lib/utils'
       function Good() {
         const handleKeyDown = (e: KeyboardEvent) => { if (isSendEnter(e)) submit() }
         return <textarea onKeyDown={handleKeyDown} />
@@ -353,17 +440,32 @@ describe('web repository invariants', () => {
       }
     `)
     const [goodTa, badTa] = findTextareaElements(twoComponents.sf)
-    const goodHandler = resolveOnKeyDownHandler(getJsxAttr(goodTa, 'onKeyDown')!, twoComponents.checker)
-    const badHandler = resolveOnKeyDownHandler(getJsxAttr(badTa, 'onKeyDown')!, twoComponents.checker)
-    expect(goodHandler).not.toBeNull()
-    expect(handlerCallsFunction(goodHandler!, 'isSendEnter')).toBe(true)
-    expect(badHandler).not.toBeNull()
-    expect(checksRawEnterKey(badHandler!)).toBe(true)
-    expect(handlerCallsFunction(badHandler!, 'isSendEnter')).toBe(false)
+    const goodHandler = resolveOnKeyDownHandler(getJsxAttr(goodTa, 'onKeyDown')!, twoComponents.checker)!
+    const badHandler = resolveOnKeyDownHandler(getJsxAttr(badTa, 'onKeyDown')!, twoComponents.checker)!
+    expect(handlerCallsImported(goodHandler, '@/lib/utils', 'isSendEnter', twoComponents.checker)).toBe(true)
+    expect(checksRawEnterKey(badHandler, twoComponents.checker)).toBe(true)
+    expect(handlerCallsImported(badHandler, '@/lib/utils', 'isSendEnter', twoComponents.checker)).toBe(false)
+
+    // Shadowed local `isSendEnter` must NOT satisfy the import check
+    const shadowedHelper = parseTsxWithChecker(`
+      import { isSendEnter } from '@/lib/utils'
+      function Comp() {
+        const isSendEnter = (e: KeyboardEvent) => e.key === 'Enter'
+        const onKey = (e: KeyboardEvent) => { if (isSendEnter(e)) submit() }
+        return <textarea onKeyDown={onKey} />
+      }
+    `)
+    const shadowedHandler = resolveOnKeyDownHandler(
+      getJsxAttr(findTextareaElements(shadowedHelper.sf)[0], 'onKeyDown')!,
+      shadowedHelper.checker,
+    )!
+    expect(handlerCallsImported(shadowedHandler, '@/lib/utils', 'isSendEnter', shadowedHelper.checker)).toBe(false)
+    expect(checksRawEnterKey(shadowedHandler, shadowedHelper.checker)).toBe(true)
 
     // Shadowed alias, parameter, and catch binding all fail closed (return null)
     for (const src of [
       `
+        import { isSendEnter } from '@/lib/utils'
         function handleKeyDown(e: KeyboardEvent) { if (isSendEnter(e)) submit() }
         function Comp() {
           const handleKeyDown = legacyHandler
@@ -371,12 +473,14 @@ describe('web repository invariants', () => {
         }
       `,
       `
+        import { isSendEnter } from '@/lib/utils'
         function handleKeyDown(e: KeyboardEvent) { if (isSendEnter(e)) submit() }
         function Comp({ handleKeyDown }: { handleKeyDown: any }) {
           return <textarea onKeyDown={handleKeyDown} />
         }
       `,
       `
+        import { isSendEnter } from '@/lib/utils'
         function handleKeyDown(e: KeyboardEvent) { if (isSendEnter(e)) submit() }
         function Comp() {
           try {} catch (handleKeyDown) {
@@ -393,6 +497,7 @@ describe('web repository invariants', () => {
 
     // Unused nested function calling isSendEnter must not satisfy the outer handler
     const nestedUnused = parseTsxWithChecker(`
+      import { isSendEnter } from '@/lib/utils'
       function Comp() {
         const onKey = (e: KeyboardEvent) => {
           const unused = () => isSendEnter(e)
@@ -405,27 +510,32 @@ describe('web repository invariants', () => {
       getJsxAttr(findTextareaElements(nestedUnused.sf)[0], 'onKeyDown')!,
       nestedUnused.checker,
     )!
-    expect(checksRawEnterKey(nestedHandler)).toBe(true)
-    expect(handlerCallsFunction(nestedHandler, 'isSendEnter')).toBe(false)
+    expect(checksRawEnterKey(nestedHandler, nestedUnused.checker)).toBe(true)
+    expect(handlerCallsImported(nestedHandler, '@/lib/utils', 'isSendEnter', nestedUnused.checker)).toBe(false)
 
-    // Delegating arrow wrapper calling a hand-rolled switch(e.key) handler is resolved and caught
-    const wrappedSwitch = parseTsxWithChecker(`
-      function Comp() {
-        function handleKeyDown(e: KeyboardEvent) {
-          switch (e.key) { case 'Enter': submit(); break }
+    // Multi-statement wrapper calling a hand-rolled switch/keyCode/includes handler is caught
+    for (const badBody of [
+      `switch (e.key) { case 'Enter': submit(); break }`,
+      `if (e.keyCode === 13) submit()`,
+      `if (['Enter'].includes(e.key)) submit()`,
+    ]) {
+      const wrapped = parseTsxWithChecker(`
+        function Comp() {
+          function handleKeyDown(e: KeyboardEvent) { ${badBody} }
+          return <textarea onKeyDown={(e) => { track(); handleKeyDown(e) }} />
         }
-        return <textarea onKeyDown={(e) => handleKeyDown(e)} />
-      }
-    `)
-    const switchHandler = resolveOnKeyDownHandler(
-      getJsxAttr(findTextareaElements(wrappedSwitch.sf)[0], 'onKeyDown')!,
-      wrappedSwitch.checker,
-    )!
-    expect(checksRawEnterKey(switchHandler)).toBe(true)
-    expect(handlerCallsFunction(switchHandler, 'isSendEnter')).toBe(false)
+      `)
+      const h = resolveOnKeyDownHandler(
+        getJsxAttr(findTextareaElements(wrapped.sf)[0], 'onKeyDown')!,
+        wrapped.checker,
+      )!
+      expect(checksRawEnterKey(h, wrapped.checker)).toBe(true)
+      expect(handlerCallsImported(h, '@/lib/utils', 'isSendEnter', wrapped.checker)).toBe(false)
+    }
 
     // Commented-out isSendEnter must not pass
     const commentedOut = parseTsxWithChecker(`
+      import { isSendEnter } from '@/lib/utils'
       function Comp() {
         const onKey = (e: KeyboardEvent) => {
           // isSendEnter(e)
@@ -438,12 +548,17 @@ describe('web repository invariants', () => {
       getJsxAttr(findTextareaElements(commentedOut.sf)[0], 'onKeyDown')!,
       commentedOut.checker,
     )!
-    expect(checksRawEnterKey(commentedHandler)).toBe(true)
-    expect(handlerCallsFunction(commentedHandler, 'isSendEnter')).toBe(false)
+    expect(checksRawEnterKey(commentedHandler, commentedOut.checker)).toBe(true)
+    expect(handlerCallsImported(commentedHandler, '@/lib/utils', 'isSendEnter', commentedOut.checker)).toBe(false)
 
-    // Generic React.useCallback, async object-literal return type, and `$`-prefixed names all resolve
+    // Overloaded function, generic React.useCallback, async object-literal return type, and `$`-prefixed names all resolve
     const complex = parseTsxWithChecker(`
+      import { isSendEnter } from '@/lib/utils'
       function Comp() {
+        function overloaded(e: KeyboardEvent): void
+        function overloaded(e: any): void {
+          if (isSendEnter(e)) submit()
+        }
         const $onKey = React.useCallback<(e: KeyboardEvent) => void>((e) => {
           if (isSendEnter(e)) submit()
         }, [])
@@ -453,18 +568,16 @@ describe('web repository invariants', () => {
         }
         return (
           <>
+            <textarea onKeyDown={overloaded} />
             <textarea onKeyDown={$onKey} />
             <textarea onKeyDown={onAsync} />
           </>
         )
       }
     `)
-    const [ta1, ta2] = findTextareaElements(complex.sf)
-    expect(
-      handlerCallsFunction(resolveOnKeyDownHandler(getJsxAttr(ta1, 'onKeyDown')!, complex.checker)!, 'isSendEnter'),
-    ).toBe(true)
-    expect(
-      handlerCallsFunction(resolveOnKeyDownHandler(getJsxAttr(ta2, 'onKeyDown')!, complex.checker)!, 'isSendEnter'),
-    ).toBe(true)
+    for (const ta of findTextareaElements(complex.sf)) {
+      const h = resolveOnKeyDownHandler(getJsxAttr(ta, 'onKeyDown')!, complex.checker)!
+      expect(handlerCallsImported(h, '@/lib/utils', 'isSendEnter', complex.checker)).toBe(true)
+    }
   })
 })

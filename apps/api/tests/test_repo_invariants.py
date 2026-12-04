@@ -255,8 +255,8 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
     comment_map = _comment_lines_in_source(source)
     lines = source.splitlines()
 
-    # Precompute every `.query(...)` chain and its line span so overlapping/ambiguous
-    # inline opt-out comments cannot exempt sibling or enclosing queries.
+    # Precompute every `.query(...)` chain and its line span so every opt-out comment
+    # line has at most one unambiguous query owner.
     all_chains: list[tuple[ast.Call, ast.AST, int, int]] = []
     for node in ast.walk(tree):
         if (
@@ -269,42 +269,34 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             end_ln = getattr(chain_expr, "end_lineno", start_ln) or start_ln
             all_chains.append((node, chain_expr, start_ln, end_ln))
 
-    violations: list[str] = []
+    # Build per-query candidate lines, excluding lines belonging strictly to nested inner
+    # queries (both their spans and their immediately preceding comment-only lines).
+    claimed_by_query: dict[ast.Call, set[int]] = {}
+    line_claimants: dict[int, set[ast.Call]] = {}
     for node, chain_expr, start_ln, end_ln in all_chains:
-        target_models = _query_target_models(node, soft_models)
-        if not target_models:
-            continue
-
-        # Exclude lines that overlap with nested or sibling queries (and shared start/end
-        # lines with an enclosing query) so one inline marker cannot exempt another query.
-        excluded_lns: set[int] = set()
-        other_starts_same_line = False
+        nested_owned: set[int] = set()
         for o_node, o_chain, o_start, o_end in all_chains:
             if o_node is node:
                 continue
-            if o_start == start_ln:
-                other_starts_same_line = True
-            if _is_descendant(chain_expr, o_chain, parents):
-                # `chain_expr` is nested inside `o_chain`: lines shared with `o_chain`'s
-                # opening/closing lines are ambiguous with the outer query.
-                if o_start == o_end:
-                    excluded_lns.add(o_start)
-                else:
-                    excluded_lns.add(o_start)
-                    excluded_lns.add(o_end)
-            else:
-                # `o_chain` is either a nested inner query or a sibling query: never
-                # credit comments on lines belonging to `o_chain`.
-                excluded_lns.update(range(o_start, o_end + 1))
+            if _is_descendant(o_chain, chain_expr, parents):
+                # Lines strictly inside the outer chain that belong to a nested inner query
+                # (or its immediately preceding comments) belong to the inner query, not outer.
+                # Keep outer's own start/end lines claimed if shared so single-line nested
+                # markers remain ambiguous (claimed by both) and are rejected for both.
+                inner_lns = set(range(o_start, o_end + 1)) | set(
+                    _preceding_comment_lines(lines, o_start)
+                )
+                inner_lns.discard(start_ln)
+                inner_lns.discard(end_ln)
+                nested_owned.update(inner_lns)
 
-        candidate_lns = [ln for ln in range(start_ln, end_ln + 1) if ln not in excluded_lns]
-        if not other_starts_same_line:
-            candidate_lns.extend(_preceding_comment_lines(lines, start_ln))
+        claimed = (set(range(start_ln, end_ln + 1)) - nested_owned) | set(
+            _preceding_comment_lines(lines, start_ln)
+        )
 
         # For a single-query parenthesized statement like `x = (\n db.query(...))`
-        # or `return (\n db.query(...))`, also check the statement's header line and
-        # up to two contiguous comment-only lines above it (never when multiple queries
-        # share the same statement, so sibling queries cannot exempt each other).
+        # or `return (\n db.query(...))`, also claim the statement header line and up
+        # to two contiguous comment-only lines above it.
         stmt_anchor: ast.AST = chain_expr
         while stmt_anchor in parents and not isinstance(
             stmt_anchor, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return, ast.Expr)
@@ -315,13 +307,24 @@ def _find_soft_delete_violations(source: str, filename: str, soft_models: set[st
             stmt_anchor = parent
         if _count_query_calls(stmt_anchor) == 1:
             anchor_ln = getattr(stmt_anchor, "lineno", start_ln)
-            if anchor_ln not in excluded_lns:
-                candidate_lns.append(anchor_ln)
-            candidate_lns.extend(_preceding_comment_lines(lines, anchor_ln))
+            claimed.add(anchor_ln)
+            claimed.update(_preceding_comment_lines(lines, anchor_ln))
 
+        claimed_by_query[node] = claimed
+        for ln in claimed:
+            line_claimants.setdefault(ln, set()).add(node)
+
+    violations: list[str] = []
+    for node, chain_expr, _start_ln, _end_ln in all_chains:
+        target_models = _query_target_models(node, soft_models)
+        if not target_models:
+            continue
+
+        # A comment line opts out `node` only if `node` is its sole claimant in the file.
         has_opt_out = any(
-            _OPT_OUT_COMMENT_RE.match(comment_map[c_ln].strip())
-            for c_ln in candidate_lns
+            line_claimants.get(c_ln) == {node}
+            and _OPT_OUT_COMMENT_RE.match(comment_map[c_ln].strip())
+            for c_ln in claimed_by_query[node]
             if c_ln in comment_map
         )
 
@@ -457,6 +460,21 @@ def test_soft_delete_ast_checker_rejects_bypasses():
         models,
     )
     assert len(nested_violations) == 1 and "Asset" in nested_violations[0]
+    # Standalone preceding opt-out above an inner nested query must not exempt its outer query
+    nested_above = _find_soft_delete_violations(
+        "x = db.query(Asset).filter(\n    # allow-soft-deleted: inner only\n    Asset.id.in_(db.query(Project.id)),\n).all()\n",
+        "bad.py",
+        models,
+    )
+    assert len(nested_above) == 1 and "Asset" in nested_above[0]
+    # Same-line semicolon-separated statements cannot share a single preceding opt-out
+    assert len(
+        _find_soft_delete_violations(
+            "# allow-soft-deleted: ambiguous\na = db.query(Asset).all(); b = db.query(Project).all()\n",
+            "bad.py",
+            models,
+        )
+    ) == 2
     # Single-line nested query marker is ambiguous and must reject both queries
     assert len(
         _find_soft_delete_violations(
@@ -835,8 +853,19 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
                 "```",
                 "",
                 "> ```markdown",
+                "> > ```",
                 "> [quoted](./ignored-quoted-fenced.md)",
                 "> ```",
+                "",
+                "> [bqref]:",
+                ">   ./missing-bq-next-line.md",
+                "",
+                "1. Step with 4-space indented fence:",
+                "    ```markdown",
+                "    [indented](./ignored-list-fenced.md)",
+                "    ```",
+                "",
+                "<!-- [commented](./ignored-html-comment.md) -->",
             ]
         )
         + "\n",
@@ -849,6 +878,7 @@ def test_doc_link_checker_handles_badges_refs_and_fenced_code(tmp_path):
         "README.md -> ./missing-ref.md",
         "README.md -> ./missing-next-line-ref.md",
         "README.md -> ./missing-after-span.md",
+        "README.md -> ./missing-bq-next-line.md",
     }
 
 
