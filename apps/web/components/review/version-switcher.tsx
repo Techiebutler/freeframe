@@ -257,8 +257,10 @@ export function VersionSwitcher({
     ...sorted.map((version): Row => ({ kind: 'live', version })),
     ...shownDeleted.map((version): Row => ({ kind: 'deleted', version })),
   ].sort((a, b) => a.version.version_number - b.version.version_number)
-  const hasMenu = rows.length > 1
   const downloadable = (v: AssetVersion) => canDownload && v.processing_status === 'ready'
+  // With one version there is nothing to switch to, but where it can be
+  // downloaded the menu still opens for it: Download is looked for here.
+  const hasMenu = rows.length > 1 || sorted.some(downloadable)
   // A row without a ⋯ keeps its place, so the status column lines up.
   const someRowHasActions = canDelete || sorted.some(downloadable)
   const pinnedVersion = versionSetAsCurrent(sorted)

@@ -1078,6 +1078,47 @@ describe('VersionSwitcher download a version (#671)', () => {
     document.querySelectorAll('iframe').forEach((f) => f.remove())
   })
 
+  it('opens the menu for a single version that can be downloaded', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1]} canDownload />)
+
+    const menu = await openMenu()
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.getAttribute('aria-label') ?? i.textContent))
+      .toEqual(['v1Ready', 'Actions for v1'])
+    const actions = await openActions(1)
+    expect(within(actions).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Download'])
+  })
+
+  it('greys out Delete of a single version, with the reason, beside Download', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1]} canDelete canDownload />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    const del = within(actions).getByRole('menuitem', { name: /Delete version/ })
+    expect(del).toHaveAttribute('aria-disabled', 'true')
+    expect(del).toHaveTextContent('Asset needs at least 1 version.')
+    expect(within(actions).getByRole('menuitem', { name: 'Download' })).toBeInTheDocument()
+  })
+
+  it('has no menu for a single version that cannot be downloaded yet, or without the right to', async () => {
+    const processing = makeVersion({ version_number: 1, processing_status: 'processing' })
+    useReviewStore.getState().setCurrentVersion(processing)
+    const { unmount } = render(<VersionSwitcher versions={[processing]} canDownload />)
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    unmount()
+
+    // A share page passes no canDownload: one version, no menu, as before.
+    const ready = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(ready)
+    render(<VersionSwitcher versions={[ready]} />)
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it('offers no Download without the right to it, as on a share page', async () => {
     const versions = five()
     useReviewStore.getState().setCurrentVersion(versions[1])
