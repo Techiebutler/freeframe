@@ -88,24 +88,24 @@ describe('share review header shows the instance brand (#308)', () => {
     expect(logo).toHaveAttribute('src', 'https://cdn.example/login.png')
   })
 
-  it('falls back to the FreeFrame mark when no logo is set', async () => {
+  it('falls back to the default mark, named after the instance, when no logo is set', async () => {
     seedBranding({ orgName: 'Northwind Studios' })
     renderSingleAsset()
 
-    const mark = await screen.findByAltText('FreeFrame', {}, { timeout: 3000 })
+    const mark = await screen.findByAltText('Northwind Studios', {}, { timeout: 3000 })
     expect(mark).toHaveAttribute('src', '/logo-icon-dark.png')
     expect(mark.parentElement).toBe(screen.getByText('Clip.mp4').parentElement)
   })
 
   // Instance logo URLs are presigned and expire (#361); a broken image in the
   // header is worse than the default mark.
-  it('falls back to the FreeFrame mark when the logo fails to load', async () => {
+  it('falls back to the default mark when the logo fails to load', async () => {
     seedBranding({ orgName: 'Northwind Studios', orgLogoDark: LOGO })
     renderSingleAsset()
 
     fireEvent.error(await screen.findByAltText('Northwind Studios', {}, { timeout: 3000 }))
-    expect(screen.queryByAltText('Northwind Studios')).toBeNull()
-    expect(screen.getByAltText('FreeFrame')).toHaveAttribute('src', '/logo-icon-dark.png')
+    expect(screen.getByAltText('Northwind Studios')).toHaveAttribute('src', '/logo-icon-dark.png')
+    expect(screen.queryByAltText('FreeFrame')).toBeNull()
   })
 
   it('shows the same logo on the folder grid and on an asset opened from it', async () => {
