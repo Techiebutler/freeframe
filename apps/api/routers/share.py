@@ -377,10 +377,6 @@ def _build_share_validate_response(
             elif media_file.s3_key_raw:
                 stream_url = generate_presigned_get_url(media_file.s3_key_raw)
 
-        original = (
-            original_stream_source(db, asset, media_file, current_user)
-            if media_file else None
-        )
         asset_data = {
             "id": str(asset.id),
             "name": asset.name,
@@ -388,7 +384,6 @@ def _build_share_validate_response(
             "description": asset.description,
             "thumbnail_url": thumbnail_url,
             "stream_url": stream_url,
-            "original": original.model_dump() if original else None,
         }
         branding_project_id = asset.project_id
 
@@ -1775,7 +1770,12 @@ def get_share_stream_url(
         )
     else:
         # Same policy as a download: an original stream is capturable like one.
-        original = original_stream_source(db, asset, media_file, current_user)
+        # The link's own switch is part of that policy -- a view-only link must
+        # not hand out a 24-hour master URL that its download menu refuses.
+        original = original_stream_source(
+            db, asset, media_file, current_user,
+            share_link_allows_download=link.allow_download,
+        )
         if asset.asset_type == AssetType.video and media_file.s3_key_processed:
             # Route through /stream/hls so S3 can stay private (#51)
             hls_token = create_hls_token(media_file.s3_key_processed)
@@ -1791,7 +1791,9 @@ def get_share_stream_url(
         actor_name=current_user.name if current_user else None,
         asset_id=asset.id,
         asset_name=asset.name,
-        rendition=choice.id if choice else None,
+        # A visitor who received the master URL was served the original, even
+        # though the playback request names no rendition.
+        rendition=choice.id if choice else ("original" if original else None),
     )
 
     # Get thumbnail URL

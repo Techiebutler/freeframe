@@ -26,7 +26,7 @@ vi.mock('@/hooks/use-video-player', () => ({
     qualityLevels: quality.levels, currentQuality: quality.current, selectedQuality: quality.selected, isLoading: false, isFullscreen: false, error: null,
     activeSource: originalPlayback.source, originalState: originalPlayback.state, bandwidthEstimate: null,
     pause: () => {}, togglePlay: player.togglePlay, seek: () => {}, setPlaybackRate: () => {},
-    setQuality: quality.set, setVolume: () => {}, toggleMute: () => {}, toggleFullscreen: () => {},
+    setQuality: quality.set, requestOriginalProbe: vi.fn(), setVolume: () => {}, toggleMute: () => {}, toggleFullscreen: () => {},
   }),
 }))
 

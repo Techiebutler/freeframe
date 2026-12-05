@@ -1591,6 +1591,69 @@ class FFmpegTranscoder(BaseTranscoder):
             extra["StorageClass"] = self.storage_class
         return extra
     
+    def _timeline_offset_seconds(
+        self, hls_dir: Path, video_stream: dict,
+    ) -> Optional[float]:
+        """Where the ladder's clock sits relative to the uploaded file's.
+
+        hls.js zeroes its clock at the first fragment's earliest presentation
+        time, which is usually the audio track's first packet. The uploaded
+        file keeps its own container timeline: a master with a three-second
+        start begins at three seconds, and AAC priming can put the picture a
+        frame or two after the audio. The difference is one number, and the
+        player needs it to keep a comment on the same frame when it swaps
+        files: `ladder_time = original_time + offset`.
+
+        The first segment is measured rather than assumed from the source: an
+        encoder may introduce its own priming even when the source had none.
+        None when the measurement cannot be made; direct playback is withheld
+        then rather than risking a comment on the wrong frame.
+        """
+        segments = sorted(hls_dir.glob("*/seg_*.ts"))
+        if not segments:
+            return None
+        try:
+            probe = self._run(
+                [
+                    "ffprobe", "-v", "error", "-print_format", "json",
+                    "-show_entries", "stream=codec_type,start_time",
+                    str(segments[0]),
+                ],
+                timeout=60,
+                label="ffprobe",
+            )
+            data = json.loads(probe)
+        except Exception as exc:  # noqa: BLE001 - direct play must not fail a good ladder
+            print(
+                f"[transcoder] no direct-play timeline for {segments[0].parent.name}: {exc}",
+                flush=True,
+            )
+            return None
+
+        starts: list[float] = []
+        video_start: Optional[float] = None
+        for stream in data.get("streams") or []:
+            if stream.get("codec_type") not in ("video", "audio"):
+                continue
+            try:
+                start = float(stream.get("start_time"))
+            except (TypeError, ValueError):
+                continue
+            starts.append(start)
+            if stream.get("codec_type") == "video" and video_start is None:
+                video_start = start
+        if video_start is None or not starts:
+            return None
+        # The segment's muxdelay is shared by every stream, so the picture's
+        # offset inside the first fragment is the only part that survives
+        # hls.js's zeroing.
+        ladder_video_start = video_start - min(starts)
+        try:
+            source_video_start = float(video_stream.get("start_time"))
+        except (TypeError, ValueError):
+            source_video_start = 0.0
+        return round(ladder_video_start - source_video_start, 6)
+
     def _get_presigned_url(self, s3_key: str, expires_in: int = 7200) -> str:
         """Generate a presigned URL for streaming input to FFmpeg."""
         return self.s3.generate_presigned_url(
@@ -2721,6 +2784,11 @@ class FFmpegTranscoder(BaseTranscoder):
                 hls_dir, qualities, work_dir, job.output_s3_prefix
             )
 
+            # Read the ladder's clock before the local segments are uploaded and
+            # removed. This is what lets the player keep a comment on the same
+            # frame when it swaps between the original and the ladder.
+            timeline_offset = self._timeline_offset_seconds(hls_dir, _vid_stream)
+
             # 5. Upload HLS files to S3
             uploaded_keys = self._upload_directory(hls_dir, job.output_s3_prefix)
 
@@ -2751,6 +2819,8 @@ class FFmpegTranscoder(BaseTranscoder):
                 width=(meta.width or None) if meta else None,
                 height=(meta.height or None) if meta else None,
                 fps=(meta.fps or None) if meta else None,
+                timeline_offset_seconds=timeline_offset,
+                audio_codec=(audio_codec if has_audio else ""),
             )
 
         except Exception as e:

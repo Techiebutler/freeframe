@@ -283,6 +283,13 @@ def _process_video(
         media_file.height = result.height
     if result.fps:
         media_file.fps = result.fps
+    # The player needs both before it may offer the uploaded file: the offset
+    # maps comments between the two clocks, and the codec keeps a master whose
+    # audio the browser cannot decode from playing silent. None is the honest
+    # answer for a transcode that could not measure them, and withholds direct
+    # playback rather than guessing.
+    media_file.timeline_offset_seconds = result.timeline_offset_seconds
+    media_file.audio_codec = result.audio_codec
     db.flush()
 
 

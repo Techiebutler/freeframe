@@ -7,6 +7,8 @@ import { hlsStartConfig, saveBandwidth } from '@/lib/hls-bandwidth'
 import {
   AUTO_QUALITY,
   ORIGINAL_QUALITY,
+  hasDirectPlayAudio,
+  hasTimelineOffset,
   linkCanCarryOriginal,
   prefersReducedData,
   probeOriginalPlayable,
@@ -26,8 +28,9 @@ export interface QualityLevel {
 export type PlaybackSource = 'hls' | 'original'
 
 /**
- * The browser probe's answer. `probing` and `playable` both mean the menu may
- * put Original on offer; `unplayable` means this browser cannot decode it.
+ * The browser probe's answer. Only `playable` puts Original on offer:
+ * `idle` has not asked yet (the menu asks when it opens), `probing` is waiting
+ * for the browser, and `unplayable` is a definite decode refusal.
  */
 export type OriginalPlaybackState = 'idle' | 'probing' | 'playable' | 'unplayable'
 
@@ -38,6 +41,10 @@ export interface VideoPlayerControls {
   seek: (time: number) => void
   setPlaybackRate: (rate: number) => void
   setQuality: (levelIndex: number) => void
+  /** Ask the browser about the original, e.g. when the quality menu opens. */
+  requestOriginalProbe: () => void
+  /** Convert a value read from the element into the ladder's canonical time. */
+  toLadderTime: (time: number) => number
   setVolume: (volume: number) => void
   toggleMute: () => void
   toggleFullscreen: (containerEl: HTMLElement) => void
@@ -95,6 +102,9 @@ export function useVideoPlayer(
 ): UseVideoPlayerReturn {
   const detached = options?.detached === true
   const original = options?.original ?? null
+  const originalIsMeasured = original
+    ? Boolean(original.url) && hasTimelineOffset(original) && hasDirectPlayAudio(original)
+    : false
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const syncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -144,9 +154,28 @@ export function useVideoPlayer(
   // Original again; only the "decide for the viewer" path gives up.
   const originalFailedRef = useRef(false)
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The canonical (ladder) time the current stall window started at. A
+  // back-seek restarts the window rather than being judged against the old
+  // forward position.
+  const stallBaselineRef = useRef(0)
   // The effect callbacks close over `activeSource`; the timer and the event
   // handlers need the value as it is when they fire, not when they were built.
   const activeSourceRef = useRef<PlaybackSource>('hls')
+  // The offered file as it is when an event fires. The media effect is keyed
+  // on the URL, so a re-render that only changes the offset must still reach
+  // the handlers.
+  const originalRef = useRef<OriginalSource | null>(original)
+  useEffect(() => {
+    originalRef.current = original
+  }, [original])
+  // A probe is in flight; only one runs at a time. A definite answer is
+  // remembered, an indefinite one leaves the state idle so the menu can retry.
+  const probingRef = useRef(false)
+  const probeAbortRef = useRef<AbortController | null>(null)
+  // Auto asks at most once per offered file. A timeout is not a decode
+  // verdict; the menu may ask again, but a playing video must not sit in a
+  // probe/retry loop.
+  const autoProbeAttemptedRef = useRef(false)
   // A rung the viewer picked while the original was playing. The HLS instance
   // does not exist then, so it is applied when the new manifest is parsed.
   const pendingLevelRef = useRef<number | null>(null)
@@ -169,16 +198,39 @@ export function useVideoPlayer(
     stallTimerRef.current = null
   }, [])
 
+  // The two files run on different clocks. Comments and annotations are kept
+  // in the ladder's time, so a value read from the element is converted on the
+  // way in and converted back on the way out. `timeline_offset_seconds` is
+  // `ladder_time - original_time`, measured once by the transcoder.
+  const sourceTime = useCallback((source: PlaybackSource, time: number): number => {
+    if (source !== 'original') return time
+    const offset = originalRef.current?.timeline_offset_seconds
+    return typeof offset === 'number' && Number.isFinite(offset) ? time + offset : time
+  }, [])
+
+  const ladderTimeForSource = useCallback((source: PlaybackSource, time: number): number => {
+    if (source !== 'original') return time
+    const offset = originalRef.current?.timeline_offset_seconds
+    return typeof offset === 'number' && Number.isFinite(offset) ? time - offset : time
+  }, [])
+
+  const toLadderTime = useCallback(
+    (time: number): number => sourceTime(activeSourceRef.current, time),
+    [sourceTime],
+  )
+
   // Point the element at the other file without losing where the viewer was.
   // The media effect tears down whichever player was attached and builds the
   // other one; `resumeRef` is what makes that a quality switch rather than a
-  // restart.
+  // restart. A pending resume is kept: an original that errors before its
+  // metadata resets `currentTime` to zero, and that zero must not overwrite
+  // the position the viewer came from.
   const switchSource = useCallback((next: PlaybackSource) => {
     if (activeSourceRef.current === next) return
     const video = videoRef.current
-    if (video) {
+    if (video && resumeRef.current === null) {
       resumeRef.current = {
-        time: video.currentTime,
+        time: sourceTime(activeSourceRef.current, video.currentTime),
         playing: !video.paused,
         rate: video.playbackRate,
       }
@@ -186,7 +238,7 @@ export function useVideoPlayer(
     clearStallTimer()
     activeSourceRef.current = next
     setActiveSource(next)
-  }, [clearStallTimer])
+  }, [clearStallTimer, sourceTime])
 
   // A master that cannot keep up is a quality decision, not an error: fall
   // back to the ladder at the same position and stop auto-upgrading this
@@ -198,50 +250,115 @@ export function useVideoPlayer(
     switchSource('hls')
   }, [switchSource])
 
-  // Ask the browser once per file whether it can decode the original, and
-  // reset the playback to the ladder whenever the offered file changes (a new
-  // version). The probe runs beside normal HLS playback, so it costs no delay.
+  // Arm the "too slow" timer against the canonical position. It is armed when
+  // the original is attached, not only when `waiting` fires: a slow first byte
+  // can leave Chrome spinning on `loadstart` and `stalled` without ever
+  // firing `waiting`, and then nothing would bring the viewer back.
+  const armStallTimer = useCallback((baseline: number) => {
+    clearStallTimer()
+    stallBaselineRef.current = baseline
+    stallTimerRef.current = setTimeout(() => {
+      stallTimerRef.current = null
+      if (activeSourceRef.current !== 'original') return
+      const video = videoRef.current
+      if (!video) return
+      if (sourceTime('original', video.currentTime) > stallBaselineRef.current + 0.5) return
+      fallBackToHls()
+    }, ORIGINAL_STALL_TIMEOUT_MS)
+  }, [clearStallTimer, fallBackToHls, sourceTime])
+
+  // A seek inside the original is not evidence that a stalled forward play
+  // has resumed: a back-seek can leave `currentTime` below the old baseline
+  // and trip a false fallback. Restart the window from where the viewer
+  // actually is.
+  const restartStallTimer = useCallback(() => {
+    if (stallTimerRef.current === null) return
+    const video = videoRef.current
+    if (!video) return
+    armStallTimer(sourceTime(activeSourceRef.current, video.currentTime))
+  }, [armStallTimer, sourceTime])
+
+  // Reset the playback to the ladder whenever the offered file changes (a new
+  // version). Asking the browser is lazy: it happens when Auto has a measured
+  // link to switch on, or when the quality menu opens. Probing every view
+  // downloads several megabytes for an upgrade that may never be possible.
   useEffect(() => {
     originalFailedRef.current = false
     pendingLevelRef.current = null
+    resumeRef.current = null
+    probingRef.current = false
+    autoProbeAttemptedRef.current = false
+    probeAbortRef.current?.abort()
+    const controller = new AbortController()
+    probeAbortRef.current = controller
     activeSourceRef.current = 'hls'
     setActiveSource('hls')
     setSelectedQuality(AUTO_QUALITY)
     setBandwidthEstimate(null)
-    setOriginalState('idle')
+    setOriginalState(
+      original?.url && !originalIsMeasured ? 'unplayable' : 'idle',
+    )
+    return () => controller.abort()
+  }, [original?.url, originalIsMeasured])
 
+  const requestOriginalProbe = useCallback(() => {
     if (!original?.url) return
-    if (prefersReducedData()) {
+    if (!hasTimelineOffset(original) || !hasDirectPlayAudio(original)) {
       setOriginalState('unplayable')
       return
     }
-
-    let ignore = false
-    setOriginalState('probing')
-    probeOriginalPlayable(original.url).then((playable) => {
-      if (!ignore) setOriginalState(playable ? 'playable' : 'unplayable')
-    })
-    return () => {
-      ignore = true
+    // A definite answer stands; an indefinite one left the state idle and is
+    // deliberately allowed to try again.
+    if (probingRef.current || originalState === 'playable'
+        || originalState === 'unplayable') {
+      return
     }
-  }, [original?.url])
+    probingRef.current = true
+    const controller = new AbortController()
+    const parent = probeAbortRef.current
+    if (parent && !parent.signal.aborted) {
+      parent.signal.addEventListener('abort', () => controller.abort(), { once: true })
+    }
+    probeAbortRef.current = controller
+    setOriginalState('probing')
+    probeOriginalPlayable(original.url, { signal: controller.signal }).then((answer) => {
+      probingRef.current = false
+      if (controller.signal.aborted) return
+      if (answer.definite) setOriginalState(answer.playable ? 'playable' : 'unplayable')
+      else setOriginalState('idle')
+    })
+  }, [original, originalState])
 
-  // The automatic half of the feature: once the browser has proved it can play
-  // the file and hls.js has measured enough throughput, move to it. Left to
-  // Auto only -- a chosen rung is the viewer's decision, and a pause means
-  // there is no current bandwidth to judge.
+  // The automatic half of the feature: once hls.js has measured enough
+  // throughput to carry the file, ask the browser, then move. Left to Auto
+  // only -- a chosen rung is the viewer's decision, a pause has no current
+  // bandwidth to judge, and saveData turns the automatic upgrade off while
+  // leaving the menu's explicit choice alone.
   useEffect(() => {
     if (detached) return
-    if (!original || originalState !== 'playable') return
+    if (!original) return
+    if (!hasTimelineOffset(original) || !hasDirectPlayAudio(original)) return
     if (activeSource !== 'hls') return
     if (selectedQuality !== AUTO_QUALITY) return
     if (originalFailedRef.current) return
     if (!isPlaying) return
+    if (prefersReducedData()) return
     if (!linkCanCarryOriginal(bandwidthEstimate, original)) return
-    switchSource('original')
+    if (originalState === 'playable') {
+      switchSource('original')
+      return
+    }
+    // Deferred out of the effect body: the probe's own state update is the
+    // result of an external measurement, not a synchronous render loop. One
+    // automatic ask per file; a timeout leaves the state idle and the menu
+    // can still retry, but playback must not loop on it.
+    if (originalState === 'idle' && !autoProbeAttemptedRef.current) {
+      autoProbeAttemptedRef.current = true
+      queueMicrotask(requestOriginalProbe)
+    }
   }, [
     detached, original, originalState, activeSource, selectedQuality,
-    isPlaying, bandwidthEstimate, switchSource,
+    isPlaying, bandwidthEstimate, switchSource, requestOriginalProbe,
   ])
 
   // Sync playhead to store at ~4fps to avoid excessive re-renders
@@ -250,13 +367,13 @@ export function useVideoPlayer(
     syncIntervalRef.current = setInterval(() => {
       const video = videoRef.current
       if (video && !video.paused) {
-        setPlayheadTime(video.currentTime)
+        setPlayheadTime(sourceTime(activeSourceRef.current, video.currentTime))
       }
     }, 250)
     return () => {
       if (syncIntervalRef.current) clearInterval(syncIntervalRef.current)
     }
-  }, [setPlayheadTime, detached])
+  }, [setPlayheadTime, detached, sourceTime])
 
   // Follow the picture frame by frame while playing. `timeupdate` alone fires
   // only every 250-330 ms in Chrome (7-8 frames at 25 fps), so the timecode
@@ -279,7 +396,7 @@ export function useVideoPlayer(
       const onFrame = (_now: number, meta: { mediaTime: number }) => {
         if (stopped) return
         lastFrameRef.current = performance.now()
-        setCurrentTime(meta.mediaTime)
+        setCurrentTime(sourceTime(activeSourceRef.current, meta.mediaTime))
         handle = video.requestVideoFrameCallback!(onFrame)
       }
       handle = video.requestVideoFrameCallback(onFrame)
@@ -292,7 +409,7 @@ export function useVideoPlayer(
     const tick = () => {
       if (stopped) return
       lastFrameRef.current = performance.now()
-      setCurrentTime(video.currentTime)
+      setCurrentTime(sourceTime(activeSourceRef.current, video.currentTime))
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
@@ -300,7 +417,7 @@ export function useVideoPlayer(
       stopped = true
       cancelAnimationFrame(raf)
     }
-  }, [isPlaying, detached])
+  }, [isPlaying, detached, sourceTime])
 
   // React to external seek requests (e.g. clicking comment timecode)
   useEffect(() => {
@@ -308,12 +425,21 @@ export function useVideoPlayer(
     if (!seekTarget) return
     const video = videoRef.current
     if (!video) return
+    // The comment's time is in the ladder's clock; seek the file's own clock.
+    const seekInSource = (time: number) => {
+      const source = activeSourceRef.current
+      const target = ladderTimeForSource(source, time)
+      const d = video.duration
+      const clamped = d && Number.isFinite(d)
+        ? Math.max(0, Math.min(target, d))
+        : Math.max(0, target)
+      video.currentTime = clamped
+      setCurrentTime(sourceTime(source, clamped))
+    }
     const dur = video.duration
     // Allow seek even if duration isn't fully resolved yet (NaN/0)
     if (dur && Number.isFinite(dur)) {
-      const clamped = Math.max(0, Math.min(seekTarget.time, dur))
-      video.currentTime = clamped
-      setCurrentTime(clamped)
+      seekInSource(seekTarget.time)
       if (seekTarget.pause) {
         cancelPlayRetry()
         video.pause()
@@ -324,9 +450,7 @@ export function useVideoPlayer(
       const onLoaded = () => {
         const d = video.duration
         if (d && Number.isFinite(d)) {
-          const clamped = Math.max(0, Math.min(seekTarget.time, d))
-          video.currentTime = clamped
-          setCurrentTime(clamped)
+          seekInSource(seekTarget.time)
           if (seekTarget.pause) {
             cancelPlayRetry()
             video.pause()
@@ -338,7 +462,7 @@ export function useVideoPlayer(
       video.addEventListener('loadedmetadata', onLoaded)
       return () => video.removeEventListener('loadedmetadata', onLoaded)
     }
-  }, [seekTarget, detached, cancelPlayRetry])
+  }, [seekTarget, detached, cancelPlayRetry, ladderTimeForSource, sourceTime])
 
   // Fullscreen change listener.
   //
@@ -372,19 +496,34 @@ export function useVideoPlayer(
 
     setError(null)
     setIsLoading(true)
+    // A slow first byte can spin without ever firing `waiting`, so the
+    // fallback clock starts when the original is attached. The baseline is
+    // the ladder time the viewer is resuming at, not the element's zero.
+    if (activeSource === 'original') {
+      armStallTimer(
+        resumeRef.current?.time ?? sourceTime('original', video.currentTime),
+      )
+    }
 
     const onLoadedMetadata = () => {
       video.playbackRate = playbackRateRef.current
-      setDuration(video.duration)
+      const source = activeSourceRef.current
+      // The progress bar and the comment markers stay on the ladder's clock.
+      // The original's own container can report a different length (audio
+      // past the picture, or a nonzero start), and copying that here would
+      // move every marker on screen. The ladder is the canonical timeline.
+      if (source !== 'original') setDuration(video.duration)
       setIsLoading(false)
       // A quality switch resumes where the other file left off. A version
       // change never set this, so it still starts at the beginning.
       const resume = resumeRef.current
       if (resume) {
         resumeRef.current = null
+        // `resume.time` is ladder time; the file being opened has its own.
+        const sourceTarget = ladderTimeForSource(source, resume.time)
         const target = Number.isFinite(video.duration) && video.duration > 0
-          ? Math.min(resume.time, video.duration)
-          : resume.time
+          ? Math.min(sourceTarget, video.duration)
+          : sourceTarget
         if (target > 0) video.currentTime = target
         video.playbackRate = resume.rate
         if (resume.playing) {
@@ -406,11 +545,14 @@ export function useVideoPlayer(
       // and the 300 ms threshold covers a hidden tab, where neither
       // requestVideoFrameCallback nor requestAnimationFrame fires.
       if (video.paused || performance.now() - lastFrameRef.current > 300) {
-        setCurrentTime(video.currentTime)
+        setCurrentTime(sourceTime(activeSourceRef.current, video.currentTime))
       }
-      // Update buffered end
+      // Update buffered end, on the same clock as the display.
       if (video.buffered.length > 0) {
-        setBuffered(video.buffered.end(video.buffered.length - 1))
+        setBuffered(sourceTime(
+          activeSourceRef.current,
+          video.buffered.end(video.buffered.length - 1),
+        ))
       }
     }
 
@@ -421,24 +563,24 @@ export function useVideoPlayer(
     // is throttled and can drop this last value.
     const onPause = () => {
       setIsPlaying(false)
-      setCurrentTime(video.currentTime)
-      if (!detached) setPlayheadTime(video.currentTime)
+      const time = sourceTime(activeSourceRef.current, video.currentTime)
+      setCurrentTime(time)
+      if (!detached) setPlayheadTime(time)
       clearStallTimer()
     }
     const onWaiting = () => {
       setIsLoading(true)
       // Only the original can be "too slow": the ladder is already chosen to
-      // fit the link. A timer that is cleared by arriving bytes cannot tell a
-      // refill from a trickle, so it is armed once and judged at the end by
-      // how far playback actually moved.
-      if (activeSourceRef.current !== 'original' || stallTimerRef.current !== null) return
-      const stalledAt = video.currentTime
-      stallTimerRef.current = setTimeout(() => {
-        stallTimerRef.current = null
-        if (activeSourceRef.current !== 'original') return
-        if (video.currentTime > stalledAt + 0.5) return
-        fallBackToHls()
-      }, ORIGINAL_STALL_TIMEOUT_MS)
+      // fit the link. Each stall starts a fresh window at the position where
+      // playback stopped; whether it was a refill or a trickle is judged at
+      // the end by how far playback actually moved.
+      if (activeSourceRef.current !== 'original') return
+      armStallTimer(sourceTime('original', video.currentTime))
+    }
+    const onSeeked = () => {
+      // A back-seek can leave the position below the old baseline; a false
+      // fallback would then stop auto-upgrading for the rest of the playback.
+      restartStallTimer()
     }
     const onCanPlay = () => setIsLoading(false)
     const onVolumeChange = () => {
@@ -447,7 +589,9 @@ export function useVideoPlayer(
     }
     const onEnded = () => {
       setIsPlaying(false)
-      if (!detached) setPlayheadTime(video.duration)
+      if (!detached) {
+        setPlayheadTime(sourceTime(activeSourceRef.current, video.duration))
+      }
     }
     const onError = () => {
       setIsLoading(false)
@@ -461,7 +605,10 @@ export function useVideoPlayer(
     }
     const onProgress = () => {
       if (video.buffered.length > 0) {
-        setBuffered(video.buffered.end(video.buffered.length - 1))
+        setBuffered(sourceTime(
+          activeSourceRef.current,
+          video.buffered.end(video.buffered.length - 1),
+        ))
       }
     }
 
@@ -470,6 +617,7 @@ export function useVideoPlayer(
     video.addEventListener('play', onPlay)
     video.addEventListener('pause', onPause)
     video.addEventListener('waiting', onWaiting)
+    video.addEventListener('seeked', onSeeked)
     video.addEventListener('canplay', onCanPlay)
     video.addEventListener('volumechange', onVolumeChange)
     video.addEventListener('ended', onEnded)
@@ -554,6 +702,7 @@ export function useVideoPlayer(
       video.removeEventListener('play', onPlay)
       video.removeEventListener('pause', onPause)
       video.removeEventListener('waiting', onWaiting)
+      video.removeEventListener('seeked', onSeeked)
       video.removeEventListener('canplay', onCanPlay)
       video.removeEventListener('volumechange', onVolumeChange)
       video.removeEventListener('ended', onEnded)
@@ -567,7 +716,8 @@ export function useVideoPlayer(
     }
   }, [
     src, activeSource, original?.url, setPlayheadTime, cancelPlayRetry,
-    clearStallTimer, fallBackToHls, detached,
+    clearStallTimer, fallBackToHls, armStallTimer, restartStallTimer,
+    sourceTime, ladderTimeForSource, detached,
   ])
 
   // ─── Controls ───────────────────────────────────────────────────────────────
@@ -614,11 +764,15 @@ export function useVideoPlayer(
   const seek = useCallback((time: number) => {
     const video = videoRef.current
     if (!video) return
-    const clamped = Math.max(0, Math.min(time, video.duration || 0))
+    // The caller's time is in the ladder's clock, the same as a comment's.
+    const source = activeSourceRef.current
+    const sourceTarget = ladderTimeForSource(source, time)
+    const clamped = Math.max(0, Math.min(sourceTarget, video.duration || 0))
     video.currentTime = clamped
-    setCurrentTime(clamped)
-    if (!detached) setPlayheadTime(clamped)
-  }, [setPlayheadTime, detached])
+    const canonical = sourceTime(source, clamped)
+    setCurrentTime(canonical)
+    if (!detached) setPlayheadTime(canonical)
+  }, [setPlayheadTime, detached, ladderTimeForSource, sourceTime])
 
   const setPlaybackRate = useCallback((rate: number) => {
     const video = videoRef.current
@@ -630,7 +784,14 @@ export function useVideoPlayer(
 
   const setQuality = useCallback((levelIndex: number) => {
     if (levelIndex === ORIGINAL_QUALITY) {
-      if (!original?.url || originalState !== 'playable') return
+      if (!original?.url) return
+      if (originalState !== 'playable') {
+        // The menu asks when it opens, so this is only reached from a very
+        // fast click or a programmatic choice. Ask, then let the answer show
+        // the entry; do not claim a source the browser has not accepted.
+        requestOriginalProbe()
+        return
+      }
       setSelectedQuality(ORIGINAL_QUALITY)
       switchSource('original')
       return
@@ -647,7 +808,7 @@ export function useVideoPlayer(
     if (!hls) return
     hls.currentLevel = levelIndex // -1 = auto
     setSelectedQuality(levelIndex)
-  }, [original?.url, originalState, switchSource])
+  }, [original?.url, originalState, switchSource, requestOriginalProbe])
 
   const setVolume = useCallback((vol: number) => {
     const video = videoRef.current
@@ -727,6 +888,8 @@ export function useVideoPlayer(
     seek,
     setPlaybackRate,
     setQuality,
+    requestOriginalProbe,
+    toLadderTime,
     setVolume,
     toggleMute,
     toggleFullscreen,

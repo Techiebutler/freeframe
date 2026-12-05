@@ -288,6 +288,7 @@ export function VideoPlayer({
     originalState,
     seek,
     setQuality,
+    requestOriginalProbe,
     setVolume,
     toggleMute,
     toggleFullscreen,
@@ -748,7 +749,7 @@ export function VideoPlayer({
                       </button>
                       {qualityOptions.length > 1 && (
                         <button
-                          onClick={() => setQualityListOpen(true)}
+                          onClick={() => { requestOriginalProbe(); setQualityListOpen(true); }}
                           className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                         >
                           Quality
@@ -768,6 +769,8 @@ export function VideoPlayer({
           {!compact && qualityOptions.length > 1 && (
             <select
               value={selectedQuality}
+              onFocus={requestOriginalProbe}
+              onPointerDown={requestOriginalProbe}
               onChange={(e) => setQuality(parseInt(e.target.value, 10))}
               className="bg-transparent text-text-secondary text-xs border border-border rounded px-1.5 py-1 cursor-pointer shrink-0 hover:text-text-primary transition-colors"
               aria-label="Quality"

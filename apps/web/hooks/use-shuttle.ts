@@ -14,7 +14,10 @@ export function nextShuttleRate(rate: number): number {
 type ShuttlePlayer = Pick<
   UseVideoPlayerReturn,
   'videoRef' | 'playbackRate' | 'play' | 'pause' | 'togglePlay' | 'seek' | 'setPlaybackRate'
->
+> & {
+  /** The real player supplies this; a stand-in without it is on the ladder. */
+  toLadderTime?: (time: number) => number
+}
 
 export interface UseShuttleReturn {
   /** Speed of reverse playback, or 0 when not playing in reverse. */
@@ -51,7 +54,7 @@ export interface UseShuttleReturn {
  * element did.
  */
 export function useShuttle(player: ShuttlePlayer): UseShuttleReturn {
-  const { videoRef, playbackRate, play, seek } = player
+  const { videoRef, playbackRate, play, seek, toLadderTime } = player
   const { pause: playerPause, togglePlay: playerTogglePlay, setPlaybackRate: setRate } = player
   const [reverseRate, setReverseRate] = useState(0)
   // Set while the forward speed came from L rather than the speed menu, so a
@@ -107,9 +110,13 @@ export function useShuttle(player: ShuttlePlayer): UseShuttleReturn {
       cancelAnimationFrame(rafRef.current)
       video.removeEventListener('play', stop)
       video.removeEventListener('emptied', onEmptied)
-      if (!sourceChanged) seek(video.currentTime)
+      if (!sourceChanged) {
+        // The direct reverse steps run on the file's own clock; the store and
+        // every comment are on the ladder's.
+        seek(toLadderTime ? toLadderTime(video.currentTime) : video.currentTime)
+      }
     }
-  }, [reverseRate, videoRef, seek])
+  }, [reverseRate, videoRef, seek, toLadderTime])
 
   const stopReverse = useCallback(() => {
     cancelAnimationFrame(rafRef.current)

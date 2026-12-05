@@ -24,6 +24,8 @@ def _media_file(**overrides):
         duration_seconds=80.0,
         width=2206,
         height=946,
+        timeline_offset_seconds=0.0,
+        audio_codec="aac",
     )
     fields.update(overrides)
     return MagicMock(**fields)
@@ -95,6 +97,59 @@ def test_an_outsider_gets_it_where_original_downloads_are_on(
 
     assert source is not None
     assert source.url.startswith("https://s3.example/")
+    assert source.timeline_offset_seconds == 0.0
+    assert source.audio_codec == "aac"
+
+
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
+def test_the_measured_timeline_offset_is_carried_to_the_player(
+    _member, mock_presign, mock_db,
+):
+    mock_presign.return_value = "https://s3.example/original.mp4?sig=x"
+
+    source = _source(
+        mock_db, _asset(), _media_file(timeline_offset_seconds=-2.9768),
+        user=MagicMock(),
+    )
+
+    assert source is not None
+    assert source.timeline_offset_seconds == -2.9768
+
+
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
+def test_a_master_whose_audio_the_browser_cannot_decode_is_not_offered(
+    _member, mock_presign, mock_db,
+):
+    source = _source(mock_db, _asset(), _media_file(audio_codec="ac3"), user=MagicMock())
+
+    assert source is None
+    mock_presign.assert_not_called()
+
+
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
+def test_a_master_without_a_measured_timeline_is_not_offered(
+    _member, mock_presign, mock_db,
+):
+    source = _source(
+        mock_db, _asset(), _media_file(timeline_offset_seconds=None), user=MagicMock(),
+    )
+
+    assert source is None
+    mock_presign.assert_not_called()
+
+
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
+def test_a_master_with_no_audio_track_is_offered(_member, mock_presign, mock_db):
+    mock_presign.return_value = "https://s3.example/original.mp4?sig=x"
+
+    source = _source(mock_db, _asset(), _media_file(audio_codec=""), user=MagicMock())
+
+    assert source is not None
+    assert source.audio_codec == ""
 
 
 @patch("apps.api.services.playback.generate_presigned_get_url")
@@ -193,7 +248,7 @@ def test_the_share_stream_response_carries_the_original_where_allowed(
     _log, _in_share, mock_presign, client, mock_db,
 ):
     asset_id = uuid.uuid4()
-    link = MagicMock(id=uuid.uuid4(), asset_id=asset_id, allow_download=False, permission="view")
+    link = MagicMock(id=uuid.uuid4(), asset_id=asset_id, allow_download=True, permission="view")
     mock_validate.return_value = link
 
     asset = _asset(id=asset_id)
@@ -207,6 +262,57 @@ def test_the_share_stream_response_carries_the_original_where_allowed(
     body = response.json()
     assert body["original"]["url"] == "https://s3.example/original.mp4?sig=x"
     assert body["original"]["bitrate_bps"] == 50_000_000
+
+
+@patch("apps.api.routers.share._log_share_activity")
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.routers.share.validate_asset_in_share")
+@patch("apps.api.routers.share._get_latest_media_file")
+@patch("apps.api.routers.share._get_asset")
+@patch("apps.api.routers.share.validate_share_link_with_session")
+@patch("apps.api.services.downloads.get_allow_original_downloads", return_value=True)
+@patch("apps.api.services.downloads.get_project_member", return_value=None)
+def test_a_share_view_that_receives_the_original_logs_it(
+    _member, _allow, mock_validate, mock_get_asset, mock_get_media,
+    _in_share, mock_presign, mock_log, client, mock_db,
+):
+    asset_id = uuid.uuid4()
+    link = MagicMock(id=uuid.uuid4(), asset_id=asset_id, allow_download=True, permission="view")
+    mock_validate.return_value = link
+    mock_get_asset.return_value = _asset(id=asset_id)
+    mock_get_media.return_value = _media_file()
+    mock_presign.return_value = "https://s3.example/original.mp4?sig=x"
+
+    response = client.get(f"/share/some-token/stream/{asset_id}")
+
+    assert response.status_code == 200, response.text
+    assert mock_log.call_args.kwargs["rendition"] == "original"
+
+
+@patch("apps.api.routers.share._log_share_activity")
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.routers.share.validate_asset_in_share")
+@patch("apps.api.routers.share._get_latest_media_file")
+@patch("apps.api.routers.share._get_asset")
+@patch("apps.api.routers.share.validate_share_link_with_session")
+@patch("apps.api.services.downloads.get_allow_original_downloads", return_value=True)
+@patch("apps.api.services.downloads.get_project_member", return_value=None)
+def test_a_view_only_share_link_is_not_given_the_original(
+    _member, _allow, mock_validate, mock_get_asset, mock_get_media,
+    _in_share, mock_presign, _log, client, mock_db,
+):
+    asset_id = uuid.uuid4()
+    link = MagicMock(id=uuid.uuid4(), asset_id=asset_id, allow_download=False, permission="view")
+    mock_validate.return_value = link
+
+    mock_get_asset.return_value = _asset(id=asset_id)
+    mock_get_media.return_value = _media_file()
+
+    response = client.get(f"/share/some-token/stream/{asset_id}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["original"] is None
+    mock_presign.assert_not_called()
 
 
 @patch("apps.api.services.playback.generate_presigned_get_url")

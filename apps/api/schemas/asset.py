@@ -107,6 +107,12 @@ class OriginalSource(BaseModel):
     `bitrate_bps` is the file's average, from its size and duration. None when
     the duration is unknown, in which case the client must not treat the
     original as something the connection has been shown to carry.
+
+    `timeline_offset_seconds` is the measured difference between the HLS
+    ladder's clock and the uploaded file's: `ladder_time = original_time +
+    offset`. The player uses it to keep a comment on the same frame when it
+    swaps sources. `audio_codec` is the first audio stream's codec name, or the
+    empty string when the file has no audio.
     """
     url: str
     content_type: str
@@ -115,6 +121,8 @@ class OriginalSource(BaseModel):
     bitrate_bps: Optional[int] = None
     width: Optional[int] = None
     height: Optional[int] = None
+    timeline_offset_seconds: float = 0.0
+    audio_codec: str = ""
 
 class StreamUrlResponse(BaseModel):
     url: str

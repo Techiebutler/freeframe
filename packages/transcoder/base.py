@@ -124,6 +124,14 @@ class TranscodeResult:
     width: Optional[int] = None
     height: Optional[int] = None
     fps: Optional[float] = None
+    # Where the ladder's clock sits relative to the uploaded file's:
+    # `ladder_time = original_time + timeline_offset_seconds`. None when it
+    # could not be measured, which withholds direct playback rather than
+    # risking a comment on the wrong frame.
+    timeline_offset_seconds: Optional[float] = None
+    # The first audio stream's codec name from ffprobe, or the empty string
+    # when the file has no audio. None when never measured.
+    audio_codec: Optional[str] = None
 
 @dataclass
 class VideoMetadata:

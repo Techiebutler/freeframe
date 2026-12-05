@@ -217,7 +217,10 @@ What this deliberately does **not** change:
   a non-member admin gets that file and a 403 for `rendition=original`. To get the master,
   they can add themselves to the project or enable original downloads. The helper is shared with
   share-link downloads and does not grant an admin exception. It also decides who is offered
-  the original for direct playback, so a player never gets a master a download would refuse.
+  the original for direct playback, so a player never gets a master a download would refuse, and a
+  share link's own download switch still applies. Direct playback also needs the timeline offset
+  and audio codec measured at transcode time; a version that predates those measurements keeps
+  the ladder.
 - **A deleted project.** Still 404 for everyone, superadmin included.
 
 **Auditing.** Every path that the Admin role **alone** allowed is logged, reads included: an
