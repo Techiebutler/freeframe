@@ -27,7 +27,10 @@ def pin_psycopg2_driver(url: str) -> str:
     return url
 
 
-engine = create_engine(pin_psycopg2_driver(settings.database_url))
+# pool_pre_ping: test a pooled connection before handing it out, so a connection
+# Postgres has closed (a database restart or failover, an idle timeout on a proxy
+# in between) is replaced instead of failing the first request that draws it.
+engine = create_engine(pin_psycopg2_driver(settings.database_url), pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 class Base(DeclarativeBase):
