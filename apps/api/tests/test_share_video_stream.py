@@ -67,6 +67,10 @@ def test_validate_share_link_video_returns_master_m3u8(
     assert response.status_code == 200
     body = response.json()
     assert body["asset"] is not None
+    # The player gets the original from the stream response, where the link
+    # policy is applied. The validate response must not presign a master on a
+    # public, rate-limited page open that nothing reads it from.
+    assert "original" not in body["asset"]
     stream_url = body["asset"]["stream_url"]
     assert stream_url is not None
 

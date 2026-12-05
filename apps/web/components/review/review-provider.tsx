@@ -137,6 +137,7 @@ export function ReviewProvider({
           updated_at: "",
           deleted_at: null,
           stream_url: streamData?.url,
+          stream_original: streamData?.original ?? null,
           thumbnail_url: streamData?.thumbnail_url,
           latest_version: streamData?.version_id
             ? {
@@ -309,7 +310,13 @@ export function ReviewProvider({
         if (cancelled || !mountedRef.current || !streamData?.url) return;
         streamedVersionRef.current = currentVersionId;
         setAsset((prev) =>
-          prev ? ({ ...prev, stream_url: streamData.url } as AssetResponse) : prev,
+          prev
+            ? ({
+                ...prev,
+                stream_url: streamData.url,
+                stream_original: streamData.original ?? null,
+              } as AssetResponse)
+            : prev,
         );
       })
       .catch(() => {});
