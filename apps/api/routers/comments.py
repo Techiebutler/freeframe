@@ -1083,27 +1083,33 @@ def export_comments(
                     drop_frame=spec.drop_frame and probed_start_tc[-3] == ";",
                 )
 
-    # The asset filter is not redundant: a row filed under another asset with this
-    # version's id (written before guest comments validated version_id) must not
-    # be exported as one of this version's comments.
-    #
-    # Nor is a reply under a deleted comment: the listing hangs a reply under its
-    # parent, so deleting a comment takes everything below it out of the list,
-    # and the export leaves out the same subtree. One recursive query down from
-    # this asset's deleted comments; UNION, so a cycle in bad data ends.
-    under_deleted = (
+    # A version's comments are the threads that begin on it, picked as the
+    # listing picks them: by the root's version, with every reply below it by
+    # `parent_id`, whatever version the reply carries (rows from before replies
+    # took their parent's version can differ). One recursive query down from the
+    # roots, through live comments on this asset only: a deleted comment takes
+    # its subtree with it, and a row filed under another asset (written before
+    # guest comments validated version_id and parent_id) is not this version's.
+    # UNION, so a cycle in bad data ends.
+    threads = (
         select(Comment.id)
-        .where(Comment.asset_id == asset.id, Comment.deleted_at.isnot(None))
-        .cte("under_deleted", recursive=True)
+        .where(
+            Comment.asset_id == asset.id,
+            Comment.version_id == version.id,
+            Comment.parent_id.is_(None),
+            Comment.deleted_at.is_(None),
+        )
+        .cte("export_threads", recursive=True)
     )
-    under_deleted = under_deleted.union(
-        select(Comment.id).where(Comment.parent_id == under_deleted.c.id)
+    threads = threads.union(
+        select(Comment.id).where(
+            Comment.parent_id == threads.c.id,
+            Comment.asset_id == asset.id,
+            Comment.deleted_at.is_(None),
+        )
     )
     comments = db.query(Comment).filter(
-        Comment.asset_id == asset.id,
-        Comment.version_id == version.id,
-        Comment.deleted_at.is_(None),
-        Comment.id.notin_(select(under_deleted.c.id)),
+        Comment.id.in_(select(threads.c.id)),
     ).order_by(Comment.created_at.asc()).all()
 
     user_ids = {c.author_id for c in comments if c.author_id}
@@ -1304,8 +1310,8 @@ def guest_comment(
     version_id = body.version_id
     # A supplied version has to belong to the asset the link resolved, not merely
     # exist. Without the check the id was written straight through, and the export
-    # selects a version's comments by version_id, so a comment filed here could
-    # surface in another asset's export.
+    # starts a version's threads from the comments filed under its id, so a
+    # comment filed here could surface in another asset's export.
     if version_id:
         owned = db.query(AssetVersion).filter(
             AssetVersion.id == version_id, AssetVersion.asset_id == asset.id,
