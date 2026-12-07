@@ -8,7 +8,8 @@ against a real Postgres through the real app, is what was left:
     it is a hard delete, so it would not have come back;
   * `/me/assets?filter=mentioned` counts no mention in a comment the listing no
     longer shows, and still counts one in a reply the listing shows, whatever
-    the reply's own version, and beside a hidden one;
+    the reply's own version, and beside a hidden one; it decides that in one
+    query, whatever the number of mentions;
   * the unused comment deep-link route is gone.
 """
 import uuid
@@ -17,6 +18,8 @@ import pytest
 
 from apps.api.tests.test_share_links_trashed_content import _auth, client, db  # noqa: F401  (fixtures)
 from apps.api.tests.test_delete_a_version import _delete, _restore, _top_comment, w  # noqa: F401  (fixture)
+from apps.api.tests.test_comment_reach import _count_queries, _user
+from apps.api.tests.test_share_links_trashed_content import _trash_project
 
 
 def _answer(r):
@@ -57,12 +60,17 @@ def test_a_verdict_on_a_deleted_version_answers_as_an_unknown_id_and_comes_back(
     assert on_v2.id not in [a[0] for a in _approvals(db, w)]
 
 
-@pytest.mark.parametrize("who", ["viewer", "outsider", "reviewer"])
+@pytest.mark.parametrize("who", ["viewer", "outsider", "reviewer", "admin"])
 def test_a_verdict_on_a_deleted_version_answers_anyone_as_an_unknown_id(client, db, w, who):
+    """The instance admin passes the editor check as an owner and so reaches the
+    lookup itself. The viewer, the reviewer and the outsider are refused by that
+    check, ahead of the lookup: for them this pins the order, so a refusal cannot
+    tell whether the id exists."""
     on_v2 = _approval_on(db, w, w.v2)
     assert _delete(client, w, w.v2).status_code == 200
     before = _approvals(db, w)
-    headers = _auth(getattr(w, who))
+    user = _user(db, "admin", is_superadmin=True) if who == "admin" else getattr(w, who)
+    headers = _auth(user)
 
     on_hidden = client.delete(f"/assets/{w.A.id}/verdicts/{on_v2.id}", headers=headers)
     on_unknown = client.delete(f"/assets/{w.A.id}/verdicts/{uuid.uuid4()}", headers=headers)
@@ -182,6 +190,165 @@ def test_a_listed_mention_keeps_its_asset_beside_a_hidden_one(client, db, w, hid
     assert _delete(client, w, w.v2).status_code == 200
 
     assert _mentioned(client, w) == sorted([str(w.A.id), str(w.B.id)])
+
+
+def test_my_mentions_leave_out_someone_elses(client, db, w):
+    from apps.api.models.activity import Mention
+
+    db.add(Mention(comment_id=_top_comment(db, w.v1).id, mentioned_user_id=w.editor.id)); db.flush()
+    _mention_on_b(db, w)
+
+    assert _mentioned(client, w) == [str(w.B.id)]
+
+
+def test_my_mentions_keep_one_two_replies_down(client, db, w):
+    """root on v1 <- a reply with no mention <- a reply with one: the walk goes up
+    through every comment above the mention, not only through mentioned ones."""
+    from apps.api.models.activity import Mention
+    from apps.api.models.comment import Comment
+
+    middle = Comment(asset_id=w.A.id, version_id=w.v1.id, parent_id=_top_comment(db, w.v1).id,
+                     author_id=w.owner.id, body="a reply")
+    db.add(middle); db.flush()
+    reply = Comment(asset_id=w.A.id, version_id=w.v1.id, parent_id=middle.id,
+                    author_id=w.owner.id, body="@viewer, below it")
+    db.add(reply); db.flush()
+    db.add(Mention(comment_id=reply.id, mentioned_user_id=w.viewer.id)); db.flush()
+
+    assert _mentioned(client, w) == [str(w.A.id)]
+
+
+def test_my_mentions_leave_out_a_deleted_comment(client, db, w):
+    from apps.api.models.activity import Mention
+
+    db.add(Mention(comment_id=_top_comment(db, w.v1).id, mentioned_user_id=w.viewer.id)); db.flush()
+    _mention_on_b(db, w)
+    assert _mentioned(client, w) == sorted([str(w.A.id), str(w.B.id)])
+
+    assert client.delete(f"/comments/{_top_comment(db, w.v1).id}", headers=_auth(w.owner)).status_code == 204
+
+    assert _mentioned(client, w) == [str(w.B.id)]
+
+
+def _through_b(db, w):
+    """root on A <- middle on B <- reply on A: the listing of A hangs a reply only
+    under a parent on A, so it never reaches the reply."""
+    from apps.api.models.comment import Comment
+
+    middle = Comment(asset_id=w.B.id, version_id=w.b1.id, parent_id=_top_comment(db, w.v1).id,
+                     author_id=w.owner.id, body="middle on B")
+    db.add(middle); db.flush()
+    reply = Comment(asset_id=w.A.id, version_id=w.v1.id, parent_id=middle.id,
+                    author_id=w.owner.id, body="@viewer, under B")
+    db.add(reply); db.flush()
+    return reply
+
+
+def _rooted_on_b(db, w):
+    """A reply on A under a root on A filed with B's version, a row written before
+    `version_id` was checked against the asset. No version of A begins its thread."""
+    from apps.api.models.comment import Comment
+
+    root = Comment(asset_id=w.A.id, version_id=w.b1.id, author_id=w.owner.id, body="on B's version")
+    db.add(root); db.flush()
+    reply = Comment(asset_id=w.A.id, version_id=w.v1.id, parent_id=root.id,
+                    author_id=w.owner.id, body="@viewer, under it")
+    db.add(reply); db.flush()
+    return reply
+
+
+@pytest.mark.parametrize("hidden", [_through_b, _rooted_on_b], ids=["through-b", "rooted-on-b"])
+def test_my_mentions_leave_out_a_thread_that_leaves_the_asset(client, db, w, hidden):
+    from apps.api.models.activity import Mention
+
+    db.add(Mention(comment_id=hidden(db, w).id, mentioned_user_id=w.viewer.id)); db.flush()
+
+    assert _mentioned(client, w) == []
+
+
+def test_my_mentions_end_on_a_parent_cycle(client, db, w):
+    """No route can write one, but the walk up the thread must still end if one
+    is ever there; a statement timeout turns a walk that never ends into a
+    failure instead of a hang."""
+    from sqlalchemy import text
+
+    from apps.api.models.activity import Mention
+    from apps.api.models.comment import Comment
+
+    db.execute(text("SET LOCAL statement_timeout = '3s'"))
+    first = Comment(asset_id=w.A.id, version_id=w.v1.id, author_id=w.owner.id, body="@viewer, one")
+    db.add(first); db.flush()
+    second = Comment(asset_id=w.A.id, version_id=w.v1.id, parent_id=first.id,
+                     author_id=w.owner.id, body="two")
+    db.add(second); db.flush()
+    first.parent_id = second.id
+    db.add(Mention(comment_id=first.id, mentioned_user_id=w.viewer.id)); db.flush()
+    _mention_on_b(db, w)
+
+    assert _mentioned(client, w) == [str(w.B.id)]
+
+
+def test_my_mentions_leave_out_a_trashed_project(client, db, w):
+    from apps.api.models.activity import Mention
+
+    db.add(Mention(comment_id=_top_comment(db, w.v1).id, mentioned_user_id=w.viewer.id)); db.flush()
+    assert _mentioned(client, w) == [str(w.A.id)]
+
+    _trash_project(client, db, w)
+
+    assert _mentioned(client, w) == []
+
+
+def _mentioned_assets(db, w, project, count):
+    """`count` assets in `project`, each with three mentions of the viewer: a
+    comment, a reply to it, and a comment on a deleted version."""
+    from datetime import datetime, timezone
+
+    from apps.api.models.activity import Mention
+    from apps.api.models.asset import Asset, AssetType, AssetVersion, ProcessingStatus
+    from apps.api.models.comment import Comment
+
+    for i in range(count):
+        a = Asset(project_id=project.id, name=f"M{i}", asset_type=AssetType.video,
+                  created_by=w.owner.id, last_version_number=2)
+        db.add(a); db.flush()
+        live, gone = (AssetVersion(asset_id=a.id, version_number=n, created_by=w.owner.id,
+                                   processing_status=ProcessingStatus.ready) for n in (1, 2))
+        gone.deleted_at = datetime.now(timezone.utc)
+        db.add_all([live, gone]); db.flush()
+        root = Comment(asset_id=a.id, version_id=live.id, author_id=w.owner.id, body="@viewer")
+        hidden = Comment(asset_id=a.id, version_id=gone.id, author_id=w.owner.id, body="@viewer")
+        db.add_all([root, hidden]); db.flush()
+        reply = Comment(asset_id=a.id, version_id=live.id, parent_id=root.id,
+                        author_id=w.owner.id, body="@viewer")
+        db.add(reply); db.flush()
+        db.add_all([Mention(comment_id=c.id, mentioned_user_id=w.viewer.id) for c in (root, reply, hidden)])
+    db.flush()
+
+
+def test_my_mentions_cost_the_same_however_many_assets_they_name(client, db, w):
+    """Which mentions count is decided in one query over all of them, so Mentioned
+    sends the same statements for one mentioned asset as for forty, and for
+    mentions in projects the user cannot open. Walking each mention's thread
+    from Python cost a few statements per mentioned asset on every load."""
+    from apps.api.models.project import Project, ProjectType
+
+    def cost():
+        with _count_queries(db) as c:
+            r = client.get("/me/assets?filter=mentioned&limit=100", headers=_auth(w.viewer))
+        assert r.status_code == 200, r.text
+        return c.n, len(r.json())
+
+    _mentioned_assets(db, w, w.project, 1)
+    before, listed = cost()
+    assert listed == 1
+
+    _mentioned_assets(db, w, w.project, 40)
+    elsewhere = Project(name="Q", project_type=ProjectType.team, created_by=w.owner.id)
+    db.add(elsewhere); db.flush()
+    _mentioned_assets(db, w, elsewhere, 40)
+
+    assert cost() == (before, 41)
 
 
 # ── deep link ────────────────────────────────────────────────────────────────
