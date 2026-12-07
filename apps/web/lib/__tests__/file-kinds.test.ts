@@ -1,0 +1,117 @@
+/**
+ * Which icon a file that is not media gets: its kind, from its extension
+ * first and its MIME type second.
+ */
+import { describe, it, expect } from 'vitest'
+
+import {
+  assetFileHint, assetFileKind, assetTypeLabel, fileExtension, fileKindFor, FILE_KIND_LABELS,
+  type FileKind,
+} from '../file-kinds'
+
+describe('fileExtension', () => {
+  it('is the last extension, lower case and without its dot', () => {
+    expect(fileExtension('Brief.ZIP')).toBe('zip')
+    expect(fileExtension('archive.tar.gz')).toBe('gz')
+    expect(fileExtension('Q3 Budget (final).xlsx')).toBe('xlsx')
+  })
+
+  it('takes a bare extension, which is all a share link sends', () => {
+    expect(fileExtension('zip')).toBe('zip')
+    expect(fileExtension('.zip')).toBe('zip')
+  })
+
+  it('is empty for a name without one', () => {
+    expect(fileExtension('a name with no extension')).toBe('')
+    expect(fileExtension('')).toBe('')
+    expect(fileExtension(null)).toBe('')
+    expect(fileExtension(undefined)).toBe('')
+  })
+})
+
+describe('fileKindFor', () => {
+  it.each<[string, FileKind]>([
+    ['contract.pdf', 'pdf'],
+    ['notes.docx', 'document'],
+    ['budget.xlsx', 'spreadsheet'],
+    ['shots.csv', 'spreadsheet'],
+    ['pitch.pptx', 'presentation'],
+    ['pitch.key', 'presentation'],
+    ['readme.txt', 'text'],
+    ['rushes.zip', 'archive'],
+    ['rushes.7z', 'archive'],
+    ['rushes.tar.gz', 'archive'],
+    ['timeline.json', 'code'],
+    ['Inter.woff2', 'font'],
+    ['poster.psd', 'design'],
+    ['logo.svg', 'design'],
+    ['cut.prproj', 'project'],
+    ['grade.cube', 'project'],
+    ['captions.srt', 'subtitle'],
+    ['captions.vtt', 'subtitle'],
+  ])('%s is %s', (name, kind) => {
+    expect(fileKindFor(name)).toBe(kind)
+  })
+
+  it('goes by the extension whatever its case', () => {
+    expect(fileKindFor('RUSHES.ZIP')).toBe('archive')
+  })
+
+  it('goes by the extension before the MIME type', () => {
+    // What a browser reports for most of these is no evidence at all.
+    expect(fileKindFor('cut.prproj', 'application/octet-stream')).toBe('project')
+    expect(fileKindFor('rushes.zip', 'text/plain')).toBe('archive')
+  })
+
+  it('falls back to the MIME type for an extension it does not know', () => {
+    expect(fileKindFor('download', 'application/pdf')).toBe('pdf')
+    expect(fileKindFor('thing.bin', 'application/zip')).toBe('archive')
+    expect(fileKindFor(null, 'font/woff2')).toBe('font')
+    expect(fileKindFor(null, 'text/markdown')).toBe('text')
+    expect(fileKindFor(null, 'IMAGE/SVG+XML')).toBe('design')
+  })
+
+  it('is generic when nothing says otherwise', () => {
+    expect(fileKindFor('thing.xyz', 'application/octet-stream')).toBe('generic')
+    expect(fileKindFor(null, null)).toBe('generic')
+    expect(fileKindFor()).toBe('generic')
+  })
+
+  it('has a label for every kind', () => {
+    for (const label of Object.values(FILE_KIND_LABELS)) expect(label).not.toBe('')
+  })
+})
+
+describe('an asset\'s file', () => {
+  const teamAsset = {
+    asset_type: 'file',
+    latest_version: { files: [{ original_filename: 'rushes.zip', mime_type: 'application/zip' }] },
+  }
+
+  it('is read from the latest version in a team listing', () => {
+    expect(assetFileHint(teamAsset)).toEqual({ name: 'rushes.zip', mimeType: 'application/zip' })
+    expect(assetFileKind(teamAsset)).toBe('archive')
+  })
+
+  it('is read from the extension in a share listing', () => {
+    expect(assetFileKind({ asset_type: 'file', file_extension: 'pdf' })).toBe('pdf')
+  })
+
+  it('is generic for an asset that carries neither', () => {
+    expect(assetFileKind({ asset_type: 'file' })).toBe('generic')
+    expect(assetFileKind({ asset_type: 'file', latest_version: null, file_extension: null })).toBe('generic')
+  })
+})
+
+describe('assetTypeLabel', () => {
+  it('names a file that is not media by its kind', () => {
+    expect(assetTypeLabel({ asset_type: 'file', file_extension: 'zip' })).toBe('Archive')
+    expect(assetTypeLabel({ asset_type: 'file', file_extension: 'pdf' })).toBe('PDF')
+    expect(assetTypeLabel({ asset_type: 'file' })).toBe('File')
+  })
+
+  it('names media by its type, as before', () => {
+    expect(assetTypeLabel({ asset_type: 'video' })).toBe('Video')
+    expect(assetTypeLabel({ asset_type: 'image_carousel' })).toBe('Image carousel')
+  })
+})

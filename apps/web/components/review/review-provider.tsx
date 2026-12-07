@@ -138,6 +138,9 @@ export function ReviewProvider({
           deleted_at: null,
           stream_url: streamData?.url,
           thumbnail_url: streamData?.thumbnail_url,
+          // Only for a file that is not media: what its icon and size line read.
+          file_extension: streamData?.file_extension ?? null,
+          file_size: streamData?.file_size ?? null,
           latest_version: streamData?.version_id
             ? {
                 id: streamData.version_id,
@@ -306,7 +309,22 @@ export function ReviewProvider({
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((streamData) => {
-        if (cancelled || !mountedRef.current || !streamData?.url) return;
+        if (cancelled || !mountedRef.current || !streamData) return;
+        if (streamData.asset_type === "file") {
+          // No stream to switch: only what the file view reads changes.
+          streamedVersionRef.current = currentVersionId;
+          setAsset((prev) =>
+            prev
+              ? ({
+                  ...prev,
+                  file_extension: streamData.file_extension ?? null,
+                  file_size: streamData.file_size ?? null,
+                } as AssetResponse)
+              : prev,
+          );
+          return;
+        }
+        if (!streamData.url) return;
         streamedVersionRef.current = currentVersionId;
         setAsset((prev) =>
           prev ? ({ ...prev, stream_url: streamData.url } as AssetResponse) : prev,

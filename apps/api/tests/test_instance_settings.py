@@ -115,7 +115,11 @@ def test_get_settings_member(client, auth_headers, mock_db, test_user, monkeypat
     monkeypatch.setattr(storage_service, "instance_storage_used_bytes", lambda db: 100)
     r = client.get("/instance/settings", headers=auth_headers)
     assert r.status_code == 200
-    assert r.json() == {"storage_limit_bytes": 8000, "storage_used_bytes": 100}
+    # A member also learns whether files that are not media may be uploaded
+    # (the web client filters a drop by it); nothing admin-only comes along.
+    assert r.json() == {
+        "storage_limit_bytes": 8000, "storage_used_bytes": 100, "allow_non_media_uploads": False,
+    }
 
 
 def test_get_settings_no_row_is_read_only_and_unlimited(client, auth_headers, mock_db, test_user, monkeypatch):
@@ -125,7 +129,9 @@ def test_get_settings_no_row_is_read_only_and_unlimited(client, auth_headers, mo
     monkeypatch.setattr(storage_service, "instance_storage_used_bytes", lambda db: 100)
     r = client.get("/instance/settings", headers=auth_headers)
     assert r.status_code == 200
-    assert r.json() == {"storage_limit_bytes": 0, "storage_used_bytes": 100}
+    assert r.json() == {
+        "storage_limit_bytes": 0, "storage_used_bytes": 100, "allow_non_media_uploads": False,
+    }
     mock_db.add.assert_not_called()
     mock_db.commit.assert_not_called()
 

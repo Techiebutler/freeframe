@@ -45,6 +45,9 @@ import {
 import Link from 'next/link'
 import { cn, formatTimecode } from '@/lib/utils'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
+import { FileViewer } from '@/components/review/file-viewer'
+import { downloadAsset } from '@/lib/asset-download'
+import { assetTypeLabel } from '@/lib/file-kinds'
 import { usePageTitle } from '@/hooks/use-page-title'
 import type { Project, AssetResponse, ProjectMember, FolderTreeNode, ProjectRole } from '@/types'
 
@@ -488,6 +491,24 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             />
           </div>
         )
+      case 'file': {
+        // Nothing to play or draw on: the file is shown by its kind and name,
+        // and downloaded. The version on screen is the one downloaded.
+        const file = (currentVersion as { files?: Array<{ original_filename?: string; mime_type?: string; file_size_bytes?: number }> }).files?.[0]
+        return (
+          <FileViewer
+            name={file?.original_filename ?? asset.name}
+            fileName={file?.original_filename}
+            mimeType={file?.mime_type}
+            sizeBytes={file?.file_size_bytes}
+            onDownload={() =>
+              downloadAsset(asset.id, undefined, false, currentVersion.id).catch(() => {
+                toast.error('Download failed')
+              })
+            }
+          />
+        )
+      }
       default:
         return null
     }
@@ -560,7 +581,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-text-tertiary">Type</span>
-          <span className="text-xs text-text-primary capitalize">{asset.asset_type.replace('_', ' ')}</span>
+          <span className="text-xs text-text-primary">{assetTypeLabel(asset)}</span>
         </div>
         {currentVersion && (
           <div className="flex items-center justify-between">

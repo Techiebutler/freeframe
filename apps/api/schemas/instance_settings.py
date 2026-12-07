@@ -26,6 +26,9 @@ class InstanceSettingsUpdate(BaseModel):
     # Lets share-link visitors, public-project visitors and direct shares download
     # originals. Project members always can.
     allow_original_downloads: bool | None = None
+    # Lets people upload files that are not media. They are stored and
+    # downloaded as uploaded; only media types go to the transcoder.
+    allow_non_media_uploads: bool | None = None
     # How hard review streams are compressed, 1 (highest quality) to 5
     # (smallest files). Unlike every other field here, an explicit null means
     # something: clear the stored level and follow `TRANSCODER_CRF_OFFSET`
@@ -74,6 +77,9 @@ class InstanceSettingsResponse(BaseModel):
     # fields are left None for members rather than dumping the row.
     storage_limit_bytes: int
     storage_used_bytes: int
+    # For every member, not only admins: the web client reads it to decide
+    # which files a drop or a pick sends. The server checks every upload again.
+    allow_non_media_uploads: bool = False
     # Admin only.
     upload_part_size_bytes: int | None = None
     allow_original_downloads: bool | None = None

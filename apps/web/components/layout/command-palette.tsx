@@ -1,5 +1,6 @@
 "use client";
 
+import { AssetTypeIcon } from "@/components/shared/file-type-icon";
 import * as React from "react";
 import { Command } from "cmdk";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -301,7 +302,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                           />
                         ) : (
                           <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-bg-tertiary">
-                            <Icon className="h-3 w-3 text-text-tertiary" />
+                            {asset.asset_type === "file" ? (
+                              <AssetTypeIcon asset={asset} className="h-3 w-3 text-text-tertiary" />
+                            ) : (
+                              <Icon className="h-3 w-3 text-text-tertiary" />
+                            )}
                           </div>
                         )}
                         <div className="flex-1 min-w-0">

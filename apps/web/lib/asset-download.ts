@@ -10,12 +10,14 @@ export function fetchAssetDownloadOptions(assetId: string): Promise<DownloadOpti
  * Download an asset. `rendition` is an id from fetchAssetDownloadOptions;
  * left out, the server serves the transcode where there is one. `preferOriginal`
  * (bulk downloads) asks for the original when the instance allows originals.
+ * `versionId` is the version to download; left out, the one the asset shows.
  */
 export async function downloadAsset(
-  assetId: string, rendition?: string, preferOriginal = false,
+  assetId: string, rendition?: string, preferOriginal = false, versionId?: string,
 ): Promise<void> {
   let query = rendition ? `&rendition=${encodeURIComponent(rendition)}` : ''
   if (preferOriginal) query += '&prefer_original=true'
+  if (versionId) query += `&version_id=${encodeURIComponent(versionId)}`
   const data = await api.get<{ url: string }>(`/assets/${assetId}/stream?download=true${query}`)
   if (!data?.url) return
   // An iframe rather than navigation, so several downloads in a row (bulk)

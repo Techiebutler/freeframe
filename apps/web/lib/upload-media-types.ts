@@ -7,13 +7,18 @@
  * server, and the Uploads panel says how many were left out in one line.
  * Hidden and system files are left out without a word.
  *
- * `ALLOWED_MIME_TYPES` mirrors the set `/upload/initiate` checks
+ * Where the instance allows files that are not media (Instance Settings,
+ * "Allow non-media file types"), the rest are uploaded too, as plain files
+ * the server stores and never transcodes. Hidden and system files are still
+ * left out.
+ *
+ * `ALLOWED_MIME_TYPES` mirrors the set of media types `/upload/initiate` checks
  * (`apps/api/schemas/upload.py`); `upload-media-types-match-server.test.ts`
  * reads that file and fails when the two differ.
  */
 import type { DropFile } from '@/lib/upload-folder-walk'
 
-/** Every type `/upload/initiate` accepts, aliases included. */
+/** Every media type `/upload/initiate` accepts, aliases included. */
 export const ALLOWED_MIME_TYPES: readonly string[] = [
   // Images
   'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/tiff', 'image/gif',
@@ -88,6 +93,23 @@ export function uploadMimeFor(name: string, type: string): string | null {
   return TYPE_BY_EXTENSION[extensionOf(name)] ?? null
 }
 
+/** What a file that is not media is sent as when the browser names no type
+ *  for it. The server records the same for a type it cannot read. */
+export const UNKNOWN_FILE_TYPE = 'application/octet-stream'
+
+/** Whether a file sent as this type is media: the server makes an image,
+ *  audio or video asset of it and transcodes it. Anything else is stored as
+ *  it is, and is ready the moment its upload completes. */
+export function isMediaType(mimeType: string): boolean {
+  return ALLOWED.has(mimeType)
+}
+
+/** The type a file that is not media is sent as: the browser's own, or
+ *  `application/octet-stream` when it has none. */
+export function nonMediaMimeFor(type: string): string {
+  return type || UNKNOWN_FILE_TYPE
+}
+
 /** System files that are not dotfiles, compared without case. `icon\r` is the
  *  file macOS keeps a folder's custom icon in. */
 const SYSTEM_FILES = new Set(['thumbs.db', 'desktop.ini', 'icon\r'])
@@ -150,8 +172,11 @@ export interface DropPlan {
  * Hidden and system files, and anything inside a hidden folder, are left out
  * and not counted. The folder that was dropped or picked (`dirs[0]`) is never
  * treated as hidden: the person chose it, whatever it is called.
+ *
+ * With `allowNonMedia` (the instance setting) a file that is not media is
+ * uploaded as it is and nothing is skipped for its type.
  */
-export function planDrop(files: DropFile[]): DropPlan {
+export function planDrop(files: DropFile[], { allowNonMedia = false }: { allowNonMedia?: boolean } = {}): DropPlan {
   const upload: PlannedFile[] = []
   const extensions = new Map<string, number>()
   let skipped = 0
@@ -160,6 +185,7 @@ export function planDrop(files: DropFile[]): DropPlan {
   for (const f of files) {
     if (isHiddenFile(f.file.name) || f.dirs.slice(1).some(isHiddenFolder)) continue
     const mimeType = uploadMimeFor(f.file.name, f.file.type)
+      ?? (allowNonMedia ? nonMediaMimeFor(f.file.type) : null)
     if (mimeType === null) {
       skipped++
       const ext = extensionOf(f.file.name)

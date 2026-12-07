@@ -1,4 +1,5 @@
 import logging
+import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -183,6 +184,19 @@ def _get_latest_media_file(db: Session, asset_id: uuid.UUID) -> Optional[MediaFi
     return db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
 
 
+def _file_extension(asset, media_file: Optional[MediaFile]) -> Optional[str]:
+    """The extension a file that is not media was uploaded with, lower case
+    and without the dot, for its icon. None for media, and for a file with no
+    extension. A guest gets this much of the name and no more."""
+    if media_file is None or asset.asset_type != AssetType.file:
+        return None
+    name = media_file.original_filename
+    if not isinstance(name, str):
+        return None
+    ext = os.path.splitext(name)[1].lstrip(".").lower()
+    return ext[:16] or None
+
+
 def _latest_version_comment_count(db: Session, asset_id: uuid.UUID) -> int:
     """Count public comments rendered in the asset's share-grid preview."""
     version = db.query(AssetVersion).filter(
@@ -365,7 +379,9 @@ def _build_share_validate_response(
             thumbnail_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
         # Get stream URL
         stream_url = None
-        if media_file:
+        # A file that is not media has no stream: it is downloaded, never
+        # opened from storage in the page (see routers/assets.py).
+        if media_file and asset.asset_type != AssetType.file:
             if media_file.s3_key_processed:
                 if asset.asset_type == AssetType.video:
                     # Route through /stream/hls so S3 can stay private (#51)
@@ -1520,6 +1536,7 @@ def get_folder_share_assets(
                     thumbnail_url=thumbnail_url, created_at=a.created_at.isoformat() if a.created_at else "",
                     file_size=mf.file_size_bytes if mf else None,
                     duration_seconds=mf.duration_seconds if mf else None,
+                    file_extension=_file_extension(a, mf),
                     comment_count=comment_count,
                     version_count=(_ready_version_count(db, a.id) if link.show_versions else 1),
                 ))
@@ -1639,6 +1656,7 @@ def get_folder_share_assets(
             thumbnail_url=thumbnail_url,
             file_size=file_size,
             duration_seconds=duration_seconds,
+            file_extension=_file_extension(asset, media_file),
             comment_count=comment_count,
             version_count=(_ready_version_count(db, asset.id) if link.show_versions else 1),
             created_by_name=creator.name if creator else None,
@@ -1770,6 +1788,11 @@ def get_share_stream_url(
         # Route through /stream/hls so S3 can stay private (#51)
         hls_token = create_hls_token(media_file.s3_key_processed)
         url = f"/stream/hls/master.m3u8?token={hls_token}"
+    elif asset.asset_type == AssetType.file:
+        # Nothing to play, and the object is never handed out to be opened in
+        # a page (see routers/assets.py). The review screen shows the file's
+        # name and icon, and a download is the only way to its bytes.
+        url = None
     else:
         url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
 
@@ -1796,6 +1819,9 @@ def get_share_stream_url(
         "version_id": str(media_file.version_id) if media_file.version_id else None,
         "thumbnail_url": thumb_url,
         "duration_seconds": media_file.duration_seconds,
+        # Only for a file that is not media, for its icon and its size line.
+        "file_extension": _file_extension(asset, media_file),
+        "file_size": media_file.file_size_bytes if asset.asset_type == AssetType.file else None,
     }
 
 

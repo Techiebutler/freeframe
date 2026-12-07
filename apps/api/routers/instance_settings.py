@@ -63,6 +63,7 @@ def _build_response(db: Session, row: InstanceSettings | None, user: User) -> In
     return InstanceSettingsResponse(
         storage_limit_bytes=row.storage_limit_bytes if row else 0,
         storage_used_bytes=storage_service.instance_storage_used_bytes(db),
+        allow_non_media_uploads=row.allow_non_media_uploads is True if row else False,
         upload_part_size_bytes=(
             (row.upload_part_size_bytes if row else 0) if user.is_superadmin else None
         ),
@@ -89,7 +90,8 @@ def get_instance_settings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Any authenticated member: instance storage limit + current usage. Admins
+    """Any authenticated member: instance storage limit, current usage, and
+    whether files that are not media may be uploaded. Admins
     also get the upload part size and whether outsiders may download originals.
 
     Read-only: does not create the settings row. Defaults to unlimited (0) and
@@ -113,6 +115,8 @@ def update_instance_settings(
         row.upload_part_size_bytes = body.upload_part_size_bytes
     if body.allow_original_downloads is not None:
         row.allow_original_downloads = body.allow_original_downloads
+    if body.allow_non_media_uploads is not None:
+        row.allow_non_media_uploads = body.allow_non_media_uploads
     # Presence of the key, not `is not None`, and only for this field: null is
     # a real instruction here ("go back to following TRANSCODER_CRF_OFFSET"),
     # which is why the column is nullable. Without it the setting is a one-way

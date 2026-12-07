@@ -280,7 +280,9 @@ export function CommentInput({
     return () => document.removeEventListener("mousedown", handleClick);
   }, [visDropdownOpen, emojiOpen]);
 
-  const canAnnotate = assetType !== "audio" && !disableAnnotations;
+  // Nothing to draw on: audio has no picture, and a file that is not media
+  // has no preview at all.
+  const canAnnotate = assetType !== "audio" && assetType !== "file" && !disableAnnotations;
   const hasTimecode = assetType === "video" || assetType === "audio";
 
   function displayTime(seconds: number): string {

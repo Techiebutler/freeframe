@@ -765,6 +765,8 @@ Uploads wait in a queue. Files dropped or picked together start in the order the
 
 Who may download originals is also set in the app: **Settings → Instance → Instance settings → Downloads**. *Transcode only* (the default) gives share-link visitors, visitors to a public project and people an asset is shared with directly the transcode (a video's MP4, an audio file's MP3, an image's WebP), as earlier releases did; a video with no MP4 still downloads its original. *Original or transcode* lets them pick the original too. Project members can always pick the original one asset at a time. Bulk downloads (a selection on the project page, Download All on a share link) follow this setting for everyone: originals when it is on, transcodes when it is off. Camera masters can be many times the size of the transcode, so turning it on can raise storage egress considerably.
 
+Which files can be uploaded is set in the app too: **Settings → Instance → Instance settings → File types**. With *Allow non-media file types* off (the default), only images, audio and video upload, as in earlier releases. With it on, any file uploads. Only images, audio and video are transcoded; every other file is stored as uploaded and counts toward the storage limit at its full size, has no preview, and is downloaded to be opened. FreeFrame does not scan uploads, so turn this on only where you trust the people who can upload, and tell reviewers to treat a downloaded file as they would an email attachment. Such a file is stored under the content type `application/octet-stream` and is served only as a download, never opened in the browser from storage. Turning the setting off stops new uploads of such files and keeps the ones already uploaded.
+
 ---
 
 ## Scaling

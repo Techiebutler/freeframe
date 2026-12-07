@@ -52,6 +52,15 @@ def process_asset(self, asset_id: str, version_id: str):
             _notify_webhook("transcode_failed", asset_id, version_id)
             return
 
+        if asset.asset_type == AssetType.file:
+            # A file that is not media is never transcoded: /upload/complete
+            # marks it ready and does not dispatch it. One that arrives here
+            # anyway (a requeue, a manual dispatch) is finished the same way,
+            # without a read of the source and without an output prefix.
+            version.processing_status = ProcessingStatus.ready
+            db.commit()
+            return
+
         # Reset to processing status before each attempt, and mark when the
         # attempt started: the stuck-processing sweep ages the version from
         # this, so a retry chain still running is not taken for a stuck one.

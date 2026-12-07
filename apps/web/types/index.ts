@@ -1,6 +1,7 @@
 // ─── Enums ───────────────────────────────────────────────────────────────────
 
-export type AssetType = "image" | "image_carousel" | "audio" | "video";
+/** `file` is anything that is not media: stored and downloaded, never transcoded. */
+export type AssetType = "image" | "image_carousel" | "audio" | "video" | "file";
 
 export type AssetStatus = "draft" | "in_review" | "approved" | "rejected" | "archived";
 
@@ -63,6 +64,11 @@ export interface User {
 export interface InstanceSettings {
   storage_limit_bytes: number;
   storage_used_bytes: number;
+  /**
+   * For every member. Whether files that are not media may be uploaded; they
+   * are stored and downloaded as uploaded, and only media is transcoded.
+   */
+  allow_non_media_uploads?: boolean;
   /** Admins only. 0 sizes upload parts from each file; anything else is fixed. */
   upload_part_size_bytes?: number;
   /** Admins only. Whether people outside a project may download originals. */
@@ -535,6 +541,8 @@ export interface FolderShareAssetItem {
   thumbnail_url: string | null
   file_size: number | null
   duration_seconds: number | null
+  /** Only for a file that is not media: its extension, lower case, no dot. */
+  file_extension?: string | null
   comment_count: number
   version_count?: number
   created_by_name: string | null

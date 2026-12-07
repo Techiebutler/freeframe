@@ -1,5 +1,8 @@
 'use client'
 
+import { FileTypeIcon } from '@/components/shared/file-type-icon'
+import { fileKindFor } from '@/lib/file-kinds'
+import { isMediaType } from '@/lib/upload-media-types'
 import * as React from 'react'
 import {
   X,
@@ -29,7 +32,12 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function getFileIcon(fileType: string) {
+function getFileIcon(fileType: string, fileName?: string) {
+  // A file that is not media gets the icon of its kind, whatever family the
+  // browser filed it under (an SVG and a PSD are "image/").
+  if (!isMediaType(fileType) && fileKindFor(fileName, fileType) !== 'generic') {
+    return <FileTypeIcon kind={fileKindFor(fileName, fileType)} className="h-5 w-5" />
+  }
   if (fileType.startsWith('video/')) return <Film className="h-5 w-5" />
   if (fileType.startsWith('audio/')) return <Music className="h-5 w-5" />
   if (fileType.startsWith('image/')) return <ImageIcon className="h-5 w-5" />
@@ -494,7 +502,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
     >
       {/* Icon */}
       <div className="h-10 w-10 shrink-0 rounded-md bg-bg-tertiary flex items-center justify-center text-text-tertiary overflow-hidden">
-        {getFileIcon(upload.fileType)}
+        {getFileIcon(upload.fileType, upload.fileName)}
       </div>
 
       {/* Info */}
@@ -610,7 +618,10 @@ function UploadRow({ upload }: { upload: UploadFile }) {
                 <input
                   ref={filePicker}
                   type="file"
-                  accept={upload.fileType || undefined}
+                  /* Only a media type narrows the picker. A file that is not
+                     media is often typed "application/octet-stream", which
+                     would grey out the very file being looked for. */
+                  accept={isMediaType(upload.fileType) ? upload.fileType : undefined}
                   className="hidden"
                   onChange={onPicked}
                 />

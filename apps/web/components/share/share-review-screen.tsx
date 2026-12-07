@@ -21,6 +21,7 @@ import { formatTimecode } from '@/lib/utils'
 import type { SharePermission } from '@/types'
 import { fetchShareDownloadOptions, handleDownload } from './share-download'
 import { DownloadMenu } from '@/components/shared/download-menu'
+import { FileViewer } from '@/components/review/file-viewer'
 import { ShareBrandMark } from './share-brand-mark'
 import { VERDICT_ROW_CLASS } from '@/components/review/verdict-controls'
 import { bootstrapSession } from '@/lib/auth'
@@ -463,6 +464,19 @@ function ShareReviewInner({
                 }
               />
             </div>
+          ) : asset.asset_type === 'file' && versionReady ? (
+            // No preview and no stream: the kind, the name, and a download
+            // where the link allows one.
+            <FileViewer
+              name={asset.name}
+              fileName={(asset as any).file_extension}
+              sizeBytes={(asset as any).file_size}
+              onDownload={
+                allowDownload
+                  ? () => handleDownload(token, asset.id, shareSession, undefined, downloadVersionId)
+                  : undefined
+              }
+            />
           ) : (
             <div className="flex-1 flex items-center justify-center">
               <Loader2 className="h-8 w-8 animate-spin text-text-tertiary" />

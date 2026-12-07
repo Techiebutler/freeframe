@@ -1,5 +1,6 @@
 'use client'
 
+import { FileTypeIcon } from '@/components/shared/file-type-icon'
 import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
@@ -87,6 +88,8 @@ function AssetTypeIcon({ type, className }: { type: string; className?: string }
       return <Music className={className} />
     case 'image_carousel':
       return <Images className={className} />
+    case 'file':
+      return <FileTypeIcon kind="generic" className={className} />
     case 'image':
     default:
       return <Image className={className} />

@@ -15,6 +15,7 @@ const h = vi.hoisted(() => {
           storage_used_bytes: number
           upload_part_size_bytes?: number
           allow_original_downloads?: boolean
+          allow_non_media_uploads?: boolean
           compression_level?: number | null
           compression_crf_offset?: number
           compression_level_effective?: number
@@ -332,6 +333,85 @@ describe('InstanceSettingsTab', () => {
       h.data = undefined
       render(<InstanceSettingsTab />)
       expect(originalsSelect()).toBeDisabled()
+    })
+  })
+
+  describe('non-media file types', () => {
+    const nonMediaBox = () =>
+      screen.getByRole('checkbox', { name: /allow non-media file types/i }) as HTMLInputElement
+
+    // Off by default: only media uploads, as before the setting existed.
+    it('is a checkbox, unchecked by default', () => {
+      render(<InstanceSettingsTab />)
+      expect(nonMediaBox()).not.toBeChecked()
+    })
+
+    it('says what turning it on does', () => {
+      render(<InstanceSettingsTab />)
+      expect(nonMediaBox()).toHaveAccessibleDescription(/only\s+images, audio and video are transcoded/i)
+    })
+
+    it('saves only this setting when checked', async () => {
+      render(<InstanceSettingsTab />)
+      fireEvent.click(nonMediaBox())
+
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith('/instance/settings', { allow_non_media_uploads: true }),
+      )
+      expect(settingsPuts()).toHaveLength(1)
+    })
+
+    it('shows a saved setting, and saves false when unchecked', async () => {
+      h.data = { ...h.DEFAULT, allow_non_media_uploads: true }
+      render(<InstanceSettingsTab />)
+      expect(nonMediaBox()).toBeChecked()
+
+      fireEvent.click(nonMediaBox())
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith('/instance/settings', { allow_non_media_uploads: false }),
+      )
+    })
+
+    it('puts what the server answered into the shared settings cache', async () => {
+      const answer = { ...h.DEFAULT, allow_non_media_uploads: true }
+      put.mockResolvedValue(answer)
+      render(<InstanceSettingsTab />)
+      fireEvent.click(nonMediaBox())
+
+      // The key the upload menu and the drop filter read.
+      await waitFor(() =>
+        expect(mutate).toHaveBeenCalledWith('/instance/settings', answer, { revalidate: false }),
+      )
+    })
+
+    it('shows the value being saved and is disabled while the save is in flight', async () => {
+      const d = deferred()
+      put.mockReturnValue(d.promise)
+      render(<InstanceSettingsTab />)
+      fireEvent.click(nonMediaBox())
+
+      await waitFor(() => expect(nonMediaBox()).toBeDisabled())
+      expect(nonMediaBox()).toBeChecked()
+
+      await act(async () => {
+        d.resolve({})
+      })
+      expect(nonMediaBox()).not.toBeDisabled()
+    })
+
+    it('goes back to the saved value and shows the error when the save fails', async () => {
+      put.mockRejectedValue(new Error('nope'))
+      render(<InstanceSettingsTab />)
+      fireEvent.click(nonMediaBox())
+
+      await waitFor(() => expect(screen.getByText('nope')).toBeInTheDocument())
+      expect(nonMediaBox()).not.toBeChecked()
+    })
+
+    it('is disabled until settings have loaded', () => {
+      h.data = undefined
+      render(<InstanceSettingsTab />)
+      expect(nonMediaBox()).toBeDisabled()
     })
   })
 

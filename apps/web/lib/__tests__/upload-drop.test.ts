@@ -230,6 +230,20 @@ describe('what a drop leaves out', () => {
     expect(notes()).toEqual(["Skipped 3 files that can't be uploaded (.txt, .zip)"])
   })
 
+  it('queues files that are not media too, where the instance allows them', async () => {
+    await startDrop(
+      collected([media('notes.txt', ['Shoot']), media('a.zip', ['Shoot']), media('a.mov', ['Shoot'])]),
+      { ...dest, allowNonMedia: true },
+    )
+
+    expect(rows().map((r) => [r.fileName, r.fileType])).toEqual([
+      ['notes.txt', 'application/octet-stream'],
+      ['a.zip', 'application/octet-stream'],
+      ['a.mov', 'video/quicktime'],
+    ])
+    expect(notes()).toEqual([])
+  })
+
   it('leaves a note when everything was skipped, and asks for no folders', async () => {
     const out = await startDrop(collected([media('notes.txt', ['Docs'])]), dest)
 

@@ -1,9 +1,10 @@
 'use client'
 
 import * as React from 'react'
-import { Film, Music, Image as ImageIcon, Images, MoreHorizontal, Check } from 'lucide-react'
+import { MoreHorizontal, Check } from 'lucide-react'
 import { cn, formatRelativeTime, formatBytes } from '@/lib/utils'
-import type { Asset, AssetType, DownloadOption, User, VerdictSummary } from '@/types'
+import type { Asset, DownloadOption, User, VerdictSummary } from '@/types'
+import { AssetTypeIcon } from '@/components/shared/file-type-icon'
 import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
 import { DurationBadge, VersionCountBadge } from '@/components/shared/asset-thumbnail-badges'
 import { CommentCountBadge } from '@/components/shared/comment-count-badge'
@@ -11,13 +12,6 @@ import { VerdictBadge } from '@/components/review/verdict-badge'
 import { verdictTone } from '@/lib/verdicts'
 import { AssetMenuItems } from './menus/asset-menu'
 import type { AspectRatio, ThumbnailScale, TitleLines } from '@/stores/view-store'
-
-const assetTypeIcons: Record<AssetType, React.ElementType> = {
-  video: Film,
-  audio: Music,
-  image: ImageIcon,
-  image_carousel: Images,
-}
 
 const aspectMap = {
   landscape: 'aspect-[16/10]',
@@ -88,7 +82,6 @@ export function AssetCard({
   thumbnailScale = 'fit',
   className,
 }: AssetCardProps) {
-  const TypeIcon = assetTypeIcons[asset.asset_type]
   const lineClamp = titleLines === '1' ? 'line-clamp-1' : titleLines === '2' ? 'line-clamp-2' : 'line-clamp-3'
   const [imgError, setImgError] = React.useState(false)
 
@@ -137,7 +130,7 @@ export function AssetCard({
         ) : (
           <div className="flex items-center justify-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-bg-hover text-text-secondary">
-              <TypeIcon className="h-7 w-7" />
+              <AssetTypeIcon asset={asset} className="h-7 w-7" />
             </div>
           </div>
         )}
