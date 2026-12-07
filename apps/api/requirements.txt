@@ -30,7 +30,7 @@ cryptography==50.0.2
 bcrypt==4.3.0
 python-multipart==0.0.34
 boto3==1.44.13
-# Pinned transitive: boto3 allows any botocore in >=1.44.5,<1.45.0, and botocore
+# Pinned transitive: boto3 allows a range of botocore versions, and botocore
 # is where S3 request signing lives. Silent botocore moves have broken S3
 # compatibility here before (SigV4 presigning against non-AWS backends), so this
 # is pinned to make those changes arrive as a reviewable PR.
