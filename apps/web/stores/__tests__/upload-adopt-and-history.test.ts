@@ -42,7 +42,7 @@ import {
 import type { UploadFile } from '../upload-store'
 import type { AssetResponse } from '@/types'
 import { signInAs, signOutElsewhere, writeTokenUnannounced, row } from '@/test/upload-session'
-import { rowOf, files, stored, settle } from '@/test/upload-queue-server'
+import { rowOf, files, stored, settle, fileOf } from '@/test/upload-queue-server'
 
 const KEY = 'ff-uploads'
 const X = 'user-x'
@@ -319,8 +319,8 @@ describe('rows saved before this release', () => {
     history = { [X]: () => [asset('a9', X)] }
     useUploadStore.setState({ historyLoaded: false })
     await useUploadStore.getState().fetchHistory()
-    expect(rowOf('history-a9').ownerId).toBe(X)
-    expect(storedRow('history-a9')?.ownerId).toBe(X)
+    expect(rowOf(`history-a9-${X}`).ownerId).toBe(X)
+    expect(storedRow(`history-a9-${X}`)?.ownerId).toBe(X)
   })
 })
 
@@ -333,13 +333,13 @@ describe('history rows', () => {
     await useUploadStore.getState().fetchHistory()
     await useUploadStore.getState().fetchMoreHistory()
 
-    expect(rowOf('history-y0').ownerId).toBe(Y)
+    expect(rowOf(`history-y0-${Y}`).ownerId).toBe(Y)
     // The upload's, not the asset's creator's.
-    expect(rowOf('history-y-more').ownerId).toBe(Y)
+    expect(rowOf(`history-y-more-${Y}`).ownerId).toBe(Y)
     // Whatever the server says uploaded it, not whoever is signed in.
-    expect(rowOf('history-xs').ownerId).toBe(X)
-    expect(rowOf('history-xs2').ownerId).toBe(X)
-    expect(shown()).not.toContain('history-xs')
+    expect(rowOf(`history-xs-${X}`).ownerId).toBe(X)
+    expect(rowOf(`history-xs2-${X}`).ownerId).toBe(X)
+    expect(shown()).not.toContain(`history-xs-${X}`)
     expect(historyCalls().map((c) => c[1])).toEqual([{ pinSubject: Y }, { pinSubject: Y }])
   })
 
@@ -360,7 +360,7 @@ describe('history rows', () => {
     await settle()
 
     expect(historyCalls().map((c) => c[1])).toEqual([{ pinSubject: X }, { pinSubject: Y }])
-    expect(ids()).toEqual(['history-y0'])
+    expect(ids()).toEqual([`history-y0-${Y}`])
     expect(useUploadStore.getState()).toMatchObject({
       historyLoaded: true, historyLoading: false, historySkip: PAGE, historyHasMore: false,
     })
@@ -417,7 +417,7 @@ describe('history rows', () => {
     expect(useUploadStore.getState()).toMatchObject({
       historyLoaded: true, historySkip: PAGE, historyHasMore: false,
     })
-    expect(shown()).toEqual(['history-y0-0', 'history-y0-1', 'history-y0-2'])
+    expect(shown()).toEqual([`history-y0-0-${Y}`, `history-y0-1-${Y}`, `history-y0-2-${Y}`])
 
     // Back to X: from the start again, and X's rows are not listed twice.
     h.get.mockClear()
@@ -444,10 +444,54 @@ describe('history rows', () => {
     signInAs(X)
     await settle()
 
-    expect(rowOf('history-ax').ownerId).toBe(X)
-    expect(shown()).toEqual(['history-ax'])
-    expect(files().some((f) => f.id === 'history-ao')).toBe(false)
+    expect(rowOf(`history-ax-${X}`).ownerId).toBe(X)
+    expect(shown()).toEqual([`history-ax-${X}`])
+    expect(files().some((f) => f.id === `history-ao-${X}`)).toBe(false)
     expect(rowOf('y-version').ownerId).toBe(Y)
+  })
+
+  it('two accounts that each sent a version of one asset get a row each, and neither acts on the other\'s', async () => {
+    // X created the asset and sent its first version; Y sent the second. Both
+    // were interrupted, and both accounts have used this browser.
+    const sentBy = (uploader: string, n: number): AssetResponse => {
+      const version = {
+        id: `shared-v${n}`, asset_id: 'shared', version_number: n, processing_status: 'uploading',
+        created_by: uploader, created_at: new Date().toISOString(), deleted_at: null,
+        last_activity_at: new Date(Date.now() - LIVE_WINDOW_MS * 10).toISOString(), files: [],
+      }
+      return {
+        id: 'shared', project_id: 'project-1', name: 'shared', asset_type: 'video', created_by: X,
+        latest_version: { ...version, id: 'shared-v2', version_number: 2, created_by: Y }, uploaded_version: version,
+      } as unknown as AssetResponse
+    }
+    history = { [X]: () => [sentBy(X, 1)], [Y]: () => [sentBy(Y, 2)] }
+
+    signInAs(X)
+    await settle()
+    signInAs(Y)
+    await settle()
+
+    const both = files().filter((f) => f.assetId === 'shared')
+    expect(both.map((f) => [f.id, f.ownerId, f.versionId]).sort()).toEqual([
+      [`history-shared-${X}`, X, 'shared-v1'],
+      [`history-shared-${Y}`, Y, 'shared-v2'],
+    ])
+    // Both reach storage: rows are saved by id, and the ids differ.
+    expect(storedIds()).toEqual([`history-shared-${X}`, `history-shared-${Y}`])
+    expect(shown()).toEqual([`history-shared-${Y}`])
+
+    // Y's Resume takes up Y's own upload, asked for as Y.
+    h.get.mockClear()
+    useUploadStore.getState().resumeUpload(`history-shared-${Y}`, fileOf('shared.mov'))
+    await settle()
+    expect(partsChecks('shared-v2')[0]).toEqual(['/upload/shared-v2/parts', { pinSubject: Y }])
+    expect(partsChecks('shared-v1')).toEqual([])
+
+    // Y removing its row leaves X's alone.
+    useUploadStore.getState().removeFile(`history-shared-${Y}`)
+    await settle()
+    expect(rowOf(`history-shared-${X}`)).toMatchObject({ ownerId: X, versionId: 'shared-v1' })
+    expect(files().some((f) => f.id === `history-shared-${Y}`)).toBe(false)
   })
 
   it("a row the check drops after history arrived brings its asset's history row back", async () => {
@@ -460,15 +504,15 @@ describe('history rows', () => {
 
     signInAs(X)
     await settle()
-    expect(files().some((f) => f.id === 'history-a1')).toBe(false)
+    expect(files().some((f) => f.id === `history-a1-${X}`)).toBe(false)
     expect(useUploadStore.getState().historyLoaded).toBe(true)
 
     // The upload finished long ago: the row goes, and history is asked again.
     check.resolve(409)
     await settle()
 
-    expect(ids()).toEqual(['history-a1'])
-    expect(shown()).toEqual(['history-a1'])
+    expect(ids()).toEqual([`history-a1-${X}`])
+    expect(shown()).toEqual([`history-a1-${X}`])
     expect(historyCalls().map((c) => c[1])).toEqual([{ pinSubject: X }, { pinSubject: X }])
     await settle()
     expect(historyCalls()).toHaveLength(2)
@@ -489,7 +533,7 @@ describe('history rows', () => {
     await settle()
 
     expect(historyCalls()).toHaveLength(1)
-    expect(shown()).toEqual(['history-a2'])
+    expect(shown()).toEqual([`history-a2-${Y}`])
   })
 
   it("an account change this tab has not heard of yet, met by a later page, fetches the new account's history from the start", async () => {
@@ -504,7 +548,7 @@ describe('history rows', () => {
 
     expect(useUploadStore.getState().subject).toBe(X)
     expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: X }]])
-    expect(shown()).toEqual(['history-x0'])
+    expect(shown()).toEqual([`history-x0-${X}`])
     expect(useUploadStore.getState()).toMatchObject({ historySkip: PAGE, historyHasMore: false })
 
     // The first page too: the change is applied before anything is asked, so
@@ -520,6 +564,6 @@ describe('history rows', () => {
 
     expect(historyCalls()).toEqual([[`/me/assets?filter=uploaded&skip=0&limit=${PAGE}`, { pinSubject: Y }]])
     // Alongside Y's rows from before, which were only hidden while X was in.
-    expect(shown()).toContain('history-y-first')
+    expect(shown()).toContain(`history-y-first-${Y}`)
   })
 })

@@ -103,6 +103,6 @@ describe('completedAt', () => {
 
     await useUploadStore.getState().fetchHistory()
 
-    expect(rowOf('history-a1')).toMatchObject({ status: 'complete', createdAt: created, completedAt: lastPart })
+    expect(rowOf('history-a1-user-1')).toMatchObject({ status: 'complete', createdAt: created, completedAt: lastPart })
   })
 })

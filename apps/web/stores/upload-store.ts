@@ -185,7 +185,7 @@ function beatingInAnotherTab(fileId: string, now: number): boolean {
  * to and its heartbeat reaching the other tabs (spec goal 11). One key per
  * upload: `RESUME_CLAIM_PREFIX` followed by the version id. Not the row id: a
  * row this tab is sending and the history row another tab shows for the same
- * upload (`history-<asset id>`) are two ids for one multipart upload, and
+ * upload (`history-<asset id>-<uploader id>`) are two ids for one multipart upload, and
  * claims on two keys both stood, so both tabs sent into it.
  *
  * The check above reads the other tabs' heartbeats, and two tabs that Resume
@@ -1957,7 +1957,12 @@ function mergeHistoryAssets(existing: UploadFile[], assets: AssetResponse[]): Up
         ? 'elsewhere' as const
         : mapProcessingStatus(v.processing_status)
       return {
-        id: `history-${a.id}`,
+        // Keyed on the uploader as well as the asset: every account that sent
+        // a version of the asset gets a history row for it, and this store
+        // keeps every account's rows, so an id on the asset alone was shared.
+        // Then a lookup by id found the other account's row, and one
+        // account's Resume or Remove acted on the other's row.
+        id: `history-${a.id}-${v.created_by}`,
         fileName: file?.original_filename ?? a.name,
         fileSize: file?.file_size_bytes ?? 0,
         fileType: file?.mime_type ?? mimeFromAssetType(a.asset_type),
@@ -3980,8 +3985,8 @@ async function checkOwner(f: UploadFile, versionId: string, owner: string): Prom
 /**
  * An ownerless row that holds nothing anyone can resume leaves for good. A
  * history row is only taken out of state, never tombstoned: its id is keyed
- * on the asset, and the next history answer for that asset must still be
- * able to save it. This tab loaded the row, so its next write removes it from
+ * on the asset and its uploader, and the next history answer for that asset
+ * must still be able to save it. This tab loaded the row, so its next write removes it from
  * storage all the same (`heldIds`).
  */
 function letGo(f: UploadFile): void {

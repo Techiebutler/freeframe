@@ -199,6 +199,49 @@ def test_uploaded_lists_only_what_the_caller_can_still_open(real_db):
     assert _uploaded(real_db, caller) == []
 
 
+def test_a_trashed_asset_folder_or_project_leaves_the_list(live_db, as_user):
+    """Trash goes through the real routes: an asset trashed on its own, an
+    asset inside a subfolder of a trashed folder, and every asset of a trashed
+    project all leave the caller's uploads, while a live one stays.
+
+    Folder trash reaches the asset only through the `deleted_at` it cascades
+    onto the assets below it, and `accessible_asset_clause` checks only that
+    the project is live, so the `Asset.deleted_at` filter in the `uploaded`
+    branch is what drops the first two.
+    """
+    from apps.api.models.folder import Folder
+
+    caller, colleague, project = _seed(live_db)
+    top = Folder(project_id=project.id, name="top", created_by=colleague.id)
+    live_db.add(top); live_db.flush()
+    inner = Folder(project_id=project.id, name="inner", parent_id=top.id, created_by=colleague.id)
+    live_db.add(inner); live_db.flush()
+
+    kept = _asset(live_db, project, colleague, "kept", day=0)
+    trashed = _asset(live_db, project, colleague, "trashed", day=1)
+    nested = _asset(live_db, project, colleague, "nested", day=2)
+    nested.folder_id = inner.id
+    live_db.flush()
+    for i, a in enumerate([kept, trashed, nested]):
+        _version(live_db, a, caller, 2, day=3 + i)
+    assert sorted(_names(_uploaded(live_db, caller))) == ["kept", "nested", "trashed"]
+
+    owner = as_user(colleague)
+    assert owner.delete(f"/assets/{trashed.id}").status_code == 204
+    assert owner.delete(f"/folders/{top.id}").status_code == 204
+    live_db.expire_all()
+
+    assert _names(_uploaded(live_db, caller)) == ["kept"]
+    r = as_user(caller).get("/me/assets?filter=uploaded&skip=0&limit=20")
+    assert r.status_code == 200, r.text
+    assert [row["name"] for row in r.json()] == ["kept"]
+
+    assert as_user(colleague).delete(f"/projects/{project.id}").status_code == 204
+    live_db.expire_all()
+
+    assert _uploaded(live_db, caller) == []
+
+
 def test_uploaded_searches_by_asset_name(real_db):
     caller, _colleague, project = _seed(real_db)
     _asset(real_db, project, caller, "Interview", day=0)

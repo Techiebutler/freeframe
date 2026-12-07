@@ -109,7 +109,7 @@ describe('a history row is the user’s own upload', () => {
 
     const [shown] = visibleFiles(useUploadStore.getState())
     expect(shown).toMatchObject({
-      id: 'history-a1', assetId: 'a1', versionId: 'a1-v2', fileName: 'my-cut.mov',
+      id: 'history-a1-u1', assetId: 'a1', versionId: 'a1-v2', fileName: 'my-cut.mov',
       createdAt: sent, ownerId: 'u1', fromHistory: true,
     })
   })
@@ -130,7 +130,7 @@ describe('a history row is the user’s own upload', () => {
 
     await useUploadStore.getState().fetchHistory()
 
-    expect(visibleFiles(useUploadStore.getState()).map((f) => f.id)).toEqual(['history-a1'])
+    expect(visibleFiles(useUploadStore.getState()).map((f) => f.id)).toEqual(['history-a1-u1'])
 
     const mine = row({ id: 'mine', assetId: 'a1', versionId: 'a1-v2', status: 'complete' })
     useUploadStore.setState({ files: [theirs, mine], historyLoaded: false })
@@ -155,6 +155,6 @@ describe('a history row is the user’s own upload', () => {
 
     await useUploadStore.getState().fetchHistory()
 
-    expect(useUploadStore.getState().files.map((f) => f.id)).toEqual(['history-a2'])
+    expect(useUploadStore.getState().files.map((f) => f.id)).toEqual(['history-a2-u1'])
   })
 })
