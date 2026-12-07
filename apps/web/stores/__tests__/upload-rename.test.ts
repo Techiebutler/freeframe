@@ -175,11 +175,11 @@ describe('rows that may not be renamed', () => {
   })
 
   it('a history row, which is not proof of the role the rename needs', async () => {
-    // History comes from `/me/assets?filter=owned`, so the rows are the user's
-    // own assets. Creating one is still not proof of holding the editor role
-    // today: that query has no membership term, so an asset outlives the
-    // demotion or removal that took the right to rename it, and the UI would be
-    // offering an edit that answers 403.
+    // History comes from `/me/assets?filter=uploaded`, so the rows are the
+    // user's own uploads. Sending one is still not proof of holding the editor
+    // role today: that query asks only that the user can still open the asset,
+    // so an upload outlives the demotion that took the right to rename it, and
+    // the UI would be offering an edit that answers 403.
     seed(row({ id: 'history-a1', fromHistory: true, status: 'complete' }))
 
     const error = await useUploadStore.getState().renameUpload('history-a1', 'Ep04')

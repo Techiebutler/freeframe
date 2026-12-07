@@ -81,13 +81,13 @@ async function savedRows(page: Page, names: string[]) {
 
 /**
  * Resolves once `page` has its first page of upload history from the server
- * (`fetchHistory`, `/me/assets?filter=owned&skip=0`) and has drawn what it
+ * (`fetchHistory`, `/me/assets?filter=uploaded&skip=0`) and has drawn what it
  * holds. Call it before the load that asks: the panel's history is the last of
  * what a freshly signed-in page shows, so a row missing after it is missing.
  */
 function historyShown(page: Page): Promise<void> {
   return page
-    .waitForResponse((r) => r.request().method() === 'GET' && /\/me\/assets\?filter=owned&skip=0&/.test(r.url()), { timeout: 30_000 })
+    .waitForResponse((r) => r.request().method() === 'GET' && /\/me\/assets\?filter=uploaded&skip=0&/.test(r.url()), { timeout: 30_000 })
     .then(async (r) => {
       await r.finished()
       await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
@@ -247,8 +247,8 @@ test('A2: an invite accepted in another tab while A sends: sending rows end Inte
     expect(calls.completes, 'no completion sent').toEqual([])
 
     // Nothing landed in the invitee's account. `/me/assets?filter=owned` lists every asset an account
-    // created, unfinished uploads included (the panel rebuilds Interrupted rows from it): primary's list
-    // holds the three that started, which shows the check can see such an asset at all.
+    // created, unfinished uploads included: primary's list holds the three that started, which shows
+    // the check can see such an asset at all.
     const owned = async (token: string) =>
       (await json<Array<{ name: string; project_id: string }>>('GET', '/me/assets?filter=owned&limit=100', { token }))
     expect((await owned(inviteeToken!)).map((a) => a.name), 'assets created by the invitee').toEqual([])

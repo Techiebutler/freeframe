@@ -143,8 +143,14 @@ def _build_asset_response(asset: Asset, db: Session) -> AssetResponse:
     return resp
 
 
-def _build_asset_responses_bulk(assets: list[Asset], db: Session) -> list[AssetResponse]:
-    """Build AssetResponse list with bulk-loaded versions and files (no N+1)."""
+def _build_asset_responses_bulk(
+    assets: list[Asset], db: Session, uploaded_by: Optional[uuid.UUID] = None,
+) -> list[AssetResponse]:
+    """Build AssetResponse list with bulk-loaded versions and files (no N+1).
+
+    With `uploaded_by`, each response also carries `uploaded_version`: that
+    user's newest live version of the asset, or none when they have none.
+    """
     if not assets:
         return []
 
@@ -153,13 +159,15 @@ def _build_asset_responses_bulk(assets: list[Asset], db: Session) -> list[AssetR
     # Bulk load the version to display per asset, matching _display_version: the
     # newest viewable one, falling back to the newest overall. Two grouped queries
     # rather than one, still no N+1.
-    def _max_version_rows(viewable_only: bool):
+    def _max_version_rows(viewable_only: bool, created_by: Optional[uuid.UUID] = None):
         q = db.query(
             AssetVersion.asset_id,
             func.max(AssetVersion.version_number).label("max_version"),
         ).filter(AssetVersion.asset_id.in_(asset_ids), AssetVersion.deleted_at.is_(None))
         if viewable_only:
             q = q.filter(AssetVersion.processing_status.notin_(UNVIEWABLE_STATUSES))
+        if created_by is not None:
+            q = q.filter(AssetVersion.created_by == created_by)
         subq = q.group_by(AssetVersion.asset_id).subquery()
         return (
             db.query(AssetVersion)
@@ -175,16 +183,28 @@ def _build_asset_responses_bulk(assets: list[Asset], db: Session) -> list[AssetR
     # Viewable wins where one exists; the fallback above covers assets with none.
     version_by_asset.update({v.asset_id: v for v in _max_version_rows(viewable_only=True)})
     latest_versions = list(version_by_asset.values())
+    # Whatever its status: an upload that is still going, or that failed, is
+    # still the user's upload.
+    uploaded_by_asset = (
+        {v.asset_id: v for v in _max_version_rows(viewable_only=False, created_by=uploaded_by)}
+        if uploaded_by is not None else {}
+    )
 
     # Bulk load media files for all those versions
     version_ids = [v.id for v in latest_versions]
-    all_files = db.query(MediaFile).filter(MediaFile.version_id.in_(version_ids)).all() if version_ids else []
+    file_version_ids = list({*version_ids, *(v.id for v in uploaded_by_asset.values())})
+    all_files = db.query(MediaFile).filter(MediaFile.version_id.in_(file_version_ids)).all() if file_version_ids else []
     comment_counts = _comment_counts(db, version_ids)
     # One grouped query for the page: every version asked for is present, zeroed.
     verdicts = verdict_summaries(db, version_ids)
     files_by_version: dict = {}
     for f in all_files:
         files_by_version.setdefault(f.version_id, []).append(f)
+
+    def _version_response(version: AssetVersion) -> AssetVersionResponse:
+        response = AssetVersionResponse.model_validate(version)
+        response.files = [MediaFileResponse.model_validate(f) for f in files_by_version.get(version.id, [])]
+        return response
 
     result = []
     for asset in assets:
@@ -193,8 +213,7 @@ def _build_asset_responses_bulk(assets: list[Asset], db: Session) -> list[AssetR
         thumbnail_url = None
         if version:
             files = files_by_version.get(version.id, [])
-            version_response = AssetVersionResponse.model_validate(version)
-            version_response.files = [MediaFileResponse.model_validate(f) for f in files]
+            version_response = _version_response(version)
             # Audio stores waveform JSON in s3_key_thumbnail — skip it, it's not an image.
             if asset.asset_type != AssetType.audio:
                 for f in files:
@@ -207,6 +226,9 @@ def _build_asset_responses_bulk(assets: list[Asset], db: Session) -> list[AssetR
         asset_resp.thumbnail_url = thumbnail_url
         asset_resp.comment_count = comment_counts.get(version.id, 0) if version else 0
         asset_resp.verdict_summary = verdicts[version.id] if version else VerdictSummary()
+        uploaded = uploaded_by_asset.get(asset.id)
+        if uploaded is not None:
+            asset_resp.uploaded_version = _version_response(uploaded)
         result.append(asset_resp)
     return result
 
