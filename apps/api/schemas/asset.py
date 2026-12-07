@@ -13,7 +13,7 @@ class MediaFileResponse(BaseModel):
     original_filename: str
     mime_type: str
     file_size_bytes: int
-    s3_key_raw: str
+    s3_key_raw: Optional[str]
     s3_key_processed: Optional[str]
     s3_key_thumbnail: Optional[str]
     width: Optional[int]

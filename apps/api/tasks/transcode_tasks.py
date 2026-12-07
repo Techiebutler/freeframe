@@ -15,6 +15,7 @@ from .celery_app import celery_app
 from ..database import SessionLocal
 from ..models.asset import AssetVersion, MediaFile, ProcessingStatus, AssetType
 from ..models.asset import Asset
+from ..services.linked_media import is_linked
 from ..services.s3_service import get_s3_client
 from ..config import settings
 
@@ -50,6 +51,11 @@ def process_asset(self, asset_id: str, version_id: str):
             version.processing_status = ProcessingStatus.failed
             db.commit()
             _notify_webhook("transcode_failed", asset_id, version_id)
+            return
+
+        if is_linked(media_file):
+            # Linked from a watched folder: playable as it is, `ready` from the start, and with
+            # no copy in storage to transcode. Nothing here may rewrite its status.
             return
 
         # Reset to processing status before each attempt, and mark when the
@@ -348,6 +354,7 @@ def _eligible_media_rows(db):
             AssetVersion.deleted_at.is_(None),
             Asset.deleted_at.is_(None),
             MediaFile.duration_seconds.is_(None),
+            MediaFile.s3_key_raw.isnot(None),
             Asset.asset_type.in_([AssetType.video, AssetType.audio]),
         )
         .all()

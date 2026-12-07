@@ -517,7 +517,7 @@ def _trash_root_bytes(db: Session) -> tuple[dict, dict, dict]:
     trash holds. Three grouped queries, same committed definition as every other
     figure, so a row's number is what the summary drops by when it is purged.
     """
-    total = func.coalesce(func.sum(MediaFile.file_size_bytes), 0) + \
+    total = func.coalesce(func.sum(storage_service.STORED_ORIGINAL_BYTES), 0) + \
         func.coalesce(func.sum(MediaFile.derived_size_bytes), 0)
 
     def priced(group_by, *filters):

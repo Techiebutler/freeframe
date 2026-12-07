@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import Enum as PyEnum
 from typing import Optional
-from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index
+from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 try:
@@ -108,6 +108,10 @@ class MediaFile(Base):
     __tablename__ = "media_files"
     __table_args__ = (
         UniqueConstraint("version_id", name="uq_media_files_version_id"),
+        CheckConstraint(
+            "s3_key_raw IS NOT NULL OR linked_path IS NOT NULL",
+            name="ck_media_files_has_a_source",
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     version_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("asset_versions.id"), nullable=False, index=True)
@@ -115,7 +119,14 @@ class MediaFile(Base):
     original_filename: Mapped[str] = mapped_column(String(500), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    s3_key_raw: Mapped[str] = mapped_column(String(1000), nullable=False)
+    # The uploaded master in storage. NULL for a *linked* file: one that a watched folder
+    # imported without copying it, and that is read from the server's media root instead.
+    s3_key_raw: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    # Where a linked file lives, relative to MEDIA_SOURCE_ROOT, and the only form that is ever
+    # stored. Nothing is copied: the file is streamed from there (`routers/linked_stream.py`),
+    # never counted as storage, never deleted with its asset. Exactly one of this and
+    # `s3_key_raw` is set.
+    linked_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     s3_key_processed: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     # The single downloadable file for a video: one MP4 remuxed from the top HLS
     # rung. NULL for every version transcoded before this existed, for any

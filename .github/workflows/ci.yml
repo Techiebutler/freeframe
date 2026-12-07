@@ -333,6 +333,7 @@ jobs:
           python3 -c "import yaml; yaml.safe_load(open('docker-compose.images.yml'))" && echo "Images compose YAML is valid"
           python3 -c "import yaml; yaml.safe_load(open('docker-compose.storage.yml'))" && echo "Storage compose YAML is valid"
           python3 -c "import yaml; yaml.safe_load(open('docker-compose.gpu.yml'))" && echo "GPU compose YAML is valid"
+          python3 -c "import yaml; yaml.safe_load(open('docker-compose.media-source.yml'))" && echo "Media source compose YAML is valid"
 
       - name: Verify the HTTPS compose override merges and needs DOMAIN
         run: |
@@ -349,7 +350,7 @@ jobs:
           echo "$err" | grep -q DOMAIN || { echo "::error::the error does not name DOMAIN: $err"; exit 1; }
           echo "an empty DOMAIN is refused and named"
 
-      - name: Verify the images, storage and GPU compose files merge
+      - name: Verify the images, storage, GPU and media source compose files merge
         run: |
           cp .env.example .env.prod
           base() { docker compose --env-file .env.prod -f docker-compose.prod.yml "$@"; }
@@ -378,6 +379,46 @@ jobs:
             exit 1
           fi
           echo "only the worker reserves the GPU"
+          # The media source file renders on a runner with no share (config starts
+          # nothing), alone and with every other file, in the prod and dev stacks. It
+          # mounts the root read-only in the api and the maintenance worker and nowhere
+          # else, and it refuses to render when the folder to share is unset or empty,
+          # naming the variable, instead of mounting an empty folder.
+          media_mounts() {
+            python3 -c 'import json, sys; s = json.load(sys.stdin)["services"]; print(" ".join(sorted(n for n in s if any(v.get("target") == "/media-source" and v.get("read_only") is True for v in s[n].get("volumes", [])))))'
+          }
+          export MEDIA_SOURCE_HOST_PATH=/mnt/nas/productions
+          base -f docker-compose.images.yml -f docker-compose.media-source.yml config -q
+          echo "images and media source files merge with the prod compose"
+          DOMAIN=review.example.com ACME_EMAIL=ops@example.com \
+            STORAGE_DOMAIN=storage.review.example.com STORAGE_ROUTED=true \
+            base -f docker-compose.images.yml -f docker-compose.https.yml -f docker-compose.storage.yml \
+            -f docker-compose.gpu.yml -f docker-compose.media-source.yml config -q
+          echo "every optional file merges with the prod compose"
+          cp .env.example .env
+          docker compose -f docker-compose.dev.yml -f docker-compose.media-source.yml config -q
+          echo "media source file merges with the dev compose"
+          prod_mounts=$(base -f docker-compose.images.yml -f docker-compose.media-source.yml config --format json | media_mounts)
+          dev_mounts=$(docker compose -f docker-compose.dev.yml -f docker-compose.media-source.yml config --format json | media_mounts)
+          for mounts in "$prod_mounts" "$dev_mounts"; do
+            if [ "$mounts" != "api maintenance_worker" ]; then
+              echo "::error::the services with a read-only /media-source mount are '$mounts', expected 'api maintenance_worker'"
+              exit 1
+            fi
+          done
+          echo "only the api and the maintenance worker mount the media root, read-only"
+          unset MEDIA_SOURCE_HOST_PATH
+          if err=$(base -f docker-compose.images.yml -f docker-compose.media-source.yml config -q 2>&1); then
+            echo "::error::an unset MEDIA_SOURCE_HOST_PATH was accepted by docker-compose.media-source.yml"
+            exit 1
+          fi
+          echo "$err" | grep -q MEDIA_SOURCE_HOST_PATH || { echo "::error::the error does not name MEDIA_SOURCE_HOST_PATH: $err"; exit 1; }
+          if err=$(MEDIA_SOURCE_HOST_PATH='' base -f docker-compose.images.yml -f docker-compose.media-source.yml config -q 2>&1); then
+            echo "::error::an empty MEDIA_SOURCE_HOST_PATH was accepted by docker-compose.media-source.yml"
+            exit 1
+          fi
+          echo "$err" | grep -q MEDIA_SOURCE_HOST_PATH || { echo "::error::the error does not name MEDIA_SOURCE_HOST_PATH: $err"; exit 1; }
+          echo "an unset or empty MEDIA_SOURCE_HOST_PATH is refused and named"
 
   # ─── Installer ────────────────────────────────────────────────────────────────
   # deploy/freeframe and install.sh: ShellCheck and the bats suite, on the OS

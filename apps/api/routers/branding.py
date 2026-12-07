@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
-from ..models.asset import Asset
+from ..models.asset import Asset, AssetVersion, MediaFile
 from ..models.project import ProjectRole
 from ..models.branding import ProjectBranding, WatermarkSettings
 from ..schemas.branding import (
@@ -201,6 +201,25 @@ def apply_watermark_to_asset(
         raise HTTPException(status_code=404, detail="Asset not found")
 
     require_project_role(db, asset.project_id, current_user, ProjectRole.editor)
+
+    linked = (
+        db.query(MediaFile.id)
+        .join(AssetVersion, MediaFile.version_id == AssetVersion.id)
+        .filter(
+            AssetVersion.asset_id == asset.id,
+            AssetVersion.deleted_at.is_(None),
+            MediaFile.linked_path.isnot(None),
+        )
+        .first()
+    )
+    if linked is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This video is linked from a watched folder and is not stored in FreeFrame, so "
+                "a watermark cannot be burned into it. Import the folder in copy mode instead."
+            ),
+        )
 
     wm = db.query(WatermarkSettings).filter(
         WatermarkSettings.project_id == asset.project_id,

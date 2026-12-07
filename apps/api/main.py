@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from .config import settings
-from .routers import auth, users, projects, upload, events, assets, me, comments, approvals, share, share_verdicts, metadata, branding, instance_branding, notifications, admin, setup, folders, hls_proxy, instance_settings
+from .routers import auth, users, projects, upload, events, assets, me, comments, approvals, share, share_verdicts, metadata, branding, instance_branding, notifications, admin, setup, folders, hls_proxy, linked_stream, instance_settings, watched_folders
 from .services.event_service import allow_streams, end_streams
 from .services.s3_service import run_startup_bucket_setup
 from .services.email_service import mail_is_configured
@@ -215,7 +215,9 @@ app.include_router(notifications.router)
 app.include_router(admin.router)
 app.include_router(setup.router)
 app.include_router(folders.router)
+app.include_router(watched_folders.router)
 app.include_router(hls_proxy.router)
+app.include_router(linked_stream.router)
 app.include_router(instance_settings.router)
 app.include_router(instance_branding.router)
 

@@ -18,6 +18,7 @@ from ..schemas.notification import AssignmentUpdate
 from ..schemas.verdict import VerdictSummary
 from ..services.permissions import require_project_role, require_project_visible, require_asset_access, can_access_asset_audited
 from ..services.s3_service import generate_presigned_get_url, build_download_filename
+from ..services.linked_media import is_linked, linked_stream_url
 from ..services.verdicts import verdict_summaries
 from ..services.downloads import (
     describe_choices, download_choices, download_filename, may_download_original,
@@ -626,13 +627,17 @@ def get_stream_url(
             ),
             prefer_original=prefer_original,
         )
-        url = generate_presigned_get_url(
-            choice.s3_key,
-            download_filename=download_filename(
-                asset, media_file, choice,
-                version_in_name(ready_versions(db, asset.id), media_file.version_id),
-            ),
+        filename = download_filename(
+            asset, media_file, choice,
+            version_in_name(ready_versions(db, asset.id), media_file.version_id),
         )
+        if is_linked(media_file):
+            url = linked_stream_url(media_file.id, download_filename=filename)
+        else:
+            url = generate_presigned_get_url(choice.s3_key, download_filename=filename)
+    elif is_linked(media_file):
+        # The file stays where the watched folder has it; the API reads it out.
+        url = linked_stream_url(media_file.id)
     elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
         # Route through the HLS proxy so the master playlist, variant
         # playlists, and .ts segments all get served via short-lived

@@ -379,7 +379,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose
 docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.images.yml ps
 ```
 
-`docker-compose.images.yml` only adds the image names to `docker-compose.prod.yml`. Its default version is the release the file belongs to, so the compose files and the images always match. Set `FREEFRAME_VERSION` in `.env.prod` (for example `1.22.0`, no leading `v`) to pin another version. Use the same `-f` flags for every later command, and add `-f docker-compose.https.yml` or `-f docker-compose.storage.yml` as you need them (both are downloaded the same way).
+`docker-compose.images.yml` only adds the image names to `docker-compose.prod.yml`. Its default version is the release the file belongs to, so the compose files and the images always match. Set `FREEFRAME_VERSION` in `.env.prod` (for example `1.22.0`, no leading `v`) to pin another version. Use the same `-f` flags for every later command, and add `-f docker-compose.https.yml`, `-f docker-compose.storage.yml` or `-f docker-compose.media-source.yml` (for [Watched folders](#watched-folders-optional)) as you need them (all downloaded the same way).
 
 The published web image is built for the domain root. For a sub-path deployment, Intel (VAAPI) transcoding, or your own code changes, build from source. An NVIDIA GPU works with the published images: see [Hardware-Accelerated Transcoding](#hardware-accelerated-transcoding-optional).
 
@@ -713,6 +713,139 @@ AWS_MAIL_REGION=us-east-1
 
 ---
 
+## Watched folders (optional)
+
+A project can show the videos of a folder on the server, or of a network share such as a NAS, instead of receiving them through the browser. The administrator mounts one **media root** into FreeFrame, read-only. Project owners then choose folders under it in the project's settings. By default FreeFrame **links** the videos it finds there: they appear in the project and play straight from the folder, and nothing is copied to storage, so a video exists once. A folder can be set to **copy** its videos instead, which stores and transcodes them like an upload. In both modes the files stay where they are and are never modified.
+
+Nothing changes until you mount a media root. Without one, the **Watched folders** tab of a project says that no media source is mounted, and browser uploads work as before.
+
+### Mount the media root
+
+1. Make sure the folder exists on the host and that the user the containers run as can read it (see [Access rights](#access-rights-to-the-media-root)). A network share has to be mounted on the host first.
+2. Set `MEDIA_SOURCE_HOST_PATH` in `.env.prod` to that folder:
+
+   ```
+   MEDIA_SOURCE_HOST_PATH=/mnt/nas/productions
+   ```
+
+3. Download `docker-compose.media-source.yml` (a clone has it already) and add it to the `-f` files you already use, for this and every later command:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/Techiebutler/freeframe/stable/docker-compose.media-source.yml
+   docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.images.yml \
+     -f docker-compose.media-source.yml up -d
+   ```
+
+   If you build from source, leave out `-f docker-compose.images.yml`. On the development stack, set the variable in `.env` and run `docker compose -f docker-compose.dev.yml -f docker-compose.media-source.yml up -d`.
+4. Check that the two containers that use the folder can see it:
+
+   ```bash
+   docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.images.yml \
+     -f docker-compose.media-source.yml exec api ls /media-source
+   docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.images.yml \
+     -f docker-compose.media-source.yml exec maintenance_worker ls /media-source
+   ```
+
+The file mounts the folder at `/media-source`, read-only, in two services only: `api`, which lists the folders for the picker and plays the linked videos, and `maintenance_worker`, which scans the folders and reads the videos. No other container sees it, and nothing in FreeFrame can write to it. Compose stops with an error that names `MEDIA_SOURCE_HOST_PATH` when it is unset or empty.
+
+Three things about the host path:
+
+- When it does not exist as the containers are created, Docker may create it, empty and owned by root. The file asks Docker not to, but not every Compose release honours that, so check the path first, and that a network share is mounted.
+- A share mounted on the host after the containers started is not visible in them. Run `docker compose ... restart api maintenance_worker` (with the same `--env-file` and `-f` files) once it is mounted. To avoid that, make the share mount at boot, before Docker starts. With systemd, run `sudo systemctl edit docker.service` and add:
+
+  ```ini
+  [Unit]
+  RequiresMountsFor=/mnt/nas/productions
+  ```
+- On Docker Desktop for Windows, a drive letter mapped to a network share, such as `Z:`, is not shared with the containers: Compose stops with `bind source path does not exist: /run/desktop/mnt/host/uC/...`. Use a folder on a local drive, or run FreeFrame on a Linux host that mounts the share.
+
+From then on, adding, pausing and removing folders happens in the app: it needs no change to Docker and no restart.
+
+### Access rights to the media root
+
+The containers run as an unprivileged user (`appuser`, normally uid and gid 1000: `exec api id` shows it) with every Linux capability dropped, so it has no special access. It reads the media root as any other user would.
+
+- Folders need read and execute (`r-x`) and videos need read (`r--`) for that user, through the "other" permission bits, an ACL or a group.
+- To go through a group, set `MEDIA_SOURCE_GID` in `.env.prod` to the group that owns the files on the host, for example `MEDIA_SOURCE_GID=2000`. The compose file adds the user to that group. The default, `1000`, is the user's own group.
+- On a network share, what the host's mount shows is what the containers get. A CIFS mount can grant the rights with its options, for example `ro,uid=1000,gid=1000,dir_mode=0550,file_mode=0440`. With NFS, the server sees the containers' numeric user and group ids, so the export has to let them read.
+- With SELinux enforcing, the folder also needs a label that containers may read: `sudo chcon -R -t container_file_t /mnt/nas/productions` does it for a local folder. Avoid Compose's `selinux: z` bind option on a shared tree: it relabels every file in it.
+
+When the user cannot read a folder, the app says so: "The server cannot read this folder. An administrator has to check the access rights of the mounted media folder."
+
+### Adding a folder in the app
+
+1. Open the project, then **Settings → Watched folders**. The project's owners and instance administrators have this page; other members do not.
+2. Click **Add folder**. The browser lists the folders under the media root: click a folder to go into it, and a name in the path above the list to go back up.
+3. Choose how the videos are brought in: **Link, without copying** (the default) or **Copy into FreeFrame storage**. See [Link or copy](#link-or-copy). The mode can be switched later, see [Switching a folder's mode](#switching-a-folders-mode).
+4. Click **Select this folder** to choose the folder you are in, for example `Clients/Acme/Exports`. Tick **Include subfolders** first to also add the videos of every folder inside it (off by default).
+5. Add more folders the same way: `Clients/Acme/Validations` can feed the same project, and another project can watch `Clients/Acme/Exports` too, with its own import.
+
+Each folder in the list shows **Watching**, **Paused**, or why it cannot be read now; a **Linked** or **Copied** badge; how many videos are linked, still stored as copies, waiting, being added or retrying (linked), or imported, waiting, importing or retrying (copied); when it was last scanned; and the last error. The **Watch** switch pauses and resumes it, **Include subfolders** can be changed later, **Switch to link** or **Switch to copy** changes its mode, and **Remove** stops watching it. None of this needs a restart: a pause or a removal stops new videos from that folder, and a copy already on its way to storage stops within seconds. What was added stays in the project, and the files in the folder are never touched.
+
+A project cannot watch the same folder twice, nor two folders that cover the same files. A folder with **Include subfolders** on already covers everything below it, so one of its subfolders is refused, and so is turning the option on for a folder that holds another watched folder. The message names the folder in the way. Paths in the app are always relative to the media root: the server's real paths never leave it.
+
+**Keeping teams apart.** When teams share a mount, an instance administrator can limit a project to one part of the media root: on the project's **Watched folders** tab, use **Folder access limit → Change limit**, pick a folder and click **Limit to this folder**. The project's owners can then browse and watch only that folder and what is under it. **Remove limit** gives back the whole media root. A folder that is already watched and ends up outside the limit stops importing, but is not removed.
+
+### Link or copy
+
+Each folder is in one of two modes, chosen when you add it and switched later if needed (see [Switching a folder's mode](#switching-a-folders-mode)).
+
+| | **Link, without copying** (default) | **Copy into FreeFrame storage** |
+|---|---|---|
+| In storage (S3) | Only a thumbnail, a small JPEG | The original, then the transcoded ladder, like an upload |
+| Ready after | Seconds: the video is probed and one frame is taken | The transcode, as for an upload |
+| Playing | Straight from the file, in the browser, with seeking (HTTP range requests) | Adaptive HLS from storage |
+| Formats | What a browser plays as it is: `.mp4`, `.m4v`, `.mov` or `.webm`, with H.264, VP8, VP9 or AV1 video (8-bit 4:2:0) and AAC, MP3, Opus or Vorbis audio, or none | Everything FFmpeg reads |
+| If the file leaves the folder | It cannot play any more and says so; the asset stays | Nothing changes: the copy plays |
+| Storage quota | Not counted: nothing of the video is stored | Counted |
+
+Use **link** when the NAS is the home of the files and a second copy in storage is a waste, and **copy** when the originals may leave the share, when they are not in a format a browser plays, or when you want adaptive streaming. A linked video that a browser cannot play as it is, for example HEVC or ProRes, is refused with a message that says why and what to do.
+
+How a linked video is played: the API opens the file read-only from the media root and sends it to the browser in ranges, behind a link that is only given to people who may see the video, lasts 24 hours and opens that one file, like the links for the HLS stream. The media root itself is never exposed. Playback therefore uses the API container's bandwidth and the share's read speed, and nothing else. If you put your own reverse proxy in front of the API, let `Range` requests through and do not buffer the `/stream/` responses.
+
+A linked video differs from a copied one in four ways:
+
+- **Download** offers the original only, read from the folder, and ignores the project's *allow original downloads* setting, since there is no other file to offer.
+- **Watermark** is not available: it needs a transcode, so it answers that the video is linked.
+- **Deleting** the asset in FreeFrame never deletes the file on the share. Its thumbnail is reclaimed with the asset's other storage objects when the retention period ends (`SOFT_DELETE_RETENTION_DAYS`).
+- **Removing the folder** (or pausing it) keeps the videos already added, and they keep playing for as long as their files stay on the share.
+
+### Switching a folder's mode
+
+A project owner switches a folder with **Switch to link** or **Switch to copy** in its row, after a confirmation that says what will happen. It takes effect at the next scan, without a restart, and the folder's other settings do not change.
+
+**From copy to link** is how a folder that was copied stops storing its videos twice.
+
+- The videos not added yet are linked. A video whose copy is still on its way to storage is linked instead, its partial copy is dropped, and it is added once.
+- The videos already copied are turned into links, up to 50 per scan, before new videos are added. A copy is turned once its transcode is done, and only if the file is still in the folder with the very content that was copied, and is one a browser plays as it is. The version then reads the file instead of storage, in one transaction, and its original, transcoded stream and download file are deleted from storage. The thumbnail stays. The asset, its versions, comments, annotations, approvals and share links do not change, and the storage quota stops counting the video.
+- A copy that cannot be turned into a link stays a copy and plays from its transcode. The folder says why, as "Kept as a copy: …", and counts it as *still stored as copies*: a format a browser does not play as it is, such as ProRes or HEVC (it stays a copy); a file changed since it was copied (it stays a copy, and the new content is added as a new linked video, as for any change); or a file that is missing or cannot be read now (looked at again every hour).
+- If storage refuses to delete an object, the video is linked all the same, and the worker log names the objects left in the bucket.
+
+**From link to copy**, the videos not added yet are copied and transcoded, including those that could not be linked, which are tried again at once. The videos already linked stay linked: switching does not copy them.
+
+### How files are imported
+
+- **Scanning.** Every `MEDIA_IMPORT_SCAN_INTERVAL_SECONDS` (30 seconds), `beat` asks the `maintenance_worker` to scan the enabled folders of every project. The videos that were already in a folder when it was added are added, as well as the new ones.
+- **Which files.** `.mp4`, `.m4v`, `.mov`, `.avi`, `.mkv`, `.webm`, `.mpg`, `.mpeg` and `.wmv`, in any letter case (a linked folder only keeps those a browser plays, see above). Other files are left alone, and so are names that start with a dot or a tilde, names with a temporary marker before the extension (`clip.part.mp4`, `clip.tmp.mov`), symbolic links, and the housekeeping folders of NAS devices and operating systems (`@eaDir`, `#recycle`, `#snapshot`, `$RECYCLE.BIN`, `System Volume Information`, `lost+found`, `__MACOSX`). A file with no content yet (0 bytes) is skipped until it has some.
+- **Waiting for a copy to end.** A video is added once its size and modification time have not changed for `MEDIA_IMPORT_STABLE_SECONDS` (60 seconds). A big file that is still being copied stays "waiting", and nothing of it is read or added.
+- **Depositing files.** The wait is a safety net, not a guarantee: a copy that pauses for longer than that looks finished. The reliable way is to copy the file under a temporary name (for example `clip.mp4.part`) or into a folder that is not watched, on the same file system, and to rename it into its place once the copy is complete. A rename inside one file system is instant, so the file appears whole; moving it from another file system is a copy again. Tools that write to a temporary name and rename it at the end, such as rsync without `--inplace`, already do that.
+- **A linked video** is added in one step: `ffprobe` reads its headers to check that a browser plays it and to get its size in pixels, duration and frame rate, one frame becomes the thumbnail, and the asset, a version that is already *ready* and the link to the file are written in one transaction. There is no transcode.
+- **A copied video** follows the browser upload: an asset named after the file (without its extension) is created in the project, the original is sent to the S3 bucket in parts, and the transcode is queued. When it finishes, the video plays like any other.
+- **Who owns the asset.** The asset belongs to whoever added the folder, while they can still add media to the project, otherwise to the project's longest-standing owner. The source file is only read.
+- **Restarts and duplicates.** What was added is recorded per project, path and file content, with the version it created. A restart in the middle of an import carries on from the parts that already reached storage (copy) or finds nothing half-written (link), and never creates a second asset. Deleting an added asset in FreeFrame does not make its file be added again, and neither does removing a folder and adding it back.
+
+### Things to know
+
+- A video that is **moved or renamed** after it was added is added again: a file is recognised by its project, its path and its content. The first asset stays; if it was linked, it can no longer play, and can be deleted. Rewriting a file in place with different content adds it as a new asset, and the first one stays. Copying the same content back, or only changing its date, does not add it again.
+- **A linked video depends on its file.** If the share is down, the video does not play until it is back, and a moved or deleted file gives "This video is no longer on the server" instead of playing. Keep the files where they are, or use copy mode.
+- A folder (with its subfolders) imports at most `MEDIA_IMPORT_MAX_FILES_PER_FOLDER` videos: its own files first, then those of its subfolders in name order. The tab says when it stopped there: pick a narrower folder. A scan that takes more than five minutes stops and says so.
+- Files are added **one at a time**: only one import pass runs at once, whatever `MAINTENANCE_CONCURRENCY` is, so a large backlog takes a while. A higher `MAINTENANCE_CONCURRENCY` does not speed it up; it only keeps the other housekeeping tasks from waiting behind a long pass. In copy mode, each part is read into memory before it is sent, with the part size of browser uploads: 10 MB up to files of about 5 GB, about 200 MB for a 100 GB master, 256 MB at most (512 MB when an administrator fixes the part size in Instance Settings). Allow about twice that for the worker's memory. Linking reads only the parts of a file that `ffprobe` and one frame need.
+- If the share stops answering, scans and imports wait for it and the folder shows the problem. A read that is blocked inside the kernel (a hard NFS mount, for example) cannot be interrupted.
+- Symbolic links are refused, not followed, in the browser, in the scan and when a file is opened, and the path is checked again after the file is open. Someone who can write to the share could still try to swap a folder for a link in the instant between the check and the read, which is a narrow window that read-only mounting in FreeFrame does not close: keep write access to the share to people you trust.
+- **The installer** does not know `docker-compose.media-source.yml` yet. `sudo freeframe update`, `restart` and `configure` start the containers with the files it knows, which leaves the mount out, and the tab then says that no media source is mounted. On a server it manages, run the `docker compose` command of step 3 yourself after each of them, with the files the installer uses plus this one.
+
+---
+
 ## Configuration Reference
 
 All environment variables are documented in [`.env.example`](../.env.example). Key settings:
@@ -750,6 +883,16 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `WEBHOOK_URL` | Where to POST a JSON notice when a version finishes transcoding or fails. Empty turns webhooks off. See [Webhooks](#webhooks) | *(empty)* |
 | `WEBHOOK_SECRET` | Key for the `X-FreeFrame-Signature` HMAC-SHA256 header. Empty sends the notice unsigned | *(empty)* |
 | `WEBHOOK_EVENTS` | Comma-separated events to send: `transcode_complete`, `transcode_failed` | both |
+| `MEDIA_SOURCE_HOST_PATH` | Host folder that `docker-compose.media-source.yml` mounts read-only at `/media-source`, in `api` and `maintenance_worker`. Read by Compose, not by the app, and required when that file is used. See [Watched folders](#watched-folders-optional) | *(unset)* |
+| `MEDIA_SOURCE_GID` | Group id added to the user of those two containers so that it can read the media root. Read by Compose | `1000` |
+| `MEDIA_SOURCE_ROOT` | Where the media root is inside the containers. `docker-compose.media-source.yml` sets it; change it only with a mount of your own. With no folder there, the **Watched folders** tab says that no media source is mounted. Read by `api` and `maintenance_worker` | `/media-source` |
+| `MEDIA_IMPORT_ENABLED` | `false` stops the scheduled import of watched folders. The tab and the folder browser still work | `true` |
+| `MEDIA_IMPORT_SCAN_INTERVAL_SECONDS` | Seconds between two scans of a watched folder, 5 or more | `30` |
+| `MEDIA_IMPORT_STABLE_SECONDS` | Seconds a video's size and modification time must stay unchanged before it is imported. `0` imports a file as soon as it is seen | `60` |
+| `MEDIA_IMPORT_SLICE_SECONDS` | Seconds an import pass keeps starting new files, 10 or more. Then it pauses the file it is sending at the next part, so the housekeeping tasks of the same worker are not kept waiting, and the next pass carries on | `120` |
+| `MEDIA_IMPORT_MAX_FILES_PER_FOLDER` | Most videos one watched folder, with its subfolders, imports | `50000` |
+
+The `MEDIA_IMPORT_*` settings are read when `beat` and `maintenance_worker` start. After changing one, recreate both with `docker compose ... up -d beat maintenance_worker` (same `--env-file` and `-f` files).
 
 The browser refresh-cookie flow requires a same-origin API (normally
 `NEXT_PUBLIC_API_URL=/api` behind a reverse proxy). Forward `Sec-Fetch-Site`
@@ -911,6 +1054,11 @@ of `1` is right for most deployments, since these tasks are scheduled hourly at
 most and none of them is latency-sensitive. Raising it mainly helps if you have
 a large backlog of soft-deleted media to reclaim.
 
+[Watched folder](#watched-folders-optional) imports run on this worker too. They
+are scheduled every 30 seconds and only one import pass runs at a time, so a
+higher value does not import faster; it only stops housekeeping from waiting
+behind a long pass. This worker, like `api`, needs the media root mounted.
+
 ---
 
 ## Monitoring
@@ -975,7 +1123,7 @@ subscriber is silently never executed. The shipped topology is:
 | `email_high` | `email_worker` | Magic codes, invites |
 | `email_low` | `email_worker` | Mentions, comments, approvals, share notices |
 | `webhooks` | `webhook_worker` | Outgoing webhook deliveries |
-| `maintenance` | `maintenance_worker` | Retention GC, stale-upload reaper, orphan sweep |
+| `maintenance` | `maintenance_worker` | Retention GC, stale-upload reaper, orphan sweep, watched-folder imports |
 | `default` | nobody, by design | Should always be empty |
 
 If you add a task, route it in `apps/api/tasks/celery_app.py` to one of the
@@ -1051,7 +1199,7 @@ cd freeframe
   && docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.images.yml up -d
 ```
 
-Download `docker-compose.https.yml` and `docker-compose.storage.yml` again too if you use them, and keep their `-f` flags in both commands. If you set `FREEFRAME_VERSION` in `.env.prod`, change it to the version you want (or remove it to follow the downloaded file). Keep your own changes in an extra `-f` file rather than editing the downloaded ones, so downloading again does not overwrite them.
+Download `docker-compose.https.yml`, `docker-compose.storage.yml` and `docker-compose.media-source.yml` again too if you use them, and keep their `-f` flags in both commands. If you set `FREEFRAME_VERSION` in `.env.prod`, change it to the version you want (or remove it to follow the downloaded file). Keep your own changes in an extra `-f` file rather than editing the downloaded ones, so downloading again does not overwrite them.
 
 **Building from source** (unchanged), on a clone of the `stable` branch:
 

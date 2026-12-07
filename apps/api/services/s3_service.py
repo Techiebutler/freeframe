@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -60,6 +62,21 @@ _ABORT_S3_CONFIG = Config(connect_timeout=5, read_timeout=10, retries={"total_ma
 # after MAX_CONSECUTIVE_LISTING_FAILURES of them. ListObjectsV2 is a read, so
 # the first request and two retries are safe to spend on a slow store.
 _LISTING_S3_CONFIG = Config(connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 3})
+
+# UploadPart sent by the server itself, for the media import: a part can be a hundred
+# megabytes read from a network mount and sent to a store the importer does not control, so
+# the read timeout has to outlast a slow one. The importer's own loop decides what to do
+# when a part still fails, which is why only one retry is spent here. The checksum options
+# keep botocore from adding the CRC32 trailer it sends by default since 1.36: backends
+# that predate flexible checksums reject it, and Content-MD5 (see `upload_part`) already
+# carries the integrity check every S3-compatible store understands.
+_UPLOAD_PART_S3_CONFIG = Config(
+    connect_timeout=10,
+    read_timeout=300,
+    retries={"total_max_attempts": 2},
+    request_checksum_calculation="when_required",
+    response_checksum_validation="when_required",
+)
 
 # S3 Content-Type and Cache-Control mappings
 CONTENT_TYPE_MAP = {
@@ -155,6 +172,15 @@ def _get_abort_client():
     CompleteMultipartUpload stays on the long timeouts it legitimately needs.
     """
     return _build_s3_client(_ABORT_S3_CONFIG)
+
+@lru_cache(maxsize=1)
+def _get_upload_part_client():
+    """Client for the parts the server sends itself (see _UPLOAD_PART_S3_CONFIG).
+
+    Separate from `get_s3_client` so these long timeouts do not apply to the calls
+    that must give up quickly, and so its checksum settings stay out of the others.
+    """
+    return _build_s3_client(_UPLOAD_PART_S3_CONFIG)
 
 @lru_cache(maxsize=1)
 def _get_listing_client():
@@ -459,6 +485,24 @@ def presign_upload_part(s3_key: str, upload_id: str, part_number: int, expires_i
         },
         ExpiresIn=expires_in,
     )
+
+def upload_part(s3_key: str, upload_id: str, part_number: int, body: bytes) -> str:
+    """Send one part of a multipart upload from the server and return its ETag.
+
+    For uploads the server makes itself, such as the media import; a browser sends its
+    parts straight to a presigned URL instead. The part travels with its MD5, so the store
+    refuses one that was damaged on the way rather than assembling it.
+    """
+    digest = base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode("ascii")
+    response = _get_upload_part_client().upload_part(
+        Bucket=settings.s3_bucket,
+        Key=s3_key,
+        UploadId=upload_id,
+        PartNumber=part_number,
+        Body=body,
+        ContentMD5=digest,
+    )
+    return response["ETag"]
 
 def complete_multipart_upload(s3_key: str, upload_id: str, parts: list[dict]) -> None:
     """Complete a multipart upload. `parts` is a list of {"PartNumber": int, "ETag": str}."""
@@ -814,6 +858,25 @@ def prefix_size_bytes(prefix: str) -> int:
     )
 
 
+def _delete_batch(s3, objects: list[dict]) -> list[str]:
+    """Delete these objects; the keys storage reports it could not delete are returned."""
+    try:
+        resp = s3.delete_objects(Bucket=settings.s3_bucket, Delete={"Objects": objects})
+        errors = resp.get("Errors") if isinstance(resp, dict) else None
+        return [e["Key"] for e in errors or [] if isinstance(e, dict) and e.get("Key")]
+    except ClientError as e:
+        # botocore >=1.36 sends a CRC32 data-integrity checksum on batch DeleteObjects
+        # instead of the legacy Content-MD5 header. S3-compatible backends that predate
+        # AWS flexible checksums (older MinIO/Ceph/etc.) reject it with MissingContentMD5.
+        # Fall back to per-key deletes, which require no checksum, so cleanup still works.
+        err = e.response.get("Error", {})
+        if err.get("Code") == "MissingContentMD5" or "content-md5" in err.get("Message", "").lower():
+            for obj in objects:
+                s3.delete_object(Bucket=settings.s3_bucket, Key=obj["Key"])
+            return []
+        raise
+
+
 def delete_prefix(prefix: str) -> None:
     """Delete every object whose key starts with `prefix` (works for a single key too —
     a key is its own prefix). Used to reclaim HLS folders and single processed keys."""
@@ -823,20 +886,18 @@ def delete_prefix(prefix: str) -> None:
         resp = s3.list_objects_v2(**kwargs)
         objects = [{"Key": o["Key"]} for o in resp.get("Contents", [])]
         if objects:
-            try:
-                s3.delete_objects(Bucket=settings.s3_bucket, Delete={"Objects": objects})
-            except ClientError as e:
-                # botocore >=1.36 sends a CRC32 data-integrity checksum on batch DeleteObjects
-                # instead of the legacy Content-MD5 header. S3-compatible backends that predate
-                # AWS flexible checksums (older MinIO/Ceph/etc.) reject it with MissingContentMD5.
-                # Fall back to per-key deletes, which require no checksum, so cleanup still works.
-                err = e.response.get("Error", {})
-                if err.get("Code") == "MissingContentMD5" or "content-md5" in err.get("Message", "").lower():
-                    for obj in objects:
-                        s3.delete_object(Bucket=settings.s3_bucket, Key=obj["Key"])
-                else:
-                    raise
+            _delete_batch(s3, objects)
         if resp.get("IsTruncated"):
             kwargs["ContinuationToken"] = resp.get("NextContinuationToken")
         else:
             break
+
+
+def delete_keys(keys: list[str]) -> list[str]:
+    """Delete exactly these objects, a thousand per request (what DeleteObjects takes), and
+    return the keys storage could not delete."""
+    s3 = get_s3_client()
+    failed: list[str] = []
+    for start in range(0, len(keys), 1000):
+        failed += _delete_batch(s3, [{"Key": key} for key in keys[start:start + 1000]])
+    return failed

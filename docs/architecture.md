@@ -46,8 +46,8 @@ FreeFrame is a monorepo with two main applications and supporting infrastructure
 | **S3 Storage** | Stores all media files (originals, transcoded outputs, thumbnails) |
 | **Transcoding Workers** | Celery workers that process video/audio/image files via FFmpeg |
 | **Email Workers** | Celery workers that send transactional emails (invites, magic codes, notifications) |
-| **Maintenance Worker** | Celery worker for scheduled housekeeping: retention GC, stale-upload reaper, orphan sweep |
-| **Beat** | Celery scheduler that publishes the periodic maintenance tasks |
+| **Maintenance Worker** | Celery worker for scheduled housekeeping: retention GC, stale-upload reaper, orphan sweep. It also runs the [watched-folder import](#watched-folder-import) and reads the media root, when one is mounted |
+| **Beat** | Celery scheduler that publishes the periodic maintenance tasks and the watched-folder scan |
 
 ---
 
@@ -93,6 +93,105 @@ storage already holds — matched on size, not ETag, which is not portable — p
 the key, the upload id and the chunk size that upload was pinned to, and the
 client sends only what is missing. The browser cannot reopen a local file on its
 own, so resuming asks the user to select it again.
+
+### Watched Folder Import
+
+An optional second way in, for media that already sits on the server or on a NAS (set-up and
+operation: [Watched folders](deployment.md#watched-folders-optional)). An administrator mounts one
+media root read-only at `MEDIA_SOURCE_ROOT` (`/media-source`) in `api` and `maintenance_worker`
+with `docker-compose.media-source.yml`. A project owner then picks folders under it, and the
+videos found there become assets of that project, the existing ones and the new ones. Each folder
+has a `storage_mode`, chosen when it is added and switchable later with
+`PATCH /projects/{project_id}/watched-folders/{folder_id}`:
+
+- **`link`** (the default): the video stays on the share and is played from there. Only a
+  thumbnail goes to S3.
+- **`copy`**: the original is copied to S3 and transcoded like an upload.
+
+```
+Owner browses the media root ──▶ API lists the immediate subfolders ──▶ "Select this folder"
+    │
+    ▼
+API saves a WatchedFolder (relative path, enabled, include_subfolders, storage_mode)
+    │
+    ▼
+Beat ──▶ scan_watched_folders (maintenance queue, every MEDIA_IMPORT_SCAN_INTERVAL_SECONDS)
+    │
+    ▼
+Worker scans the due folders, records each video in the ledger (WatchedFolderFile, pending)
+    │     … until its size and mtime have not changed for MEDIA_IMPORT_STABLE_SECONDS
+    ▼
+link:  ffprobe checks that a browser plays it, ffmpeg takes one frame; one transaction writes
+       Asset + AssetVersion (ready) + MediaFile (linked_path, no s3_key_raw) and the ledger row
+copy:  Worker opens a multipart upload, then writes Asset + AssetVersion + MediaFile and links
+       the ledger row, in one transaction
+    │
+    ▼
+copy:  Worker reads the file and sends its parts to S3, completes the upload, claims the version
+    │
+    ▼
+copy:  process_asset (transcoding queue) ──▶ SSE: transcode_complete
+```
+
+How a linked video is played: `MediaFile.linked_path` is a relative path, and `s3_key_raw` is
+`NULL` (a check constraint requires one or the other). The asset and share endpoints answer with
+`/stream/linked/{media_file_id}?token=…`, a JWT (`sub: linked`, claim `mf`, 24 hours) that opens that
+one file. `routers/linked_stream.py` serves it with `Range` support from a descriptor opened through
+`services/media_source.py`, so it passes the same checks as the worker. `services/linked_media.py`
+holds the token, the ffprobe/ffmpeg calls (run on the checked descriptor, which the child process
+opens again as `/proc/self/fd/N`, so the path is not looked up a second time) and the list of what
+a browser plays as it is (`unplayable_reason`).
+`is_linked()` is the one test for "this media file lives on the share". The transcode, the
+watermark and the byte accounting of storage all skip it; a download of a linked video is the
+original, read from the share.
+
+What holds it together:
+
+- **One gate to the filesystem.** `services/media_source.py` is the only code that touches the
+  media root. A path is relative to it, in POSIX form: absolute paths, drive letters, backslashes,
+  `.` and `..` segments and control characters are refused, each segment is checked with `lstat`
+  and a symbolic link (or Windows reparse point) ends the walk, and a file is opened with
+  `O_NOFOLLOW` and checked before any byte is read. The same rules apply when browsing, when a
+  folder is saved and when the worker scans a folder and opens a file. Only relative paths are
+  stored or returned.
+- **Permissions.** Browsing, listing and changing a project's folders (`routers/watched_folders.py`)
+  needs the project's `owner` role, or an instance admin, checked in the API. An instance admin can
+  also limit a project to one subtree of the root (`ProjectMediaScope`,
+  `PUT /projects/{project_id}/watched-folders/scope`); a watched folder outside the limit stops
+  importing but is not removed.
+- **Overlap rules.** `services/watched_folders.py` refuses, within one project, the same path
+  twice and any folder that covers files another one already covers: a recursive folder over a
+  watched subfolder, or the reverse. Paused folders count. Two projects may watch the same folder,
+  and each imports it on its own.
+- **A ledger, so a restart never duplicates.** `watched_folder_files` has one row per project,
+  path and fingerprint (the size plus samples of the content), and keeps the `AssetVersion` it
+  created. The multipart upload is opened first, then one transaction writes the asset, the version,
+  its media file and the link from the ledger row. A crash leaves either nothing the database
+  knows of (the stale-upload reaper aborts the orphan upload) or a version the next pass resumes
+  from the parts `ListParts` reports. The row turns `imported` in the transaction that claims the
+  version, and a file that is `imported` is not imported again for the same content. Removing a
+  folder keeps its `imported` rows, and purging an imported asset only clears the row's link to it.
+  Purging a project deletes its folders and its ledger.
+- **One pass at a time.** `tasks/media_import_tasks.py` takes a Postgres advisory lock, so passes
+  never overlap. A pass stops starting files after `MEDIA_IMPORT_SLICE_SECONDS` and pauses the one
+  it is sending at a part boundary, so the housekeeping tasks that share the worker are not
+  starved; the next pass carries on. No database transaction is held while a file or the bucket is
+  read or written.
+- **Disabling takes effect at once.** The importer checks the folder, the project and the limit
+  again while a file is going out, so pausing or removing a folder stops the transfer within
+  seconds, without a restart. The source files are only read.
+- **Switching a copied folder to link reclaims its copies.** Each pass first turns up to
+  `RELINK_PER_PASS` (50) `imported` copies of linked folders into links (`_relink_copies` in
+  `services/media_import.py`): a copy whose version is `ready`, whose file still has the
+  fingerprint the ledger recorded and that a browser plays as it is gets `linked_path`, loses its
+  `s3_key_raw`, `s3_key_processed` and `s3_key_download` and keeps its thumbnail, in one
+  transaction that locks the ledger row and the media file. The asset, the version and everything
+  attached to them stay. The original, the HLS ladder and the download file are deleted only after
+  that commit, so a crash leaves a working link and orphan objects, never a link to deleted ones. A
+  copy that cannot be linked keeps playing from storage and its ledger row says why
+  (`last_error`, prefixed "Kept as a copy: "): a format a browser does not play and a changed file
+  are final, a missing or unreadable file is retried after `RELINK_RETRY` (one hour). Switching to
+  `copy` leaves the links as they are and only changes how the next files are added.
 
 ### Review and Approval
 
@@ -329,13 +428,13 @@ review workflow.
 
 ## Database
 
-**Soft delete is common but not universal.** 13 of the 29 models carry a `deleted_at` column;
-16 do not, including `MediaFile`, `Annotation`, `CommentAttachment`, `CommentReaction`,
-`Notification` and `ActivityLog`. Nothing filters the column automatically — every query does
-it by hand. Soft deletion is also not permanent: `tasks/cleanup_tasks.py` hard-deletes
-soft-deleted rows and reclaims their S3 objects after `SOFT_DELETE_RETENTION_DAYS`
-(default 30), and an admin can do the same earlier for chosen items from the trash
-(`POST /admin/trash/purge`).
+**Soft delete is common but not universal.** 13 of the 32 models carry a `deleted_at` column;
+19 do not, including `MediaFile`, `Annotation`, `CommentAttachment`, `CommentReaction`,
+`Notification`, `ActivityLog` and the three watched-folder models. Nothing filters the column
+automatically — every query does it by hand. Soft deletion is also not permanent:
+`tasks/cleanup_tasks.py` hard-deletes soft-deleted rows and reclaims their S3 objects after
+`SOFT_DELETE_RETENTION_DAYS` (default 30), and an admin can do the same earlier for chosen
+items from the trash (`POST /admin/trash/purge`).
 
 **Deleting one version** (`DELETE /assets/{asset_id}/versions/{version_id}`, editor role) is
 such a soft delete. The version, its comments and its approvals leave the version, comment and
@@ -362,6 +461,9 @@ Key entity relationships:
 
 ```
 Projects ──── ProjectMembers
+    │
+    ├── WatchedFolders ──── WatchedFolderFiles (import ledger → AssetVersions)
+    ├── ProjectMediaScope (optional admin limit on the browsable subtree)
     │
     ├── Folders (nested, max depth 10) ──── Assets
     │

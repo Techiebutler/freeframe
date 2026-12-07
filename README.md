@@ -26,6 +26,7 @@ FreeFrame gives production houses and creative teams a self-hosted platform for 
 - **Approval workflows** with per-reviewer status tracking
 - **Version compare** — put any two versions side-by-side or under a wipe slider, with per-version comments and annotations
 - **Folder organization** within projects
+- **Watched folders** — optionally point a project at folders on the server or a NAS: their videos show up in the project and play straight from the NAS without being copied (or, per folder, are copied and transcoded), and the originals are never touched (see [Watched folders](docs/deployment.md#watched-folders-optional))
 - **Team collaboration** with role-based permissions (org, team, project levels)
 - **Share links** for external reviewers (password-protected, expiring)
 - **Guest commenting** via share links (no account required)

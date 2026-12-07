@@ -1,4 +1,4 @@
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from ..models.asset import Asset, AssetVersion, MediaFile, ProcessingStatus
@@ -184,7 +184,11 @@ def trashed_media(db: Session, *columns):
     return committed_media(db, *columns).filter(IN_TRASH)
 
 
-_ORIGINAL_SUM = func.coalesce(func.sum(MediaFile.file_size_bytes), 0)
+#: The bytes of a media file's original that are in the bucket. A linked file is read from the
+#: watched folder and stores no original, so what it weighs there is not storage used (and a
+#: storage cap must not refuse an upload for a file that is not in the bucket).
+STORED_ORIGINAL_BYTES = case((MediaFile.s3_key_raw.isnot(None), MediaFile.file_size_bytes), else_=0)
+_ORIGINAL_SUM = func.coalesce(func.sum(STORED_ORIGINAL_BYTES), 0)
 _DERIVED_SUM = func.coalesce(func.sum(MediaFile.derived_size_bytes), 0)
 #: **The** used-storage expression: the originals plus every derived byte that
 #: has been measured. Every figure quoted against the instance capacity is this

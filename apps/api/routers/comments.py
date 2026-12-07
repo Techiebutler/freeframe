@@ -86,7 +86,32 @@ def _start_timecode_is_valid(start_tc: str, spec) -> bool:
     return hh <= 23 and mm < 60 and ss < 60 and ff < spec.timebase
 
 
+def _probe_linked_file(media_file, linked_path: str) -> Optional[dict]:
+    """ffprobe's JSON for a linked file, read from the watched folder, or None when it cannot
+    be read (the export then falls back to the default start timecode)."""
+    from ..services import linked_media
+    from ..services import media_source as source
+
+    try:
+        src = source.bounded(source.open_source_file, linked_path)
+        try:
+            return linked_media.run_ffprobe(src, timeout=15)
+        finally:
+            src.close()
+    except (source.MediaSourceError, linked_media.LinkedMediaError) as exc:
+        log.warning(
+            "Could not probe embedded timecode for linked media file %s (%s)",
+            getattr(media_file, "id", None),
+            type(exc).__name__,
+        )
+        return None
+
+
 def _probe_source_timecode(media_file: Optional[MediaFile], spec) -> Optional[str]:
+    linked_path = getattr(media_file, "linked_path", None)
+    if isinstance(linked_path, str) and linked_path:
+        return _first_valid_timecode(_probe_linked_file(media_file, linked_path), spec)
+
     raw_key = getattr(media_file, "s3_key_raw", None)
     if not isinstance(raw_key, str) or not raw_key:
         return None
@@ -133,6 +158,10 @@ def _probe_source_timecode(media_file: Optional[MediaFile], spec) -> Optional[st
         )
         return None
 
+    return _first_valid_timecode(probe_data, spec)
+
+
+def _first_valid_timecode(probe_data: Optional[dict], spec) -> Optional[str]:
     if not isinstance(probe_data, dict):
         return None
 
@@ -1059,9 +1088,12 @@ def export_comments(
                 probe_source = None
                 if media_file is not None:
                     raw_key = media_file.s3_key_raw
-                    if isinstance(raw_key, str) and raw_key:
+                    linked_path = media_file.linked_path
+                    if (isinstance(raw_key, str) and raw_key) or (
+                        isinstance(linked_path, str) and linked_path
+                    ):
                         probe_source = SimpleNamespace(
-                            id=media_file.id, s3_key_raw=raw_key
+                            id=media_file.id, s3_key_raw=raw_key, linked_path=linked_path,
                         )
                         # Release the read transaction before the network request.
                         db.commit()

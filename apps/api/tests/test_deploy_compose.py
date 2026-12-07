@@ -8,9 +8,11 @@ the websecure entrypoint and an http -> https redirect, and is opt-in: the base
 file must not change for anyone who does not pass `-f docker-compose.https.yml`.
 
 docker-compose.images.yml names the published GHCR images,
-docker-compose.storage.yml runs the optional bundled Silo storage and
-docker-compose.gpu.yml gives the transcoding worker an NVIDIA GPU. All are
-opt-in extra `-f` files too: nothing here may change docker-compose.prod.yml.
+docker-compose.storage.yml runs the optional bundled Silo storage,
+docker-compose.gpu.yml gives the transcoding worker an NVIDIA GPU and
+docker-compose.media-source.yml mounts the media folder that Watched folders
+read, read-only, in the two services that need it. All are opt-in extra `-f`
+files too: nothing here may change docker-compose.prod.yml.
 """
 import re
 from pathlib import Path
@@ -19,10 +21,13 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PROD_COMPOSE = REPO_ROOT / "docker-compose.prod.yml"
+DEV_COMPOSE = REPO_ROOT / "docker-compose.dev.yml"
 HTTPS_COMPOSE = REPO_ROOT / "docker-compose.https.yml"
 IMAGES_COMPOSE = REPO_ROOT / "docker-compose.images.yml"
 STORAGE_COMPOSE = REPO_ROOT / "docker-compose.storage.yml"
 GPU_COMPOSE = REPO_ROOT / "docker-compose.gpu.yml"
+MEDIA_SOURCE_COMPOSE = REPO_ROOT / "docker-compose.media-source.yml"
+ENV_EXAMPLE = REPO_ROOT / ".env.example"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 
 APP_SERVICES = ("api", "worker", "email_worker", "webhook_worker", "maintenance_worker", "beat", "web")
@@ -342,4 +347,92 @@ def test_base_prod_worker_has_no_gpu():
     worker = _services(PROD_COMPOSE)["worker"]
     assert "deploy" not in worker
     assert "environment" not in worker
+
+
+def test_media_source_file_touches_only_the_two_services_that_need_it():
+    services = _services(MEDIA_SOURCE_COMPOSE)
+    # The api lists the folders for the picker and the maintenance worker reads the videos.
+    # Nothing else gets the media, and both get exactly the same mount.
+    assert set(services) == {"api", "maintenance_worker"}
+    assert services["api"] == services["maintenance_worker"]
+    assert set(services["api"]) == {"environment", "group_add", "volumes"}
+
+
+def test_media_source_file_mounts_the_root_read_only_and_needs_its_host_path():
+    (volume,) = _services(MEDIA_SOURCE_COMPOSE)["api"]["volumes"]
+    assert volume["type"] == "bind"
+    assert volume["target"] == "/media-source"
+    # Nothing a container does can change or delete the media.
+    assert volume["read_only"] is True
+    # A host path that is unset or empty stops `docker compose` and names the variable,
+    # instead of mounting an empty folder.
+    assert volume["source"].startswith("${MEDIA_SOURCE_HOST_PATH:?"), volume["source"]
+    assert volume["bind"] == {"create_host_path": False}
+
+
+def test_media_source_file_points_the_app_at_the_mount():
+    api = _services(MEDIA_SOURCE_COMPOSE)["api"]
+    # An env file that sets another MEDIA_SOURCE_ROOT cannot send the app away from the mount:
+    # `environment` wins over `env_file`.
+    assert api["environment"] == {"MEDIA_SOURCE_ROOT": api["volumes"][0]["target"]}
+
+
+def test_media_source_group_defaults_to_the_image_users_own_group():
+    # `:-` and not `-`: a MEDIA_SOURCE_GID left empty in the env file falls back too.
+    assert _services(MEDIA_SOURCE_COMPOSE)["api"]["group_add"] == ["${MEDIA_SOURCE_GID:-1000}"]
+
+
+def test_media_source_mount_reaches_every_service_that_runs_the_import_task():
+    """The scan task is routed to one queue, and only a service that consumes that queue can run it.
+
+    A second service consuming it would run the scan, at random, in a container that has no
+    media root: it would skip and import nothing, with every container looking healthy.
+    """
+    from apps.api.tests.test_celery_queue_topology import (
+        effective_queue,
+        queues_from_command,
+        registered_task_names,
+    )
+
+    assert "scan_watched_folders" in registered_task_names()
+    queue = effective_queue("scan_watched_folders")
+    mounted = set(_services(MEDIA_SOURCE_COMPOSE))
+    for compose in (PROD_COMPOSE, DEV_COMPOSE):
+        consumers = {
+            name
+            for name, service in _services(compose).items()
+            if queue in queues_from_command(service.get("command"))
+        }
+        assert consumers, f"nothing in {compose.name} consumes the {queue!r} queue"
+        assert consumers <= mounted, (compose.name, sorted(consumers - mounted))
+
+
+def test_base_compose_files_mount_no_media_root():
+    # Optional means optional: without the extra file nothing is mounted and nothing changes.
+    for compose in (PROD_COMPOSE, DEV_COMPOSE):
+        for name, service in _services(compose).items():
+            for volume in service.get("volumes") or []:
+                assert "/media-source" not in str(volume), (compose.name, name, volume)
+
+
+def test_env_example_shows_the_importer_settings_at_their_defaults():
+    """Copying the file must not change how the importer behaves."""
+    from dotenv import dotenv_values
+
+    from apps.api.config import Settings
+
+    shown = {
+        name: value
+        for name, value in dotenv_values(ENV_EXAMPLE).items()
+        if name.startswith("MEDIA_IMPORT_")
+    }
+    fields = {
+        name.upper(): field
+        for name, field in Settings.model_fields.items()
+        if name.startswith("media_import_")
+    }
+    assert set(shown) == set(fields)
+    for name, value in shown.items():
+        parsed = getattr(Settings(**{name.lower(): value}), name.lower())
+        assert parsed == fields[name].default, name
 

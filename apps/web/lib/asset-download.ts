@@ -1,4 +1,5 @@
 import { api } from '@/lib/api'
+import { absoluteApiUrl } from '@/lib/api-url'
 import type { DownloadOption } from '@/types'
 
 /** What an asset can be downloaded as: the original, then the transcode. */
@@ -22,7 +23,7 @@ export async function downloadAsset(
   // do not cancel each other, and the page is never left.
   const iframe = document.createElement('iframe')
   iframe.style.display = 'none'
-  iframe.src = data.url
+  iframe.src = absoluteApiUrl(data.url)
   document.body.appendChild(iframe)
   setTimeout(() => iframe.remove(), 30000)
 }

@@ -38,6 +38,7 @@ celery_app = Celery(
         "apps.api.tasks.cleanup_tasks",
         "apps.api.tasks.storage_tasks",
         "apps.api.tasks.webhook_tasks",
+        "apps.api.tasks.media_import_tasks",
     ],
 )
 
@@ -81,6 +82,8 @@ celery_app.conf.update(
         "sweep_orphan_s3": {"queue": "maintenance"},
         # A listing per unmeasured version: long, I/O heavy, latency-insensitive.
         "backfill_media_derived_size": {"queue": "maintenance"},
+        # Reads the media root, which only the API and the maintenance worker mount.
+        "scan_watched_folders": {"queue": "maintenance"},
         # Not housekeeping: this one is dispatched from a request handler and
         # is a full FFmpeg re-encode, so it belongs with the other transcoding
         # work rather than behind an hour-long bucket sweep.
@@ -126,6 +129,15 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute=0, hour=4, day_of_week=0),  # weekly, Sunday 04:00 UTC
     },
 }
+
+if settings.media_import_enabled:
+    # Every few seconds, not hourly like the rest. A run that waits in the queue behind a
+    # long one is dropped once it is stale, so a slow pass never leaves a backlog of them.
+    celery_app.conf.beat_schedule["scan-watched-folders"] = {
+        "task": "scan_watched_folders",
+        "schedule": float(settings.media_import_scan_interval_seconds),
+        "options": {"expires": max(60, 4 * settings.media_import_scan_interval_seconds)},
+    }
 
 
 import logging

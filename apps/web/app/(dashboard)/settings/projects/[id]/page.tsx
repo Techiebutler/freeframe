@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import useSWR from 'swr'
 import * as Tabs from '@radix-ui/react-tabs'
-import { ChevronDown, ChevronRight, Lock, Settings2, Shield, Users } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderSync, Lock, Settings2, Shield, Users } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { effectiveProjectRole } from '@/lib/project-role'
@@ -16,6 +16,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useBranding } from '@/components/shared/branding-provider'
 import { ProjectGeneralTab } from '@/components/projects/settings/general-tab'
 import { ProjectPeopleTab } from '@/components/projects/settings/people-tab'
+import { ProjectWatchedFoldersTab } from '@/components/projects/settings/watched-folders-tab'
 import { ProjectDangerTab } from '@/components/projects/settings/danger-tab'
 import { ProjectPoster } from '@/components/projects/project-poster'
 import { ProjectChip } from '@/components/settings/project-list'
@@ -24,6 +25,7 @@ import type { Project, ProjectMember } from '@/types'
 const TABS = [
   { value: 'general', label: 'General', icon: Settings2 },
   { value: 'people', label: 'People', icon: Users },
+  { value: 'watched-folders', label: 'Watched folders', icon: FolderSync },
 ] as const
 
 type TabValue = (typeof TABS)[number]['value']
@@ -34,9 +36,10 @@ function toTab(value: string | null): TabValue {
 
 /**
  * Project settings: General (details, cover, share page branding, and a
- * collapsed Delete project row at its end) and People, each reachable as
- * `?tab=`. An unknown tab opens General; `?tab=danger` opens General with the
- * Delete project row open.
+ * collapsed Delete project row at its end), People, and Watched folders (the
+ * media folders on the server whose new videos are imported), each reachable
+ * as `?tab=`. An unknown tab opens General; `?tab=danger` opens General with
+ * the Delete project row open.
  *
  * Owner only, as the API is for everything on it: anyone else gets a short
  * card rather than forms whose every save would be refused. An instance admin
@@ -139,7 +142,7 @@ export default function ProjectSettingsPage() {
       </div>
     )
   } else {
-    // People and the Delete project row end in the bottom-right corner, where
+    // The other tabs and the Delete project row end in the bottom-right corner, where
     // the shell floats "Powered by FreeFrame" above the page, so they leave room
     // below their last control to scroll it clear. General's save bar reserves
     // the corner itself, so there the row carries the reserve. See the badge in
@@ -162,7 +165,7 @@ export default function ProjectSettingsPage() {
         {/* Keyed so a draft in General never carries over to another project:
             ProjectGeneralTab takes its saved values once. */}
         <Tabs.Root key={projectId} value={tab} onValueChange={selectTab}>
-          {/* The only General/People switch, at every width: the page owns the
+          {/* The only switch between the tabs, at every width: the page owns the
               tab state, so a search or a failed list request that empties the
               rail cannot take it away. Scrolls sideways on a phone rather than
               wrapping. */}
@@ -215,6 +218,9 @@ export default function ProjectSettingsPage() {
           </Tabs.Content>
           <Tabs.Content value="people" className={cn('pt-6', clearBadge)}>
             <ProjectPeopleTab projectId={projectId} />
+          </Tabs.Content>
+          <Tabs.Content value="watched-folders" className={cn('pt-6', clearBadge)}>
+            <ProjectWatchedFoldersTab projectId={projectId} />
           </Tabs.Content>
         </Tabs.Root>
       </>

@@ -1,0 +1,60 @@
+# ============================================================
+# FreeFrame - optional read-only media folder for Watched folders
+# ============================================================
+# Usage: add it to the -f files you already use, for example
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml \
+#     -f docker-compose.images.yml -f docker-compose.media-source.yml up -d
+# or, for the development stack (it reads .env):
+#   docker compose -f docker-compose.dev.yml -f docker-compose.media-source.yml up -d
+# (use the same -f flags for every later command)
+#
+# In .env.prod (.env for the development stack) set:
+#   MEDIA_SOURCE_HOST_PATH  the folder of THIS HOST that holds the media, for example
+#                           /mnt/nas/productions. Check that it exists, and that a network
+#                           share is mounted, before you start: Docker may create a missing
+#                           folder, empty and owned by root (create_host_path: false below
+#                           asks it not to, but not every Compose release honours that).
+#   MEDIA_SOURCE_GID        optional: the numeric id of the host group that may read the
+#                           media (stat -c %g /mnt/nas/productions). See "Permissions".
+#
+# It mounts that folder READ-ONLY at /media-source, in the two containers that need it and
+# in no other:
+#   api                 lists the folders for the picker (Project settings > Watched folders)
+#                       and plays the videos of folders added in link mode
+#   maintenance_worker  scans the folders chosen there and reads their videos: it links them to
+#                       the project or, in copy mode, copies them to S3
+# A file is only read: a linked video is played from where it is, a copied one is sent to S3,
+# and the source file stays where it is, so nothing here can change or delete your media.
+#
+# Choosing, pausing and removing watched folders happens in the interface and needs no
+# restart. Only a change to this file or to the variables above does: run the same `up -d`
+# again. A share mounted on the host after the containers started is not visible in them
+# until `docker compose <the same -f flags> restart api maintenance_worker`.
+#
+# Permissions. Read-only stops the containers from changing the media, but they still need
+# the right to read it. The production containers run as the unprivileged user `appuser`
+# (uid 1000 and gid 1000 in the published image; docker compose exec api id shows it) with
+# every Linux capability dropped, so nothing bypasses the file permissions: every folder
+# needs r-x and every file r-- for that user, through the "other" bits, an ACL, or a group.
+# For a group, set MEDIA_SOURCE_GID to its numeric id. The default, 1000, is the user's own
+# group and changes nothing. A CIFS or NFS share is read through the mount options and the
+# export rules of the host. On a host with SELinux enforcing, the folder also needs a label
+# that containers may read.
+# See "Watched folders" in docs/deployment.md.
+
+x-media-source: &media-source
+  group_add:
+    - "${MEDIA_SOURCE_GID:-1000}"
+  environment:
+    MEDIA_SOURCE_ROOT: /media-source
+  volumes:
+    - type: bind
+      source: ${MEDIA_SOURCE_HOST_PATH:?set MEDIA_SOURCE_HOST_PATH in your env file to the folder of this host to share at /media-source}
+      target: /media-source
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  api: *media-source
+  maintenance_worker: *media-source

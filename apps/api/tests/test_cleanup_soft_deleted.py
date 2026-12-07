@@ -15,7 +15,7 @@ from apps.api.models.share import ShareLink, ShareLinkItem, ShareLinkActivity, A
 from apps.api.models.metadata import MetadataField, AssetMetadata, Collection, CollectionShare, FieldType
 from apps.api.models.branding import ProjectBranding, WatermarkSettings
 from apps.api.models.activity import Mention, ActivityLog, Notification, NotificationType
-
+from apps.api.models.media_source import ProjectMediaScope, WatchedFolder, WatchedFolderFile
 
 # ── seed helpers (module-level; extended by later tasks) ─────────────────────────
 
@@ -356,6 +356,78 @@ def test_purge_soft_deleted_purges_standalone_old_version(real_db, monkeypatch):
     assert counts.versions == 1
 
 
+# ── Watched folders: what the GC does with the import ledger ─────────────────────
+
+def _watched(db, project, owner, path="Clients/Acme"):
+    folder = WatchedFolder(project_id=project.id, relative_path=path, created_by=owner.id)
+    db.add(folder); db.flush()
+    return folder
+
+
+def _imported(db, project, folder, asset, version):
+    row = WatchedFolderFile(
+        project_id=project.id, watched_folder_id=folder.id, relative_path="Clients/Acme/a.mp4",
+        size_bytes=1, mtime_ns=1, status="imported", fingerprint="f",
+        asset_id=asset.id, version_id=version.id,
+    )
+    db.add(row); db.flush()
+    return row
+
+
+def test_purge_project_removes_its_watched_folders_and_leaves_other_projects_alone(real_db, monkeypatch):
+    monkeypatch.setattr(ct, "delete_object", lambda k: None)
+    monkeypatch.setattr(ct, "delete_prefix", lambda k: None)
+    owner = _user(real_db)
+    gone, kept = _project(real_db, owner), _project(real_db, owner)
+    for project in (gone, kept):
+        asset = _asset(real_db, project, owner)
+        _imported(real_db, project, _watched(real_db, project, owner), asset, _version(real_db, asset, owner))
+        real_db.add(ProjectMediaScope(project_id=project.id, relative_path="Clients"))
+    real_db.flush()
+
+    ct._purge_project(real_db, gone.id, ct.PurgeCounts())
+
+    for model in (WatchedFolder, WatchedFolderFile, ProjectMediaScope):
+        assert real_db.query(model).filter_by(project_id=gone.id).count() == 0
+        assert real_db.query(model).filter_by(project_id=kept.id).count() == 1
+
+
+def test_purging_an_imported_asset_keeps_the_record_that_stops_a_second_import(real_db, monkeypatch):
+    monkeypatch.setattr(ct, "delete_object", lambda k: None)
+    monkeypatch.setattr(ct, "delete_prefix", lambda k: None)
+    owner = _user(real_db)
+    project = _project(real_db, owner)
+    asset = _asset(real_db, project, owner)
+    row = _imported(real_db, project, _watched(real_db, project, owner), asset, _version(real_db, asset, owner))
+
+    ct._purge_asset(real_db, asset.id, ct.PurgeCounts())
+
+    real_db.expire_all()
+    kept = real_db.get(WatchedFolderFile, row.id)
+    assert (kept.asset_id, kept.version_id) == (None, None)
+    assert (kept.status, kept.fingerprint) == ("imported", "f")
+
+
+def test_purging_an_imported_version_keeps_the_record_that_stops_a_second_import(real_db, monkeypatch):
+    monkeypatch.setattr(settings, "soft_delete_retention_days", 30)
+    monkeypatch.setattr(ct, "delete_object", lambda k: None)
+    monkeypatch.setattr(ct, "delete_prefix", lambda k: None)
+    owner = _user(real_db)
+    project = _project(real_db, owner)
+    asset = _asset(real_db, project, owner)
+    stale = _version(real_db, asset, owner, deleted_hours_ago=24 * 40)
+    asset_id, stale_id = asset.id, stale.id
+    row = _imported(real_db, project, _watched(real_db, project, owner), asset, stale)
+
+    ct._purge_soft_deleted(real_db, ct.PurgeCounts())
+
+    real_db.expire_all()
+    assert real_db.query(AssetVersion).filter_by(id=stale_id).count() == 0
+    kept = real_db.get(WatchedFolderFile, row.id)
+    assert (kept.asset_id, kept.version_id) == (asset_id, None)
+    assert kept.status == "imported"
+
+
 def test_purge_soft_deleted_disabled_when_zero(monkeypatch):
     monkeypatch.setattr(settings, "soft_delete_retention_days", 0)
     db = _make_mock_db()
@@ -414,6 +486,7 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
     import apps.api.models.activity  # noqa: F401
     import apps.api.models.user  # noqa: F401
     import apps.api.models.instance_settings  # noqa: F401
+    import apps.api.models.media_source  # noqa: F401
     from apps.api.database import Base
 
     # Every table the GC cascade hard-deletes rows from (grep `cleanup_tasks.py` for
@@ -424,6 +497,7 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         "collection_shares", "share_link_items", "share_link_activity", "watermark_settings",
         "project_members", "project_brandings", "activity_logs", "annotations", "comment_attachments",
         "comment_reactions", "mentions", "notifications",
+        "watched_folders", "watched_folder_files", "project_media_scopes",
     }
     # (referencing_table, referencing_column) confirmed handled by a _purge_* helper.
     KNOWN_HANDLED = {
@@ -432,6 +506,10 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         ("project_brandings", "project_id"), ("watermark_settings", "project_id"),
         ("metadata_fields", "project_id"), ("collections", "project_id"),
         ("project_members", "project_id"), ("activity_logs", "project_id"),
+        ("watched_folders", "project_id"), ("watched_folder_files", "project_id"),
+        ("project_media_scopes", "project_id"),
+        # -> watched_folders.id (the ledger outlives a removed folder; `_purge_project` deletes it)
+        ("watched_folder_files", "watched_folder_id"),
         # -> folders.id
         ("assets", "folder_id"), ("share_links", "folder_id"), ("share_link_items", "folder_id"),
         ("asset_shares", "folder_id"), ("folders", "parent_id"),
@@ -439,9 +517,13 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         ("asset_versions", "asset_id"), ("comments", "asset_id"), ("share_links", "asset_id"),
         ("share_link_items", "asset_id"), ("asset_shares", "asset_id"), ("asset_metadata", "asset_id"),
         ("activity_logs", "asset_id"), ("notifications", "asset_id"), ("approvals", "asset_id"),
+        # the import ledger keeps its row and loses the link: `_purge_asset` nulls it
+        ("watched_folder_files", "asset_id"),
         # -> asset_versions.id
         ("media_files", "version_id"), ("carousel_items", "version_id"),
         ("comments", "version_id"), ("approvals", "version_id"),
+        # same for the version: `_purge_version` nulls it
+        ("watched_folder_files", "version_id"),
         # -> media_files.id
         ("carousel_items", "media_file_id"),
         # -> comments.id

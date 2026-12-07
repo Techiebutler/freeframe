@@ -33,6 +33,12 @@ webhook_worker, maintenance_worker, beat, web.
 > docker compose -f docker-compose.dev.yml restart worker email_worker webhook_worker maintenance_worker beat
 > ```
 
+> **Watched folders need a mounted media root.** Without one the project's **Watched folders** tab
+> says that no media source is mounted, and the importer (it runs in `maintenance_worker`) does
+> nothing. To try it locally, set `MEDIA_SOURCE_HOST_PATH` in `.env` and start the stack with
+> `-f docker-compose.dev.yml -f docker-compose.media-source.yml`. See
+> [`docs/deployment.md`](docs/deployment.md#watched-folders-optional).
+
 > **The dev stack really deletes local data on a schedule.** `maintenance_worker` and `beat` run
 > the stale-upload reaper hourly and hard-delete soft-deleted rows at 03:00 UTC, reclaiming S3
 > objects. Set `STALE_UPLOAD_TIMEOUT_HOURS=0` and `SOFT_DELETE_RETENTION_DAYS=0` in `.env` to
@@ -156,9 +162,10 @@ Read this section before writing backend code or tests.
   `routers/share.py`, `services/permissions.py`, key `apps/web` files) goes missing. If a
   test is genuinely obsolete, replace it — don't remove coverage.
 
-- **Soft delete is common but not universal, and it is not automatic.** 13 of the 29 models
-  carry a `deleted_at` column; 16 do not, including `MediaFile`, `Annotation`,
-  `CommentAttachment`, `CommentReaction`, `Notification` and `ActivityLog`. Check the model
+- **Soft delete is common but not universal, and it is not automatic.** 13 of the 32 models
+  carry a `deleted_at` column; 19 do not, including `MediaFile`, `Annotation`,
+  `CommentAttachment`, `CommentReaction`, `Notification`, `ActivityLog` and the watched-folder
+  models (`WatchedFolder`, `WatchedFolderFile`, `ProjectMediaScope`). Check the model
   before assuming. Where the column exists, prefer setting it over deleting the row, and
   filter `deleted_at.is_(None)` **by hand in every query** — nothing filters it for you,
   there is no automatic soft-delete layer. Soft deletion is not

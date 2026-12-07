@@ -58,7 +58,8 @@ def apply_watermark(
         source = db.query(MediaFile).filter(
             MediaFile.version_id == latest_version.id
         ).first()
-        if not source:
+        if not source or not source.s3_key_raw:
+            # Nothing to burn into: a linked file is not in storage (the API refuses it too).
             return
 
         s3 = get_s3_client()

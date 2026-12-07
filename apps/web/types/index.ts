@@ -708,6 +708,77 @@ export interface TrashResponse {
   assets: TrashItem[]
 }
 
+// ─── Watched folders ──────────────────────────────────────────────────────────
+// Every path is relative to the media source mounted on the server, POSIX
+// style, with no leading slash. An empty string is the media source itself.
+
+export interface WatchedFolderCounts {
+  pending: number
+  importing: number
+  imported: number
+  failed: number
+  /** Of `imported`, the videos whose copy is in FreeFrame storage (the rest are linked). */
+  copied: number
+}
+
+/**
+ * How a folder's videos reach the project. `link` reads the files from the
+ * server where they are, with nothing stored twice; `copy` uploads each one
+ * into FreeFrame's own storage and transcodes it. It can be switched later:
+ * switching to `link` turns the copies a browser can play into links and frees
+ * their storage, switching to `copy` only concerns videos not added yet.
+ */
+export type WatchedFolderStorageMode = 'link' | 'copy'
+
+/** One folder of the media source that feeds a project. */
+export interface WatchedFolder {
+  id: string
+  project_id: string
+  path: string
+  enabled: boolean
+  include_subfolders: boolean
+  storage_mode: WatchedFolderStorageMode
+  /** A folder-level problem right now (missing, unreadable, outside the allowed area, not mounted). */
+  error: string | null
+  last_scan_at: string | null
+  /** The newest file that failed to import, e.g. "Clients/Acme/Exports/cut.mp4: storage limit reached". */
+  last_import_error: string | null
+  /** Why the newest copy that could not become a link stays a copy, as "path: reason". */
+  kept_copy_reason: string | null
+  /** `pending` is waiting (not stable yet, or queued); `failed` is being retried with back-off. */
+  counts: WatchedFolderCounts
+  created_at: string
+}
+
+/** GET /projects/{id}/watched-folders. */
+export interface WatchedFoldersResponse {
+  /** False when no media source is mounted on the server. */
+  root_available: boolean
+  /** The limit an instance admin set for this project; null is the whole media source. */
+  scope_path: string | null
+  folders: WatchedFolder[]
+}
+
+/** An immediate sub-folder of the folder being browsed. */
+export interface MediaFolderEntry {
+  name: string
+  path: string
+}
+
+/** GET /projects/{id}/watched-folders/browse. */
+export interface MediaBrowseResponse {
+  /** The folder being listed. */
+  path: string
+  /** The topmost folder the caller may open: the project's limit, or '' when there is none. */
+  root_path: string
+  /** Null when `path` is `root_path`. */
+  parent_path: string | null
+  /** Sub-folders only, sorted by name. */
+  entries: MediaFolderEntry[]
+  /** True when the folder has more sub-folders than the server lists. */
+  truncated: boolean
+}
+
 // ─── API Response Wrappers ────────────────────────────────────────────────────
 
 export interface ApiError {

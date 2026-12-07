@@ -44,7 +44,8 @@ class DownloadChoice:
     label: str
     # The container, as the person picking would name it: "MOV", "MP4".
     format: str
-    s3_key: str
+    # None for a linked file: it is not in storage, and is served from where it lies.
+    s3_key: Optional[str]
     size_bytes: Optional[int]
 
 
@@ -95,7 +96,8 @@ def download_choices(
 
     Without `allow_original` the original is left out, unless the version has no
     transcode file: then it is the only thing a download can be, and is what a
-    download served before there was a choice.
+    download served before there was a choice. A linked file is such a version:
+    its one download is the file itself, read from where it lies.
     """
     choices = [DownloadChoice(
         id=ORIGINAL,
@@ -148,7 +150,7 @@ def describe_choices(
             label = _transcode_label(asset_type, media_file)
             if label != "transcode":
                 c.label = label
-        if c.size_bytes is None:
+        if c.size_bytes is None and c.s3_key is not None:
             try:
                 c.size_bytes = head_object_size(c.s3_key)
             except Exception:  # noqa: BLE001

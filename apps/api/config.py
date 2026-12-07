@@ -126,6 +126,27 @@ class Settings(BaseSettings):
     # after reading the report-only output.
     orphan_sweep_max_orphan_ratio: float = 0.5
 
+    # Watched folders (services/media_source.py, services/media_import.py). The administrator
+    # mounts a media folder read-only at this path in the `api` container, which browses it for
+    # the project settings picker, and in `maintenance_worker`, which imports from it. Project
+    # owners then choose sub-folders of it in the UI, so adding, pausing or removing one never
+    # touches Docker. A path that does not exist means nothing is mounted: the picker says so
+    # and the importer idles. Only paths relative to this root are ever stored or returned.
+    media_source_root: str = "/media-source"
+    # Import switch for the worker only; the picker keeps working. false imports nothing.
+    media_import_enabled: bool = True
+    # Seconds between two scans of the watched folders.
+    media_import_scan_interval_seconds: int = Field(30, ge=5)
+    # A file is imported only once its size and modification time have stayed the same this
+    # long, so a copy still in progress is left alone. 0 trusts the first look.
+    media_import_stable_seconds: int = Field(60, ge=0)
+    # One scan stops starting new work after this long and carries on at the next one, so an
+    # upload of a very large file never holds up the housekeeping tasks that share the queue.
+    media_import_slice_seconds: int = Field(120, ge=10)
+    # Videos kept track of per watched folder. A folder with more is reported as such and only
+    # the first ones (by path) are imported: pick a narrower folder.
+    media_import_max_files_per_folder: int = Field(50000, ge=1)
+
     # Worker concurrency settings
     transcoding_concurrency: int = 2  # Number of concurrent video transcoding jobs
     email_concurrency: int = 2  # Number of concurrent email sending jobs

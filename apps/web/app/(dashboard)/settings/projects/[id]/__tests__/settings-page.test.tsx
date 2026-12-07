@@ -84,6 +84,7 @@ beforeEach(() => {
     if (url === '/projects/p2/branding') return { ...BRANDING, id: 'b2', project_id: 'p2' }
     if (url === '/projects/p1/members') return members
     if (url.startsWith('/users?ids=')) return [{ id: 'u1', name: 'Owner', email: 'o@example.com' }]
+    if (url === '/projects/p1/watched-folders') return { root_available: true, scope_path: null, folders: [] }
     throw new Error(`unexpected GET ${url}`)
   })
 })
@@ -95,10 +96,10 @@ afterEach(() => {
 })
 
 describe('who sees the settings', () => {
-  it('shows the owner two tabs', async () => {
+  it('shows the owner General, People and Watched folders', async () => {
     renderPage()
     const tabs = await screen.findAllByRole('tab')
-    expect(tabs.map((t) => t.textContent)).toEqual(['General', 'People'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['General', 'People', 'Watched folders'])
     expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true')
   })
 
@@ -138,6 +139,7 @@ describe('who sees the settings', () => {
 describe('deep links', () => {
   it.each([
     ['people', 'People'],
+    ['watched-folders', 'Watched folders'],
     ['danger', 'General'],
     ['general', 'General'],
     ['branding', 'General'],
@@ -146,6 +148,18 @@ describe('deep links', () => {
     nav.search = `tab=${tab}`
     renderPage()
     expect(await screen.findByRole('tab', { name: label })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('?tab=watched-folders shows the watched folders, which are read only once that tab opens', async () => {
+    renderPage()
+    await screen.findByLabelText('Name')
+    expect(api.get).not.toHaveBeenCalledWith('/projects/p1/watched-folders')
+
+    cleanup()
+    nav.search = 'tab=watched-folders'
+    renderPage()
+    expect(await screen.findByText('No watched folders yet')).toBeInTheDocument()
+    expect(api.get).toHaveBeenCalledWith('/projects/p1/watched-folders')
   })
 
   it('follows a link to another tab while the page stays mounted', async () => {
@@ -171,6 +185,8 @@ describe('deep links', () => {
     renderPage()
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'People' }))
     expect(nav.replace).toHaveBeenCalledWith('/settings/projects/p1?tab=people', { scroll: false })
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Watched folders' }))
+    expect(nav.replace).toHaveBeenCalledWith('/settings/projects/p1?tab=watched-folders', { scroll: false })
   })
 })
 
@@ -197,9 +213,10 @@ describe('the end of a tab under the floating credit', () => {
   // The shell floats "Powered by FreeFrame" 1rem above the window's bottom
   // edge, on the right. Measured in Chromium at 375x740 with four members,
   // the last row's Remove button was under it at the end of the scroll:
-  // `elementFromPoint` returned the badge's span. People and the Delete project
-  // row end in that corner, so they leave room below their content while the
-  // badge is shown. General's save bar reserves the corner itself.
+  // `elementFromPoint` returned the badge's span. People, Watched folders and
+  // the Delete project row end in that corner, so they leave room below their
+  // content while the badge is shown. General's save bar reserves the corner
+  // itself.
   const RESERVE = 'pb-[calc(3.5rem+env(safe-area-inset-bottom))]'
   // General stays mounted behind the others, so there are two panels.
   const activePanel = () =>
@@ -210,6 +227,14 @@ describe('the end of a tab under the floating credit', () => {
     nav.search = 'tab=people'
     renderPage()
     await screen.findByRole('tab', { name: 'People' })
+    expect(activePanel().className.split(/\s+/)).toContain(RESERVE)
+  })
+
+  it('the Watched folders tab can scroll its last control clear of the badge', async () => {
+    useBrandingStore.setState({ loaded: true, poweredByFreeframe: true })
+    nav.search = 'tab=watched-folders'
+    renderPage()
+    await screen.findByText('No watched folders yet')
     expect(activePanel().className.split(/\s+/)).toContain(RESERVE)
   })
 

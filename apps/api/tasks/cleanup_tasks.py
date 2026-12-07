@@ -20,6 +20,7 @@ from ..models.folder import Folder
 from ..models.metadata import MetadataField, AssetMetadata, Collection, CollectionShare
 from ..models.branding import ProjectBranding, WatermarkSettings
 from ..models.instance_branding import InstanceBranding
+from ..models.media_source import ProjectMediaScope, WatchedFolder, WatchedFolderFile
 from ..models.user import User
 from ..models.activity import Mention, ActivityLog, Notification
 from ..services.owned_keys import is_project_logo_key
@@ -172,8 +173,11 @@ def _reclaim_media_s3(mf, counts: PurgeCounts) -> None:
     *prefix* delete, and a prefix cannot be cleared by asking whether another
     row holds the same string. It has to ask whether any live row's keys fall
     under it.
+    A linked media file has no `s3_key_raw`: its original is the file in the watched folder, and
+    this never touches it. Only the thumbnail (and anything the transcoder wrote) is reclaimed.
     """
-    _reclaim(counts, "object", mf.s3_key_raw)
+    if mf.s3_key_raw:
+        _reclaim(counts, "object", mf.s3_key_raw)
     if mf.s3_key_processed:
         _reclaim(counts, "prefix", mf.s3_key_processed)
     if mf.s3_key_download:
@@ -197,7 +201,7 @@ def _purge_version(db, version_id, counts: PurgeCounts) -> None:
         # An upload still open leaks its parts if only the keys go: the parts are
         # not reachable by key and no listing finds them on every backend. Same
         # call `_dispose_version_files` makes when a user discards an upload.
-        if v.upload_id and v.processing_status == ProcessingStatus.uploading:
+        if v.upload_id and v.processing_status == ProcessingStatus.uploading and mf.s3_key_raw:
             _reclaim(counts, "abort", mf.s3_key_raw, v.upload_id)
         _reclaim_media_s3(mf, counts)
     counts.media_files += len(media)
@@ -206,6 +210,12 @@ def _purge_version(db, version_id, counts: PurgeCounts) -> None:
     for c in db.query(Comment).filter(Comment.version_id == version_id).all():
         _purge_comment(db, c.id, counts)
     db.query(Approval).filter(Approval.version_id == version_id).delete(synchronize_session=False)
+    # The import ledger outlives the version: its row is what stops a watched folder's file from
+    # being imported again. The link is cleared and the row kept (the FK is ON DELETE SET NULL
+    # as well, so this does not depend on the constraint).
+    db.query(WatchedFolderFile).filter(WatchedFolderFile.version_id == version_id).update(
+        {WatchedFolderFile.version_id: None}, synchronize_session=False,
+    )
     db.query(AssetVersion).filter(AssetVersion.id == version_id).delete(synchronize_session=False)
     counts.versions += 1
     db.flush()
@@ -287,6 +297,10 @@ def _purge_asset(db, asset_id, counts: PurgeCounts) -> None:
     db.query(AssetShare).filter(AssetShare.asset_id == asset_id).delete(synchronize_session=False)
     _purge_activity_logs(db, ActivityLog.asset_id, asset_id)
     db.query(Notification).filter(Notification.asset_id == asset_id).delete(synchronize_session=False)
+    # Same as for a version: the ledger row stays, unlinked.
+    db.query(WatchedFolderFile).filter(WatchedFolderFile.asset_id == asset_id).update(
+        {WatchedFolderFile.asset_id: None}, synchronize_session=False,
+    )
     db.query(Asset).filter(Asset.id == asset_id).delete(synchronize_session=False)
     counts.assets += 1
     db.flush()
@@ -350,6 +364,10 @@ def _purge_project(db, project_id, counts: PurgeCounts) -> None:
             _reclaim(counts, "object", branding.logo_s3_key)
         db.query(ProjectBranding).filter(ProjectBranding.project_id == project_id).delete(synchronize_session=False)
     db.query(WatermarkSettings).filter(WatermarkSettings.project_id == project_id).delete(synchronize_session=False)
+    # Watched folders go with their project: the ledger first, it points at the folders.
+    db.query(WatchedFolderFile).filter(WatchedFolderFile.project_id == project_id).delete(synchronize_session=False)
+    db.query(WatchedFolder).filter(WatchedFolder.project_id == project_id).delete(synchronize_session=False)
+    db.query(ProjectMediaScope).filter(ProjectMediaScope.project_id == project_id).delete(synchronize_session=False)
     db.query(ProjectMember).filter(ProjectMember.project_id == project_id).delete(synchronize_session=False)
     _purge_activity_logs(db, ActivityLog.project_id, project_id)
     if p.poster_s3_key:
@@ -402,9 +420,10 @@ def _dispose_version_files(db: Session, v: AssetVersion) -> None:
     # AbortMultipartUpload on a known (key, upload id) works on every backend
     # regardless of what its listing does.
     for mf in db.query(MediaFile).filter(MediaFile.version_id == v.id).all():
-        if v.upload_id:
-            _safe(abort_multipart_upload, mf.s3_key_raw, v.upload_id)
-        _safe(delete_object, mf.s3_key_raw)
+        if mf.s3_key_raw:
+            if v.upload_id:
+                _safe(abort_multipart_upload, mf.s3_key_raw, v.upload_id)
+            _safe(delete_object, mf.s3_key_raw)
         if mf.s3_key_processed:
             _safe(delete_prefix, mf.s3_key_processed)
         if mf.s3_key_download:
@@ -429,6 +448,8 @@ def _holds_a_master(db: Session, v: AssetVersion) -> bool:
     lookup that fails is not evidence that nothing is there.
     """
     for mf in db.query(MediaFile).filter(MediaFile.version_id == v.id).all():
+        if not mf.s3_key_raw:
+            continue
         try:
             if head_object_size(mf.s3_key_raw) is not None:
                 return True
