@@ -14,7 +14,7 @@ import {
   assertReadable, FileUnreadableError, FILE_READ_FAILED_MESSAGE,
 } from '@/lib/upload-readable'
 import { useUploadSpeedStore } from './upload-speed-store'
-import type { AssetResponse } from '@/types'
+import type { AssetResponse, AssetVersion } from '@/types'
 
 const CHUNK_SIZE = 10 * 1024 * 1024 // 10 MB
 const HISTORY_PAGE_SIZE = 20
@@ -185,7 +185,7 @@ function beatingInAnotherTab(fileId: string, now: number): boolean {
  * to and its heartbeat reaching the other tabs (spec goal 11). One key per
  * upload: `RESUME_CLAIM_PREFIX` followed by the version id. Not the row id: a
  * row this tab is sending and the history row another tab shows for the same
- * upload (`history-<asset id>`) are two ids for one multipart upload, and
+ * upload (`history-<asset id>-<uploader id>`) are two ids for one multipart upload, and
  * claims on two keys both stood, so both tabs sent into it.
  *
  * The check above reads the other tabs' heartbeats, and two tabs that Resume
@@ -1428,12 +1428,14 @@ export interface UploadFile {
   /**
    * True for a row rebuilt from `/me/assets` rather than started here.
    *
-   * These rows are the user's own assets now that the panel asks with
-   * `filter=owned`, but being an asset's creator is not proof of the `editor`
-   * role that renaming needs. That filter carries no membership term at all, so
-   * an asset comes back long after the role that created it was demoted or the
-   * membership removed, and the rename would answer 403. A row this session
-   * started is proof, because starting it required the same role.
+   * These rows are the user's own uploads now that the panel asks with
+   * `filter=uploaded`, but having uploaded a version is not proof of the
+   * `editor` role that renaming needs. That filter asks only that the user can
+   * still open the asset, which a reviewer can, and so can the asset's creator
+   * with no membership at all, so an upload comes back long after the role that
+   * sent it was demoted or the membership removed, and the rename would answer
+   * 403. A row this session started is proof, because starting it required the
+   * same role.
    */
   fromHistory?: boolean
   /** Why a rename that happened without the user watching was refused. The
@@ -1932,16 +1934,20 @@ function mimeFromAssetType(assetType: string): string {
 
 function mergeHistoryAssets(existing: UploadFile[], assets: AssetResponse[]): UploadFile[] {
   // An asset is skipped only for a row that could stand in for its history
-  // row: one of the creator's own, or one with no owner yet, which a later
-  // check may give to the creator. Another account's row for it -- a version
-  // that account sent of an asset this one created -- is hidden from the
-  // creator, and must not hide the asset from the creator's history.
-  const standsIn = (a: AssetResponse) => existing.some((f) =>
-    f.assetId === a.id && (f.ownerId === undefined || f.ownerId === a.created_by))
+  // row: one of the uploader's own, or one with no owner yet, which a later
+  // check may give to the uploader. Another account's row for it -- a version
+  // that account sent of an asset this one uploaded to -- is hidden from the
+  // uploader, and must not hide the asset from the uploader's history.
+  const standsIn = (a: AssetResponse, v: AssetVersion) => existing.some((f) =>
+    f.assetId === a.id && (f.ownerId === undefined || f.ownerId === v.created_by))
   const newFiles: UploadFile[] = assets
-    .filter((a) => a.latest_version && !standsIn(a))
+    .filter((a) => a.uploaded_version && !standsIn(a, a.uploaded_version))
     .map((a) => {
-      const v = a.latest_version!
+      // The user's own upload of the asset, which is not always its latest
+      // version: a colleague may have sent one since. The row is that upload,
+      // with its file, its status and its time, which is also the time
+      // `filter=uploaded` pages by.
+      const v = a.uploaded_version!
       const file = v.files?.[0]
       // History is all a browser has for an upload started somewhere else, and
       // an `uploading` version there used to come back as Interrupted even
@@ -1951,7 +1957,12 @@ function mergeHistoryAssets(existing: UploadFile[], assets: AssetResponse[]): Up
         ? 'elsewhere' as const
         : mapProcessingStatus(v.processing_status)
       return {
-        id: `history-${a.id}`,
+        // Keyed on the uploader as well as the asset: every account that sent
+        // a version of the asset gets a history row for it, and this store
+        // keeps every account's rows, so an id on the asset alone was shared.
+        // Then a lookup by id found the other account's row, and one
+        // account's Resume or Remove acted on the other's row.
+        id: `history-${a.id}-${v.created_by}`,
         fileName: file?.original_filename ?? a.name,
         fileSize: file?.file_size_bytes ?? 0,
         fileType: file?.mime_type ?? mimeFromAssetType(a.asset_type),
@@ -1971,9 +1982,9 @@ function mergeHistoryAssets(existing: UploadFile[], assets: AssetResponse[]): Up
         ...(status === 'complete' ? { completedAt: new Date(v.last_activity_at ?? v.created_at).getTime() } : {}),
         elsewhereUntil: status === 'elsewhere' ? until : undefined,
         fromHistory: true,
-        // `/me/assets?filter=owned` lists the assets this account created, so
-        // the creator is the owner, and the row shows to them like any other.
-        ownerId: a.created_by,
+        // `/me/assets?filter=uploaded` lists what this account uploaded, so
+        // the uploader is the owner, and the row shows to them like any other.
+        ownerId: v.created_by,
       }
     })
   return [...existing, ...newFiles]
@@ -3660,7 +3671,7 @@ const storeCreator: StateCreator<UploadStore, [['zustand/persist', unknown]]> = 
     set({ historyLoading: true })
     try {
       const assets = await api.get<AssetResponse[]>(
-        `/me/assets?filter=owned&skip=0&limit=${HISTORY_PAGE_SIZE}`,
+        `/me/assets?filter=uploaded&skip=0&limit=${HISTORY_PAGE_SIZE}`,
         { pinSubject: asked },
       )
       if (historyAnswerStale(asked, generation)) return
@@ -3690,7 +3701,7 @@ const storeCreator: StateCreator<UploadStore, [['zustand/persist', unknown]]> = 
     set({ historyLoading: true })
     try {
       const assets = await api.get<AssetResponse[]>(
-        `/me/assets?filter=owned&skip=${historySkip}&limit=${HISTORY_PAGE_SIZE}`,
+        `/me/assets?filter=uploaded&skip=${historySkip}&limit=${HISTORY_PAGE_SIZE}`,
         { pinSubject: asked },
       )
       if (historyAnswerStale(asked, generation)) return
@@ -3974,8 +3985,8 @@ async function checkOwner(f: UploadFile, versionId: string, owner: string): Prom
 /**
  * An ownerless row that holds nothing anyone can resume leaves for good. A
  * history row is only taken out of state, never tombstoned: its id is keyed
- * on the asset, and the next history answer for that asset must still be
- * able to save it. This tab loaded the row, so its next write removes it from
+ * on the asset and its uploader, and the next history answer for that asset
+ * must still be able to save it. This tab loaded the row, so its next write removes it from
  * storage all the same (`heldIds`).
  */
 function letGo(f: UploadFile): void {

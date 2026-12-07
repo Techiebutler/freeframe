@@ -81,6 +81,10 @@ def test_owned_leaves_out_a_version_the_caller_uploaded_onto_someone_elses_asset
     upload by every meaning the word has, and `filter=owned` does not return
     it. Pinned so that changing the filter to `AssetVersion.created_by` (the
     other option in #374) is a visible decision rather than a silent one.
+
+    That filter now exists beside this one as `filter=uploaded` (#399), and the
+    uploads panel asks for it; `owned` keeps meaning the asset's creator, which
+    is what the assets page's Owned tab lists.
     """
     from apps.api.models.asset import AssetVersion, ProcessingStatus
     from apps.api.routers.me import list_my_assets

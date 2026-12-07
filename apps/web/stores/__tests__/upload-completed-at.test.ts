@@ -94,7 +94,7 @@ describe('completedAt', () => {
     const lastPart = Date.now() - 2 * DAY
     vi.mocked(api.get).mockResolvedValue([{
       id: 'a1', project_id: 'p1', name: 'clip', asset_type: 'video', created_by: 'user-1',
-      latest_version: {
+      uploaded_version: {
         id: 'v1', asset_id: 'a1', version_number: 1, processing_status: 'ready', created_by: 'user-1',
         created_at: new Date(created).toISOString(), last_activity_at: new Date(lastPart).toISOString(), files: [],
       },
@@ -103,6 +103,6 @@ describe('completedAt', () => {
 
     await useUploadStore.getState().fetchHistory()
 
-    expect(rowOf('history-a1')).toMatchObject({ status: 'complete', createdAt: created, completedAt: lastPart })
+    expect(rowOf('history-a1-user-1')).toMatchObject({ status: 'complete', createdAt: created, completedAt: lastPart })
   })
 })

@@ -85,6 +85,11 @@ class AssetResponse(BaseModel):
     # builder did not compute it. Share responses are their own models and never
     # carry it, so a guest cannot read the team's counts.
     verdict_summary: Optional[VerdictSummary] = None
+    # The caller's own newest live version of this asset, which need not be
+    # latest_version: a colleague may have uploaded one since. Set only by
+    # `GET /me/assets?filter=uploaded`, which lists an asset for it; null
+    # everywhere else.
+    uploaded_version: Optional[AssetVersionResponse] = None
     model_config = {"from_attributes": True}
 
 class AssetUpdate(BaseModel):
