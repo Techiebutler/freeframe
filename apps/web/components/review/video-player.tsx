@@ -21,6 +21,7 @@ import { useReviewStore, type TimeFormat } from "@/stores/review-store";
 import { useVideoPlayer } from "@/hooks/use-video-player";
 import { useShuttle } from "@/hooks/use-shuttle";
 import { useMediaQuery, MEDIA_SM } from "@/hooks/use-media-query";
+import { AUTO_QUALITY, ORIGINAL_QUALITY, type OriginalSource } from "@/lib/original-playback";
 import { useReview } from "./review-provider";
 import { ProgressBar } from "./progress-bar";
 import type { Comment } from "@/types";
@@ -29,6 +30,7 @@ import type { Comment } from "@/types";
 
 interface StreamUrlResponse {
   url: string;
+  original?: OriginalSource | null;
 }
 
 interface VideoPlayerProps {
@@ -38,6 +40,8 @@ interface VideoPlayerProps {
   className?: string;
   /** Pre-fetched stream URL (for share mode — skips authenticated API call) */
   initialStreamUrl?: string | null;
+  /** The original offered beside the pre-fetched stream (share mode). */
+  initialOriginal?: OriginalSource | null;
 }
 
 // ─── Video frame constraint ──────────────────────────────────────────────────
@@ -131,9 +135,11 @@ export function VideoPlayer({
   overlay,
   className,
   initialStreamUrl,
+  initialOriginal,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
+  const [originalSource, setOriginalSource] = useState<OriginalSource | null>(null);
   const [loop, setLoop] = useState(false);
 
   const {
@@ -227,11 +233,13 @@ export function VideoPlayer({
     // the player on the wrong version's stream.
     let ignore = false;
     setStreamUrl(null);
+    setOriginalSource(null);
     if (initialStreamUrl) {
       const resolved = initialStreamUrl.startsWith("/")
         ? `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}${initialStreamUrl}`
         : initialStreamUrl;
       setStreamUrl(resolved);
+      setOriginalSource(initialOriginal ?? null);
       return;
     }
     // Pin the stream to the selected version — without version_id the API falls
@@ -249,6 +257,7 @@ export function VideoPlayer({
           ? `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}${data.url}`
           : data.url;
         setStreamUrl(url);
+        setOriginalSource(data.original ?? null);
       })
       .catch(() => {
         /* stream URL errors handled by player error state */
@@ -256,9 +265,9 @@ export function VideoPlayer({
     return () => {
       ignore = true;
     };
-  }, [assetId, initialStreamUrl, versionId]);
+  }, [assetId, initialStreamUrl, initialOriginal, versionId]);
 
-  const player = useVideoPlayer(streamUrl);
+  const player = useVideoPlayer(streamUrl, { original: originalSource });
 
   const {
     videoRef,
@@ -275,8 +284,11 @@ export function VideoPlayer({
     isLoading,
     isFullscreen,
     error,
+    activeSource,
+    originalState,
     seek,
     setQuality,
+    requestOriginalProbe,
     setVolume,
     toggleMute,
     toggleFullscreen,
@@ -296,11 +308,24 @@ export function VideoPlayer({
   const playing = isPlaying || reverseRate > 0;
   const speedLabel = reverseRate ? `-${reverseRate}x` : `${playbackRate}x`;
 
-  const currentQualityLabel = qualityLevels.find((level) => level.index === currentQuality)?.label;
-  const autoQualityLabel = currentQualityLabel ? "Auto (" + currentQualityLabel + ")" : "Auto";
-  const selectedQualityLabel = selectedQuality === -1
-    ? autoQualityLabel
-    : qualityLevels.find((level) => level.index === selectedQuality)?.label ?? "Auto";
+  const originalAvailable = originalState === "playable";
+  const onOriginal = activeSource === "original";
+  const labelForLevel = (index: number): string => {
+    if (index === ORIGINAL_QUALITY) return "Original";
+    if (index === AUTO_QUALITY) {
+      if (onOriginal) return "Auto (Original)";
+      const current = qualityLevels.find((level) => level.index === currentQuality)?.label;
+      return current ? "Auto (" + current + ")" : "Auto";
+    }
+    return qualityLevels.find((level) => level.index === index)?.label ?? "Auto";
+  };
+  const autoQualityLabel = labelForLevel(AUTO_QUALITY);
+  const selectedQualityLabel = labelForLevel(selectedQuality);
+  const qualityOptions = [
+    { index: AUTO_QUALITY, label: autoQualityLabel },
+    ...(originalAvailable ? [{ index: ORIGINAL_QUALITY, label: "Original" }] : []),
+    ...qualityLevels,
+  ];
 
   // A source can be vertical or 4:3, so the stage must not assume 16:9.
   // `resize` covers a version switch that changes the dimensions without
@@ -677,18 +702,18 @@ export function VideoPlayer({
                 <MoreHorizontal className="h-5 w-5" />
               </button>
               {overflowOpen && (
-                <div className="absolute bottom-full right-0 mb-2 z-50 w-44 rounded-xl border border-border bg-bg-elevated shadow-2xl py-1.5">
+                <div className="absolute bottom-full right-0 mb-2 z-50 w-44 max-h-[min(16rem,60dvh)] overflow-y-auto rounded-xl border border-border bg-bg-elevated shadow-2xl py-1.5">
                   {/* Quality lives here below sm rather than as an inline
                       <select>: the select is ~69px wide, which the compact row
                       has no room for at 360px, and its text-xs would trip
                       iOS Safari's zoom-on-focus. Opening it replaces the rows
                       rather than appending to them: the menu opens upward from
                       a transport row that sits only ~190-245px below the top
-                      of the player on a portrait phone, and four rows (190px)
-                      is what fits there. Auto plus the ladder's at most three
-                      rungs is exactly four. */}
+                      of the player on a portrait phone. Auto plus at most three
+                      rungs fits there; Original makes five rows, which is why
+                      the list scrolls rather than grows past the viewport. */}
                   {qualityListOpen ? (
-                    [{ index: -1, label: autoQualityLabel }, ...qualityLevels].map((level) => (
+                    qualityOptions.map((level) => (
                       <button
                         key={level.index}
                         onClick={() => { setQuality(level.index); setOverflowOpen(false); }}
@@ -722,9 +747,9 @@ export function VideoPlayer({
                         {isMuted || volume === 0 ? 'Unmute' : 'Mute'}
                         {isMuted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                       </button>
-                      {qualityLevels.length > 0 && (
+                      {qualityOptions.length > 1 && (
                         <button
-                          onClick={() => setQualityListOpen(true)}
+                          onClick={() => { requestOriginalProbe(); setQualityListOpen(true); }}
                           className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                         >
                           Quality
@@ -741,17 +766,16 @@ export function VideoPlayer({
             </div>
           )}
           {/* Quality selector (in the overflow menu when compact) */}
-          {!compact && qualityLevels.length > 0 && (
+          {!compact && qualityOptions.length > 1 && (
             <select
               value={selectedQuality}
+              onFocus={requestOriginalProbe}
+              onPointerDown={requestOriginalProbe}
               onChange={(e) => setQuality(parseInt(e.target.value, 10))}
               className="bg-transparent text-text-secondary text-xs border border-border rounded px-1.5 py-1 cursor-pointer shrink-0 hover:text-text-primary transition-colors"
               aria-label="Quality"
             >
-              <option value={-1} className="bg-bg-secondary">
-                {autoQualityLabel}
-              </option>
-              {qualityLevels.map((level) => (
+              {qualityOptions.map((level) => (
                 <option
                   key={level.index}
                   value={level.index}

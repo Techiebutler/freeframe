@@ -139,6 +139,20 @@ class MediaFile(Base):
     height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     fps: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # How far the HLS ladder's clock sits from the uploaded file's own clock:
+    # `ladder_time = original_time + timeline_offset_seconds`. The ladder is
+    # rebased to zero, while the original keeps its container's start time and
+    # audio priming, so the same number of seconds is not the same frame. NULL
+    # means "not measured", and the original is then not offered: a comment
+    # placed on one clock has to land on the same frame on the other. Measured
+    # once by the transcoder from the uploaded file and its first HLS segment.
+    timeline_offset_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # The uploaded file's first audio codec, from ffprobe. The empty string is
+    # a real answer -- the file has no audio track -- while NULL means it was
+    # never measured. Direct play needs this because a codec the browser cannot
+    # decode (AC-3 in an MP4, typically) passes a video-only probe and then
+    # plays silent.
+    audio_codec: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     sequence_order: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

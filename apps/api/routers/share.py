@@ -50,6 +50,7 @@ from ..services.search import escape_like
 from ..services.owned_keys import is_project_logo_key, sign_if_owned
 from ..services.avatar_keys import sign_avatar
 from ..services.s3_service import generate_presigned_get_url, build_download_filename
+from ..services.playback import original_stream_source
 from ..schemas.asset import DownloadOption
 from ..services.downloads import (
     describe_choices, download_choices, download_filename, may_download_original,
@@ -1745,6 +1746,7 @@ def get_share_stream_url(
     media_file = _share_media_file(db, link, asset, version_id)
 
     choice = None
+    original = None
     if download:
         # The MP4 remuxed from the top rung unless another file was chosen,
         # falling back to the camera master for versions that predate it (see
@@ -1766,12 +1768,20 @@ def get_share_stream_url(
                 version_in_name(shown_versions(db, link, asset), media_file.version_id),
             ),
         )
-    elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
-        # Route through /stream/hls so S3 can stay private (#51)
-        hls_token = create_hls_token(media_file.s3_key_processed)
-        url = f"/stream/hls/master.m3u8?token={hls_token}"
     else:
-        url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
+        # Same policy as a download: an original stream is capturable like one.
+        # The link's own switch is part of that policy -- a view-only link must
+        # not hand out a 24-hour master URL that its download menu refuses.
+        original = original_stream_source(
+            db, asset, media_file, current_user,
+            share_link_allows_download=link.allow_download,
+        )
+        if asset.asset_type == AssetType.video and media_file.s3_key_processed:
+            # Route through /stream/hls so S3 can stay private (#51)
+            hls_token = create_hls_token(media_file.s3_key_processed)
+            url = f"/stream/hls/master.m3u8?token={hls_token}"
+        else:
+            url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
 
     # Log activity
     activity_action = ShareActivityAction.downloaded if download else ShareActivityAction.viewed_asset
@@ -1781,7 +1791,9 @@ def get_share_stream_url(
         actor_name=current_user.name if current_user else None,
         asset_id=asset.id,
         asset_name=asset.name,
-        rendition=choice.id if choice else None,
+        # A visitor who received the master URL was served the original, even
+        # though the playback request names no rendition.
+        rendition=choice.id if choice else ("original" if original else None),
     )
 
     # Get thumbnail URL
@@ -1796,6 +1808,7 @@ def get_share_stream_url(
         "version_id": str(media_file.version_id) if media_file.version_id else None,
         "thumbnail_url": thumb_url,
         "duration_seconds": media_file.duration_seconds,
+        "original": original.model_dump() if original else None,
     }
 
 
