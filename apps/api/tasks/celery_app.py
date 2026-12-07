@@ -1,7 +1,25 @@
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import worker_process_init
 from kombu import Queue
 from kombu.exceptions import OperationalError
+
+
+@worker_process_init.connect
+def _reset_db_pool_after_fork(**_kwargs):
+    """Give each prefork child its own database connections.
+
+    The pool is created in the parent, and any connection it already holds is
+    copied into every forked child, where two processes would then share one
+    socket. dispose(close=False) drops the inherited connections without closing
+    them (closing would tear down the parent's) so the child opens fresh ones.
+    This is SQLAlchemy's documented pattern for multiprocessing.
+    """
+    try:
+        from ..database import engine
+    except ImportError:
+        from database import engine
+    engine.dispose(close=False)
 
 try:
     from ..config import settings
