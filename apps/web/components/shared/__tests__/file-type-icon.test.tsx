@@ -43,6 +43,15 @@ describe('FileTypeIcon', () => {
     }
   })
 
+  it.each(KINDS)('draws the %s mark in the brand colour, not a colour of its own', (kind) => {
+    const { container } = render(<FileTypeIcon kind={kind} />)
+    const mark = svgOf(container).querySelector('g')!
+    // `--accent` is what Branding's primary colour sets, so the icon follows it.
+    expect(mark.style.color).toBe('var(--accent)')
+    expect(mark.getAttribute('color')).toBeNull()
+    expect(container.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i)
+  })
+
   it('is decoration beside a name, and an image when it stands alone', () => {
     const plain = render(<FileTypeIcon kind="archive" />)
     expect(svgOf(plain.container).getAttribute('aria-hidden')).toBe('true')

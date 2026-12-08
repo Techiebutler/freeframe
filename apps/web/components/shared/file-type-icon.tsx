@@ -6,29 +6,21 @@
  *
  * Drawn here and not taken from the icon set, so every kind shares one
  * outline and reads as one family at 16 pixels and at 64. The outline takes
- * `currentColor`, as an icon from the set does; the mark takes the kind's own
- * colour, which is what tells two files apart in a list.
+ * `currentColor`, as an icon from the set does; the mark takes the
+ * brand colour, so the icons follow the instance's branding. The shape of the
+ * mark, not its colour, tells two kinds apart.
  */
 import * as React from 'react'
 import { Film, Music, Image as ImageIcon, Images } from 'lucide-react'
 
 import { assetFileKind, type FileBearing, type FileKind } from '@/lib/file-kinds'
 
-/** Mid-tone hues that hold on the light and the dark theme alike. */
-const KIND_COLORS: Readonly<Record<FileKind, string>> = {
-  pdf: '#ef4444',
-  document: '#3b82f6',
-  spreadsheet: '#22c55e',
-  presentation: '#f97316',
-  text: '#94a3b8',
-  archive: '#eab308',
-  code: '#a855f7',
-  font: '#ec4899',
-  design: '#06b6d4',
-  project: '#8b5cf6',
-  subtitle: '#14b8a6',
-  generic: '#94a3b8',
-}
+/**
+ * The colour of the mark: the brand colour. `--accent` is the theme's accent
+ * until an admin picks a primary colour under Branding, and a share link that
+ * carries a brand colour of its own sets it for its page.
+ */
+export const KIND_MARK_COLOR = 'var(--accent)'
 
 /** The mark inside the page, in a 24 by 24 box. The page's body runs from
  *  x 5 to 19 and y 10 to 21 below the fold. */
@@ -121,7 +113,7 @@ export function FileTypeIcon({ kind, title, ...props }: FileTypeIconProps) {
       {/* The page, with its corner folded down. */}
       <path d="M14 2.5H7A2 2 0 0 0 5 4.5v15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-12z" />
       <path d="M14 2.5v5h5" />
-      <g color={KIND_COLORS[kind]} stroke="currentColor">
+      <g style={{ color: KIND_MARK_COLOR }} stroke="currentColor">
         <KindMark kind={kind} />
       </g>
     </svg>
