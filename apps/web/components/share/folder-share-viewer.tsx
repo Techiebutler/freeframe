@@ -1,5 +1,6 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import { clearTokens } from '@/lib/auth'
 import * as React from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -310,7 +311,7 @@ function AssetGridCard({ asset, allowDownload, token, shareSession, isSelected, 
       {/* Info — name, author, date */}
       {showCardInfo && (
         <div className="px-3 py-2.5">
-          <p className="text-sm font-medium text-text-primary line-clamp-1">{asset.name}</p>
+          <p className="text-sm font-medium text-text-primary line-clamp-1">{assetDisplayName(asset)}</p>
           <p className="text-xs text-text-tertiary mt-0.5 truncate">
             {asset.created_by_name && <>{asset.created_by_name} &middot; </>}
             {formatShortDate(asset.created_at)}
@@ -407,7 +408,7 @@ function RightPanel({ selectedAsset, token, permission, allowDownload, onOpenAss
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Asset name header — minimal */}
       <div className="px-4 py-3 border-b border-border shrink-0">
-        <h3 className="text-sm font-semibold text-text-primary truncate">{selectedAsset.name}</h3>
+        <h3 className="text-sm font-semibold text-text-primary truncate">{assetDisplayName(selectedAsset)}</h3>
       </div>
 
       {/* Comments section */}
@@ -587,7 +588,7 @@ function AssetViewer({ token, shareSession, asset, permission, allowDownload, sh
         token={token}
         shareSession={shareSession}
         assetId={asset.id}
-        assetName={asset.name}
+        assetName={assetDisplayName(asset)}
         permission={permission}
         allowDownload={allowDownload}
         showVersions={showVersions}
@@ -1054,7 +1055,7 @@ export function FolderShareViewer({
                                   <ListRowThumb asset={asset} />
                                   {/* Name + meta */}
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-sm font-medium text-text-primary truncate leading-snug">{asset.name}</p>
+                                    <p className="text-sm font-medium text-text-primary truncate leading-snug">{assetDisplayName(asset)}</p>
                                     <p className="text-xs text-text-tertiary mt-0.5 truncate">
                                       {asset.created_by_name && <>{asset.created_by_name} &middot; </>}
                                       {formatShortDate(asset.created_at)}

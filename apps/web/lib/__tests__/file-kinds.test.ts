@@ -115,3 +115,46 @@ describe('assetTypeLabel', () => {
     expect(assetTypeLabel({ asset_type: 'image_carousel' })).toBe('Image carousel')
   })
 })
+
+describe('assetDisplayName', () => {
+  it('leaves the name of a media asset as it is', async () => {
+    const { assetDisplayName } = await import('../file-kinds')
+    expect(
+      assetDisplayName({
+        name: 'Hero Spot',
+        asset_type: 'video',
+        latest_version: { files: [{ original_filename: 'Hero Spot.mp4' }] },
+      }),
+    ).toBe('Hero Spot')
+  })
+
+  it('adds the extension of the uploaded file to a file that is not media', async () => {
+    const { assetDisplayName } = await import('../file-kinds')
+    expect(
+      assetDisplayName({
+        name: 'Budget Q2',
+        asset_type: 'file',
+        latest_version: { files: [{ original_filename: 'Budget Q2.XLSX' }] },
+      }),
+    ).toBe('Budget Q2.xlsx')
+  })
+
+  it('keeps the extension after a rename, and reads the one a share listing sends', async () => {
+    const { assetDisplayName } = await import('../file-kinds')
+    expect(
+      assetDisplayName({
+        name: 'Final budget',
+        asset_type: 'file',
+        latest_version: { files: [{ original_filename: 'Budget Q2.xlsx' }] },
+      }),
+    ).toBe('Final budget.xlsx')
+    expect(assetDisplayName({ name: 'Call Sheet', asset_type: 'file', file_extension: 'pdf' })).toBe('Call Sheet.pdf')
+  })
+
+  it('does not add an extension twice, or one that is not there', async () => {
+    const { assetDisplayName, nameWithExtension } = await import('../file-kinds')
+    expect(assetDisplayName({ name: 'notes.TXT', asset_type: 'file', file_extension: 'txt' })).toBe('notes.TXT')
+    expect(assetDisplayName({ name: 'Makefile', asset_type: 'file', file_extension: null })).toBe('Makefile')
+    expect(nameWithExtension('Makefile', null)).toBe('Makefile')
+  })
+})

@@ -34,7 +34,7 @@ import { CommentPanel } from "@/components/review/comment-panel";
 import { UploadMenu } from "@/components/upload/upload-menu";
 import { useAllowNonMediaUploads } from "@/hooks/use-instance-settings";
 import { AssetTypeIcon } from "@/components/shared/file-type-icon";
-import { assetTypeLabel } from "@/lib/file-kinds";
+import { assetTypeLabel, assetDisplayName } from "@/lib/file-kinds";
 import { useFileDropRegion } from "@/components/projects/use-file-drop-region";
 import { startDrop } from "@/lib/upload-drop";
 import { currentSubject } from "@/lib/upload-owner";
@@ -383,7 +383,7 @@ export default function ProjectDetailPage() {
       const items: { type: "folder" | "asset"; id: string; name: string }[] = [];
       for (const id of assetIds) {
         const asset = assets?.find((a) => a.id === id);
-        if (asset) items.push({ type: "asset", id, name: asset.name });
+        if (asset) items.push({ type: "asset", id, name: assetDisplayName(asset) });
       }
       for (const id of folderIds) {
         const folder = subfolders?.find((f) => f.id === id);
@@ -1165,7 +1165,7 @@ export default function ProjectDetailPage() {
                     </div>
 
                     <h4 className="text-sm font-semibold text-text-primary break-words">
-                      {selectedAsset.name}
+                      {assetDisplayName(selectedAsset)}
                     </h4>
 
                     <div className="space-y-3">

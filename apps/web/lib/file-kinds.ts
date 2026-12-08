@@ -132,6 +132,28 @@ export function assetFileHint(asset: FileBearing): { name: string | null; mimeTy
   }
 }
 
+/**
+ * `name` with the extension of `fileName` (a file's name, or a bare
+ * extension) on its end, unless it is there already or there is none.
+ */
+export function nameWithExtension(name: string, fileName: string | null | undefined): string {
+  const extension = fileExtension(fileName)
+  if (!extension || name.toLowerCase().endsWith(`.${extension}`)) return name
+  return `${name}.${extension}`
+}
+
+/**
+ * The name an asset is shown under. An asset's own name carries no extension.
+ * For media that is right: the thumbnail says what it is. A file that is not
+ * media has no thumbnail, and "Budget" could be a sheet or a PDF, so it is
+ * shown with the extension it was uploaded with: "Budget.xlsx". A name is
+ * still stored, renamed and searched without it.
+ */
+export function assetDisplayName(asset: FileBearing & { name: string }): string {
+  if (asset.asset_type !== 'file') return asset.name
+  return nameWithExtension(asset.name, assetFileHint(asset).name)
+}
+
 /** The kind of file an asset that is not media holds. */
 export function assetFileKind(asset: FileBearing): FileKind {
   const { name, mimeType } = assetFileHint(asset)

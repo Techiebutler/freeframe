@@ -1,5 +1,6 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import * as React from 'react'
 import { X, Download, MoreHorizontal, Layers, Share2, Trash2, FolderInput, FolderIcon, Check } from 'lucide-react'
 import { AssetTypeIcon } from '@/components/shared/file-type-icon'
@@ -706,7 +707,7 @@ export function AssetGrid({
                 </div>
                 {/* Name + status */}
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-text-primary truncate leading-snug">{asset.name}</p>
+                  <p className="text-sm font-medium text-text-primary truncate leading-snug">{assetDisplayName(asset)}</p>
                 </div>
                 {/* Uploader */}
                 {showUploader && (

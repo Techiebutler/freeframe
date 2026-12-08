@@ -47,7 +47,7 @@ import { cn, formatTimecode } from '@/lib/utils'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
 import { FileViewer } from '@/components/review/file-viewer'
 import { downloadAsset } from '@/lib/asset-download'
-import { assetTypeLabel } from '@/lib/file-kinds'
+import { assetTypeLabel, assetDisplayName, nameWithExtension } from '@/lib/file-kinds'
 import { usePageTitle } from '@/hooks/use-page-title'
 import type { Project, AssetResponse, ProjectMember, FolderTreeNode, ProjectRole } from '@/types'
 
@@ -170,7 +170,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
 
     setExtraCrumbs([
       ...folderPath.map((f) => ({ label: f.name, href: projectFolderHref(projectId, f.id) })),
-      { label: asset.name }, // asset name — no href (current page)
+      { label: assetDisplayName(asset) }, // asset name — no href (current page)
     ])
   }, [asset?.id, asset?.name, asset?.folder_id, folderTree, setExtraCrumbs])
 
@@ -497,7 +497,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
         const file = (currentVersion as { files?: Array<{ original_filename?: string; mime_type?: string; file_size_bytes?: number }> }).files?.[0]
         return (
           <FileViewer
-            name={file?.original_filename ?? asset.name}
+            name={nameWithExtension(asset.name, file?.original_filename)}
             fileName={file?.original_filename}
             mimeType={file?.mime_type}
             sizeBytes={file?.file_size_bytes}
@@ -577,7 +577,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs text-text-tertiary">Name</span>
-          <span className="text-xs text-text-primary font-medium truncate ml-4">{asset.name}</span>
+          <span className="text-xs text-text-primary font-medium truncate ml-4">{assetDisplayName(asset)}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-text-tertiary">Type</span>
@@ -632,9 +632,9 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
               gives up when the window is narrow. */}
           <span
             className="text-[13px] text-text-primary font-medium truncate"
-            title={asset.name}
+            title={assetDisplayName(asset)}
           >
-            {asset.name}
+            {assetDisplayName(asset)}
           </span>
         </div>
 

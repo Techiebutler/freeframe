@@ -1,5 +1,6 @@
 "use client";
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import { AssetTypeIcon } from "@/components/shared/file-type-icon";
 import * as React from "react";
 import { Command } from "cmdk";
@@ -285,7 +286,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     return (
                       <Command.Item
                         key={`asset-${asset.id}`}
-                        value={`asset ${asset.name} ${asset.asset_type}`}
+                        value={`asset ${assetDisplayName(asset)} ${asset.asset_type}`}
                         onSelect={() => handleAssetSelect(asset)}
                         className={cn(
                           "flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm text-text-secondary",
@@ -310,7 +311,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                           </div>
                         )}
                         <div className="flex-1 min-w-0">
-                          <span className="block truncate">{asset.name}</span>
+                          <span className="block truncate">{assetDisplayName(asset)}</span>
                         </div>
                         <span className="text-2xs text-text-tertiary shrink-0 capitalize">
                           {asset.asset_type.replace("_", " ")}

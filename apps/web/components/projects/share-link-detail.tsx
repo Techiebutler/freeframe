@@ -1,5 +1,6 @@
 "use client";
 
+import { assetDisplayName } from "@/lib/file-kinds";
 import { getAccessToken } from '@/lib/auth'
 import * as React from "react";
 import useSWR from "swr";
@@ -586,6 +587,7 @@ export function ShareLinkContent({
           setPreviewThumbnails([
             {
               ...asset,
+              name: assetDisplayName(asset),
               file_size: asset.file_size ?? null,
               created_at: asset.created_at ?? "",
             },
@@ -612,7 +614,7 @@ export function ShareLinkContent({
             // what it has loaded.
             (data.assets || []).map((a: any) => ({
               id: a.id,
-              name: a.name,
+              name: assetDisplayName(a),
               asset_type: a.asset_type,
               thumbnail_url: a.thumbnail_url,
               file_size: a.file_size ?? null,

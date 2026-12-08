@@ -10,6 +10,7 @@
  * with a plain textarea, no timecode control and no version concept at all
  * (#117, #123).
  */
+import { assetDisplayName } from '@/lib/file-kinds'
 import * as React from 'react'
 import { ArrowLeft, ChevronDown, Download, Loader2, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import { useReview, type CreateCommentPayload } from '@/components/review/review-provider'
@@ -389,7 +390,7 @@ function ShareReviewInner({
           <ShareBrandMark theme={theme} projectLogoUrl={projectLogoUrl} />
           {/* The name gives way last: the logo shrinks first (ShareBrandMark),
               and Download is icon-only on a phone. */}
-          <span className="text-[13px] font-medium text-text-primary truncate min-w-[4rem]">{assetName}</span>
+          <span className="text-[13px] font-medium text-text-primary truncate min-w-[4rem]">{asset ? assetDisplayName(asset) : assetName}</span>
         </div>
         <div className="flex items-center gap-2">
           {showsVerdicts && verdictsInTopBar && verdictControls('toolbar')}
@@ -468,7 +469,7 @@ function ShareReviewInner({
             // No preview and no stream: the kind, the name, and a download
             // where the link allows one.
             <FileViewer
-              name={asset.name}
+              name={assetDisplayName(asset)}
               fileName={(asset as any).file_extension}
               sizeBytes={(asset as any).file_size}
               onDownload={

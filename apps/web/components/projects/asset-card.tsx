@@ -1,5 +1,6 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import * as React from 'react'
 import { MoreHorizontal, Check } from 'lucide-react'
 import { cn, formatRelativeTime, formatBytes } from '@/lib/utils'
@@ -184,7 +185,7 @@ export function AssetCard({
           {/* Title + context menu */}
           <div className="flex items-start justify-between gap-1">
             <p className={cn('text-sm font-medium text-text-primary leading-tight', lineClamp)}>
-              {asset.name}
+              {assetDisplayName(asset)}
             </p>
             <DotsMenu items={menuItems}>
               <button

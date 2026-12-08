@@ -1,7 +1,7 @@
 'use client'
 
 import { FileTypeIcon } from '@/components/shared/file-type-icon'
-import { fileKindFor } from '@/lib/file-kinds'
+import { fileKindFor, nameWithExtension } from '@/lib/file-kinds'
 import { isMediaType } from '@/lib/upload-media-types'
 import * as React from 'react'
 import {
@@ -282,6 +282,12 @@ function detailKind(upload: UploadFile): DetailKind | undefined {
  * transfer ends, and `/upload/complete` does not write the name again, so a
  * rename at 40% survives the upload it is riding on.
  */
+/** The name a row is shown under: the asset's, and for a file that is not
+ *  media the extension it was uploaded with after it. */
+function uploadDisplayName(upload: { assetName: string; fileName?: string; fileType: string }): string {
+  return isMediaType(upload.fileType) ? upload.assetName : nameWithExtension(upload.assetName, upload.fileName)
+}
+
 function UploadName({
   upload,
   onError,
@@ -345,7 +351,7 @@ function UploadName({
   if (!canRename) {
     return (
       <p className="text-sm font-medium text-text-primary truncate flex-1">
-        {upload.assetName}
+        {uploadDisplayName(upload)}
       </p>
     )
   }
@@ -358,7 +364,7 @@ function UploadName({
         title="Rename"
         className="text-sm font-medium text-text-primary truncate flex-1 text-left hover:underline decoration-dotted underline-offset-2"
       >
-        {upload.assetName}
+        {uploadDisplayName(upload)}
       </button>
       {/* The name is clickable on its own, but nothing about a line of text
           says so. The pencil is the part that can be seen. */}
@@ -516,7 +522,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
               new version names the row after the asset, so the row read
               "Fujitsu 1.1" while a completely different file was going up --
               and the panel is the one place that should say which file. */}
-          {upload.fileName && upload.fileName !== upload.assetName && (
+          {upload.fileName && upload.fileName !== uploadDisplayName(upload) && (
             <>{upload.fileName} &middot; </>
           )}
           {upload.projectName || upload.projectId.slice(0, 8)} &middot; {formatBytes(upload.fileSize)}
