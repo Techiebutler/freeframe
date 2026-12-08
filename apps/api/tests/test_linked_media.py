@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from apps.api.config import settings
 from apps.api.models.asset import Asset, AssetType, AssetVersion, MediaFile
+from apps.api.models.media_source import WatchedFileStatus, WatchedFolderFile
 from apps.api.routers.linked_stream import parse_range
 from apps.api.services import downloads
 from apps.api.services import linked_media as linked
@@ -329,6 +330,39 @@ def test_a_thumbnail_falls_back_to_the_first_frame(root, monkeypatch):
 
 
 # ── The stream ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("download", [False, True])
+def test_a_replaced_link_never_serves_the_new_bytes_as_the_old_version(
+    real_db, seed, stream, root, download,
+):
+    owner = seed.user()
+    project = seed.project(owner)
+    asset, version, media = link(seed, project, owner)
+    with source.open_source_file(PATH) as src:
+        size, mtime_ns = src.current_state()
+        fingerprint = source.fingerprint(src, size)
+    real_db.add(WatchedFolderFile(
+        project_id=project.id, relative_path=PATH,
+        asset_id=asset.id, version_id=version.id,
+        size_bytes=size, mtime_ns=mtime_ns, fingerprint=fingerprint,
+        status=WatchedFileStatus.imported,
+    ))
+    real_db.flush()
+    options = {"download_filename": "cut.mp4"} if download else {}
+    request_url = url(media, **options)
+    assert stream.get(request_url).content == BODY
+
+    # Merely touching the source must keep the existing version playable.
+    os.utime(root / PATH, ns=(mtime_ns + 2_000_000_000, mtime_ns + 2_000_000_000))
+    assert stream.get(request_url).content == BODY
+
+    (root / PATH).write_bytes(b"x" * len(BODY))
+    os.utime(root / PATH, ns=(mtime_ns + 4_000_000_000, mtime_ns + 4_000_000_000))
+    response = stream.get(request_url, headers={"Range": "bytes=0-99"})
+    assert response.status_code == 409
+    assert "replaced" in response.json()["detail"]
+    assert str(root) not in response.text
+
 
 def test_the_whole_file_is_served_as_it_is_on_the_server(real_db, seed, stream, root):
     owner = seed.user()

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New settings, all optional: `MEDIA_SOURCE_GID`, `MEDIA_IMPORT_ENABLED`, `MEDIA_IMPORT_SCAN_INTERVAL_SECONDS`, `MEDIA_IMPORT_STABLE_SECONDS`, `MEDIA_IMPORT_SLICE_SECONDS` and `MEDIA_IMPORT_MAX_FILES_PER_FOLDER`. See the [Configuration Reference](docs/deployment.md#configuration-reference).
 
 ### Changed
+- **Replacing a watched video under the same filename now adds a version.** New content at the same source path creates V2, V3 and so on on the existing asset instead of another asset, in both link and copy mode. Renaming the file still creates a separate asset; renaming it only inside FreeFrame does not break version tracking. Restarts resume the same version. Old linked versions retain their history but cannot play an overwritten original; they now refuse to serve the replacement as the old version. Copy mode retains each version's stored video.
 - **A reply sent with `parent_id` to `POST /assets/{asset_id}/comments` takes its parent's version.** `version_id` still has to name a live version of the asset, but the reply is filed under the version of the comment it answers, as `POST /assets/{asset_id}/comments/{comment_id}/replies` and share-link replies already were. This came with v1.23.0 (#615) and was not noted there. (#672, #677 by @Lennart-Pingpong)
 
 ### Removed

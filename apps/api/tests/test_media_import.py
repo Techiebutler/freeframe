@@ -509,18 +509,78 @@ def test_a_file_that_changes_while_it_is_sent_starts_over(real_db, world, root, 
     assert store.objects[key] == final
 
 
-def test_a_file_that_is_modified_after_import_is_imported_again_as_a_new_asset(real_db, world, root, run):
+@pytest.mark.parametrize("mode", StorageMode.ALL)
+def test_a_replaced_file_adds_versions_to_its_existing_asset(
+    real_db, world, root, run, store, tools, as_user, mode,
+):
     owner, project = world
-    put(root, "in/clip.mp4", size=400)
-    watch(real_db, project, owner, "in")
-    run()
+    original = put(root, "in/clip.mp4", size=400, mtime=1_700_000_000)
+    watch(real_db, project, owner, "in", mode=mode)
+    assert run().imported == 1
+    [asset] = assets_of(real_db, project)
+    [first] = versions_of(real_db, project)
+    asset.name = "Renamed in FreeFrame"
+    asset.description = "Keep this review"
+    real_db.flush()
+    client = as_user(owner)
+
+    for number in (2, 3):
+        # A new export need not change size; its content and date do.
+        put(root, "in/clip.mp4", size=400, mtime=1_700_000_000 + number)
+        stats = run()
+        assert (stats.queued, stats.imported, stats.failed) == (1, 1, 0)
+        versions = sorted(versions_of(real_db, project), key=lambda v: v.version_number)
+        assert [v.version_number for v in versions] == list(range(1, number + 1))
+        assert {v.asset_id for v in versions} == {asset.id}
+        assert versions[0].id == first.id
+        response = client.get(f"/assets/{asset.id}")
+        assert response.status_code == 200
+        assert response.json()["latest_version"]["version_number"] == number
+        history = client.get(f"/assets/{asset.id}/versions")
+        assert history.status_code == 200
+        assert [v["version_number"] for v in history.json()] == list(range(number, 0, -1))
+        assert run().imported == 0
+
+    [kept] = assets_of(real_db, project)
+    assert (kept.id, kept.name, kept.description) == (
+        asset.id, "Renamed in FreeFrame", "Keep this review",
+    )
+    assert {r.asset_id for r in rows(real_db, project)} == {asset.id}
+    assert [r.status for r in rows(real_db, project)] == [WatchedFileStatus.imported] * 3
+    media = media_of(real_db, project)
+    if mode == StorageMode.copy:
+        old = next(m for m in media if m.version_id == first.id)
+        assert store.objects[old.s3_key_raw] == original
+        assert len(run.dispatched) == 3
+    else:
+        assert all(m.s3_key_raw is None for m in media)
+        assert set(store.objects) == {m.s3_key_thumbnail for m in media}
+        assert len(run.announced) == 3
+
+
+@pytest.mark.parametrize("mode", StorageMode.ALL)
+def test_new_names_and_other_source_folders_keep_their_own_assets(
+    real_db, seed, world, root, run, tools, mode,
+):
+    owner, project = world
+    other = seed.project(owner)
+    for target in (project, other):
+        watch(real_db, target, owner, "in", recursive=True, mode=mode)
+    for path in ("in/clip.mp4", "in/clip.mov", "in/another.mp4", "in/sub/clip.mp4"):
+        put(root, path, size=400)
+    assert run().imported == 8
+    original_assets = {p.id: {a.id for a in assets_of(real_db, p)} for p in (project, other)}
 
     put(root, "in/clip.mp4", size=450)
-    stats = run()
+    assert run().imported == 2
 
-    assert (stats.queued, stats.imported) == (1, 1)
-    assert len(assets_of(real_db, project)) == 2
-    assert [r.status for r in rows(real_db, project)] == [WatchedFileStatus.imported] * 2
+    for target in (project, other):
+        assert {a.id for a in assets_of(real_db, target)} == original_assets[target.id]
+        assert len(original_assets[target.id]) == 4
+        versions = versions_of(real_db, target)
+        assert sorted(v.version_number for v in versions) == [1, 1, 1, 1, 2]
+        replaced = [r for r in rows(real_db, target) if r.relative_path == "in/clip.mp4"]
+        assert len({r.asset_id for r in replaced}) == 1
 
 
 def test_touching_a_file_without_changing_it_does_not_import_it_again(real_db, world, root, run):
@@ -584,6 +644,59 @@ def test_a_restart_right_after_the_version_was_created_creates_no_second_one(rea
 
     assert [v.id for v in versions_of(real_db, project)] == [first.id]
     assert len(assets_of(real_db, project)) == 1
+
+
+def test_a_replacement_resumes_v2_and_keeps_the_original(real_db, world, root, run, store, monkeypatch):
+    owner, project = world
+    small_parts(monkeypatch)
+    original = put(root, "in/clip.mp4", size=400)
+    watch(real_db, project, owner, "in")
+    run()
+    [asset] = assets_of(real_db, project)
+
+    replacement = put(root, "in/clip.mp4", size=4000)
+    crash_at(store, 2)
+    with pytest.raises(Crash):
+        run()
+    versions = sorted(versions_of(real_db, project), key=lambda v: v.version_number)
+    assert [(v.asset_id, v.version_number) for v in versions] == [(asset.id, 1), (asset.id, 2)]
+    second_id = versions[1].id
+
+    assert run().imported == 1
+    assert run().imported == 0
+    assert {v.id for v in versions_of(real_db, project)} == {versions[0].id, second_id}
+    assert [a.id for a in assets_of(real_db, project)] == [asset.id]
+    assert sorted(store.objects.values(), key=len) == [original, replacement]
+
+
+def test_a_changing_replacement_discards_only_its_unfinished_version(
+    real_db, world, root, run, store, monkeypatch,
+):
+    owner, project = world
+    small_parts(monkeypatch)
+    original = put(root, "in/clip.mp4", size=400)
+    watch(real_db, project, owner, "in")
+    run()
+    [asset] = assets_of(real_db, project)
+    [first] = versions_of(real_db, project)
+    put(root, "in/clip.mp4", size=3000)
+
+    def append_once(number):
+        if number == 2:
+            store.before_part = None
+            with (root / "in" / "clip.mp4").open("ab") as handle:
+                handle.write(b"more")
+
+    store.before_part = append_once
+    assert run().changed == 1
+    assert run().imported == 1
+    [kept] = assets_of(real_db, project)
+    assert kept.id == asset.id and kept.deleted_at is None
+    versions = sorted(versions_of(real_db, project), key=lambda v: v.version_number)
+    assert [v.version_number for v in versions] == [1, 2, 3]
+    assert [v.deleted_at is not None for v in versions] == [False, True, False]
+    assert versions[0].id == first.id
+    assert original in store.objects.values()
 
 
 def test_a_restart_before_the_version_is_recorded_leaves_nothing_behind(real_db, world, root, run, store, monkeypatch):
@@ -1882,6 +1995,8 @@ def test_a_copy_whose_file_was_changed_since_stays_a_copy_and_the_new_file_is_li
 
     assert (stats.relinked, stats.kept_copies, stats.imported) == (0, 1, 1)
     old, new = sorted(rows(real_db, project), key=lambda r: r.imported_at)
+    assert old.asset_id == new.asset_id
+    assert sorted(v.version_number for v in versions_of(real_db, project)) == [1, 2]
     assert old.version_id == copy.version_id
     assert old.last_error == importer.KEPT_CHANGED_MESSAGE and old.next_attempt_at is None
     by_version = {m.version_id: m for m in media_of(real_db, project)}

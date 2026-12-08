@@ -172,6 +172,14 @@ What holds it together:
   version, and a file that is `imported` is not imported again for the same content. Removing a
   folder keeps its `imported` rows, and purging an imported asset only clears the row's link to it.
   Purging a project deletes its folders and its ledger.
+- **Replacement means a new version, not a new asset.** Both import modes find the most recent
+  live asset recorded for the same project and relative source path, irrespective of its
+  editable display name. New content takes the next number through `next_version_number`,
+  with the version and ledger link committed together as before. A retry resumes that version;
+  a discarded attempt burns its number without deleting the earlier versions. A new path stays
+  a separate asset. Linked playback compares a changed source's fingerprint with the ledger
+  before serving it, returning 409 rather than playing new content as an old version; no copy
+  of an overwritten linked original is retained.
 - **One pass at a time.** `tasks/media_import_tasks.py` takes a Postgres advisory lock, so passes
   never overlap. A pass stops starting files after `MEDIA_IMPORT_SLICE_SECONDS` and pauses the one
   it is sending at a part boundary, so the housekeeping tasks that share the worker are not

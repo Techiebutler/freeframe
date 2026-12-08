@@ -22,6 +22,7 @@ from starlette.background import BackgroundTask
 
 from ..database import get_db
 from ..models.asset import Asset, AssetVersion, MediaFile
+from ..models.media_source import WatchedFolderFile
 from ..models.project import Project
 from ..services import linked_media
 from ..services import media_source as source
@@ -89,10 +90,15 @@ def stream_linked_file(
         raise HTTPException(status_code=403, detail="Invalid token type")
 
     row = (
-        db.query(MediaFile.linked_path, MediaFile.original_filename)
+        db.query(
+            MediaFile.linked_path, MediaFile.original_filename,
+            WatchedFolderFile.size_bytes, WatchedFolderFile.mtime_ns,
+            WatchedFolderFile.fingerprint,
+        )
         .join(AssetVersion, AssetVersion.id == MediaFile.version_id)
         .join(Asset, Asset.id == AssetVersion.asset_id)
         .join(Project, Project.id == Asset.project_id)
+        .outerjoin(WatchedFolderFile, WatchedFolderFile.version_id == AssetVersion.id)
         .filter(
             MediaFile.id == media_file_id,
             AssetVersion.deleted_at.is_(None),
@@ -119,8 +125,23 @@ def stream_linked_file(
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
     try:
-        size, _ = src.current_state()
+        size, mtime_ns = src.current_state()
+        # A replaced source must not make V1 silently play V2. A date-only change is harmless.
+        if (
+            row.fingerprint
+            and (size, mtime_ns) != (row.size_bytes, row.mtime_ns)
+            and source.fingerprint(src, size) != row.fingerprint
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This version's file was replaced in the watched folder. "
+                       "Its original content is no longer available on the server.",
+            )
         byte_range = parse_range(request.headers.get("range"), size)
+    except OSError:
+        src.close()
+        log.warning("The linked file for media %s could not be verified", media_file_id)
+        raise HTTPException(status_code=503, detail="This video could not be read from the server.") from None
     except BaseException:
         src.close()
         raise

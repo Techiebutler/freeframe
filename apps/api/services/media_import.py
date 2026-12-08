@@ -817,6 +817,55 @@ def _asset_name(path: str) -> str:
     return (stem or base)[:255]
 
 
+def _previous_asset_id(db: Session, job: _Job) -> Optional[uuid.UUID]:
+    """Use the source path, not the editable display name, to find a file's asset."""
+    found = (
+        db.query(Asset.id)
+        .join(WatchedFolderFile, WatchedFolderFile.asset_id == Asset.id)
+        .filter(
+            WatchedFolderFile.project_id == job.project_id,
+            WatchedFolderFile.relative_path == job.path,
+            WatchedFolderFile.status == WatchedFileStatus.imported,
+            Asset.project_id == job.project_id,
+            Asset.deleted_at.is_(None),
+        )
+        .order_by(WatchedFolderFile.imported_at.desc(), WatchedFolderFile.id.desc())
+        .first()
+    )
+    return found[0] if found is not None else None
+
+
+def _record_asset(
+    db: Session, job: _Job, asset_id: uuid.UUID, author: uuid.UUID, *, new: bool,
+) -> Asset:
+    if new:
+        asset = Asset(
+            id=asset_id,
+            project_id=job.project_id,
+            name=_asset_name(job.path),
+            asset_type=AssetType.video,
+            created_by=author,
+            folder_id=None,
+        )
+        db.add(asset)
+        db.flush()
+        return asset
+    asset = (
+        db.query(Asset)
+        .filter(
+            Asset.id == asset_id,
+            Asset.project_id == job.project_id,
+            Asset.deleted_at.is_(None),
+        )
+        .with_for_update()
+        .first()
+    )
+    if asset is None:
+        # It was removed or moved while the file was being prepared. Do not resurrect it.
+        raise _Paused()
+    return asset
+
+
 def _stored_size(key: str) -> Optional[int]:
     try:
         return s3_service.head_object_size(key)
@@ -932,7 +981,7 @@ def _fingerprint(ctx: _Pass, job: _Job, src: source.SourceFile) -> bool:
 
 
 def _initiate(ctx: _Pass, job: _Job) -> _VersionInfo:
-    """Create the asset, the version and the multipart upload for a file.
+    """Create a version and multipart upload, reusing the asset of a replaced source file.
 
     The multipart upload is created first and the rows after, in one transaction that also
     links them to the ledger row. A crash before that commit leaves an upload nothing refers
@@ -956,8 +1005,9 @@ def _initiate(ctx: _Pass, job: _Job) -> _VersionInfo:
         part_size, part_error = choose_part_size(db, job.size)
         if part_error:
             raise _Failed(part_error)
+        previous_asset_id = _previous_asset_id(db, job)
 
-    asset_id, version_id = uuid.uuid4(), uuid.uuid4()
+    asset_id, version_id = previous_asset_id or uuid.uuid4(), uuid.uuid4()
     key = f"raw/{job.project_id}/{asset_id}/{version_id}/original{os.path.splitext(base)[1].lower()}"
     upload_id = s3_service.create_multipart_upload(key, mime)
     recorded = False
@@ -980,15 +1030,7 @@ def _initiate(ctx: _Pass, job: _Job) -> _VersionInfo:
             author = _importing_user(db, job.project_id, folder) if folder is not None else None
             if folder is None or author is None:
                 raise _Paused()
-            db.add(Asset(
-                id=asset_id,
-                project_id=job.project_id,
-                name=_asset_name(job.path),
-                asset_type=AssetType.video,
-                created_by=author,
-                folder_id=None,
-            ))
-            db.flush()
+            _record_asset(db, job, asset_id, author, new=previous_asset_id is None)
             number = next_version_number(db, asset_id)
             db.add(AssetVersion(
                 id=version_id,
@@ -1213,8 +1255,8 @@ def _link_file(ctx: _Pass, job: _Job, src: source.SourceFile) -> None:
 
     The file is read just enough to know what it is: ffprobe says whether a browser plays it as
     it is and gives its size in pixels, duration and rate, and one frame becomes the thumbnail,
-    the only thing that goes to storage. One transaction then writes the asset, a version that
-    is `ready` at once (there is no transcode to wait for), the media file that points at the
+    the only thing that goes to storage. One transaction then creates or reuses the asset and
+    writes a version that is `ready` at once (there is no transcode to wait for), its media file at the
     path, and the ledger row as `imported`, so a crash leaves either nothing or all of it and a
     restart cannot create a second asset. A thumbnail that outlives a crash is an orphan object
     that the storage sweep removes.
@@ -1248,7 +1290,9 @@ def _link_file(ctx: _Pass, job: _Job, src: source.SourceFile) -> None:
     if observed != (job.size, job.mtime_ns):
         raise _Changed(observed)
 
-    asset_id, version_id = uuid.uuid4(), uuid.uuid4()
+    with _session(ctx.factory) as db:
+        previous_asset_id = _previous_asset_id(db, job)
+    asset_id, version_id = previous_asset_id or uuid.uuid4(), uuid.uuid4()
     thumbnail_key = (
         f"processed/{job.project_id}/{asset_id}/{version_id}/{linked_media.THUMBNAIL_KEY_NAME}"
     )
@@ -1276,16 +1320,9 @@ def _link_file(ctx: _Pass, job: _Job, src: source.SourceFile) -> None:
             author = _importing_user(db, job.project_id, folder) if folder is not None else None
             if folder is None or author is None or folder.storage_mode != StorageMode.link:
                 raise _Paused()
-            db.add(Asset(
-                id=asset_id,
-                project_id=job.project_id,
-                name=_asset_name(job.path),
-                asset_type=AssetType.video,
-                created_by=author,
-                folder_id=None,
-            ))
-            db.flush()
+            asset = _record_asset(db, job, asset_id, author, new=previous_asset_id is None)
             number = next_version_number(db, asset_id)
+            asset.updated_at = now
             db.add(AssetVersion(
                 id=version_id,
                 asset_id=asset_id,
