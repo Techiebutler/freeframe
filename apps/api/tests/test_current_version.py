@@ -22,7 +22,8 @@ through the real app:
   * the Storage page holds back the version set as current, not the newest,
     and a delete there ends the setting too, so neither restore brings it
     back; deleting the whole file there keeps it;
-  * the migration adds the column with `ON DELETE SET NULL`, and goes back down;
+  * the migration adds the column with `ON DELETE SET NULL` and a partial
+    index on it, as the model declares, and goes back down;
   * a newer version becoming ready takes the asset's row before the
     version's, so it neither deadlocks with a delete nor misses a setting
     that is not committed yet, and the sweep takes its assets in id order.
@@ -816,15 +817,34 @@ def test_the_migration_adds_the_column_with_set_null_and_goes_back_down(db):
             "SELECT confdeltype FROM pg_constraint WHERE conname = 'fk_assets_current_version_id'"
         )).scalar()
 
-    assert (column(), on_delete()) == ("YES", "n")  # n: SET NULL
+    def index():
+        return db.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_assets_current_version_id'"
+        )).scalar()
+
+    # Partial: every hard delete of a version looks the column up (SET NULL).
+    partial = ("CREATE INDEX ix_assets_current_version_id ON public.assets USING btree "
+               "(current_version_id) WHERE (current_version_id IS NOT NULL)")
+    assert (column(), on_delete(), index()) == ("YES", "n", partial)  # n: SET NULL
     def run(step):
         with Operations.context(MigrationContext.configure(db.connection())):
             step()
 
     run(mod.downgrade)
-    assert (column(), on_delete()) == (None, None)
+    assert (column(), on_delete(), index()) == (None, None, None)
     run(mod.upgrade)
-    assert (column(), on_delete()) == ("YES", "n")
+    assert (column(), on_delete(), index()) == ("YES", "n", partial)
+
+
+def test_the_model_declares_the_index_the_migration_creates():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+    from apps.api.models.asset import Asset
+
+    [index] = [i for i in Asset.__table__.indexes if i.name == "ix_assets_current_version_id"]
+    assert " ".join(str(CreateIndex(index).compile(dialect=postgresql.dialect())).split()) == (
+        "CREATE INDEX ix_assets_current_version_id ON assets (current_version_id) "
+        "WHERE current_version_id IS NOT NULL")
 
 
 # ── at the same time as a delete, against a real Postgres ────────────────────

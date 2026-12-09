@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import Enum as PyEnum
 from typing import Optional
-from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index
+from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 try:
@@ -68,6 +68,13 @@ class Asset(Base):
 
     __table_args__ = (
         Index("ix_assets_project_folder_deleted", "project_id", "folder_id", "deleted_at"),
+        # Every hard delete of a version makes Postgres look for assets naming
+        # it (`ON DELETE SET NULL`), and the purge deletes them one at a time.
+        # Partial: almost every asset has no version set.
+        Index(
+            "ix_assets_current_version_id", "current_version_id",
+            postgresql_where=text("current_version_id IS NOT NULL"),
+        ),
     )
 
 class AssetVersion(Base):
