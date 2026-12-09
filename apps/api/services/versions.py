@@ -112,7 +112,23 @@ def newer_version_ready(db: Session, version: AssetVersion) -> None:
     the transcode holds that row from before the encode, and a delete the API
     commits while ffmpeg runs is not in it. The check on the object only
     saves the statement when the deletion is already known.
+
+    The asset's row is taken first, before anything flushes, as every door
+    that deletes, restores or sets a version takes it (`_lock_live_asset`,
+    the Storage page). A session that flushed `version` before the UPDATE
+    held the version's row while waiting for the asset's, the reverse order,
+    and deadlocked with a delete of that version. Without the wait, the
+    UPDATE also worked from what was committed when it started: it missed a
+    `PUT` not yet committed, so the setting stayed with a newer version
+    ready, and after waiting on a delete of `version` it still read it as
+    live. `key_share` (FOR NO KEY UPDATE) is the lock the UPDATE takes
+    anyway: it waits for those doors and leaves inserts naming the asset,
+    comments and uploads, alone.
     """
+    with db.no_autoflush:
+        db.execute(
+            select(Asset.id).where(Asset.id == version.asset_id).with_for_update(key_share=True)
+        )
     if version.deleted_at is not None:
         return
     older = select(AssetVersion.id).where(
@@ -141,7 +157,8 @@ def end_current_version(db: Session, asset_ids, version_ids) -> None:
 
     The assets are named so the UPDATE goes by primary key rather than
     scanning every asset for the column. Both callers hold those assets' row
-    locks already, taken before the versions' rows.
+    locks already, taken before the versions' rows, as `newer_version_ready`
+    does.
     """
     asset_ids, version_ids = list(asset_ids), list(version_ids)
     if not version_ids:

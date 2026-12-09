@@ -22,10 +22,15 @@ through the real app:
   * the Storage page holds back the version set as current, not the newest,
     and a delete there ends the setting too, so neither restore brings it
     back; deleting the whole file there keeps it;
-  * the migration adds the column with `ON DELETE SET NULL`, and goes back down.
+  * the migration adds the column with `ON DELETE SET NULL`, and goes back down;
+  * a newer version becoming ready takes the asset's row before the
+    version's, so it neither deadlocks with a delete nor misses a setting
+    that is not committed yet, and the sweep takes its assets in id order.
 """
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from sqlalchemy.orm import Session as _SASession
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -951,3 +956,408 @@ def test_the_storage_page_waits_for_a_version_being_set_as_current_and_then_hold
             setter.close(); admin.close()
     assert _committed_state(committed_pair) == ([1, 2], v1)
 
+
+# ── at the same time as a newer version becoming ready, against a real Postgres
+#
+# The transcode and the stuck-processing sweep end a setting when a newer
+# version becomes ready (`newer_version_ready`). They take the asset's row
+# before the version's, as every door that deletes, restores or sets a
+# version does. Each case runs both of them, in their own session on their
+# own connection, against a delete or a `PUT` on another.
+
+def _race_engine():
+    """Connections of their own, closed after use, that give up on a lock
+    after 8 s rather than hang the suite."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    from apps.api.database import engine
+
+    return create_engine(engine.url, poolclass=NullPool, connect_args={
+        "options": "-c lock_timeout=8s -c statement_timeout=20s -c deadlock_timeout=200ms"})
+
+
+@pytest.fixture
+def ready_race():
+    """An editor's project and a way to add assets to it, each with v1 and v2
+    ready and v3 still processing, stuck long enough for the sweep and with
+    its output written. Committed so other connections see them; removed
+    afterwards."""
+    from sqlalchemy import update
+    from apps.api.models.activity import ActivityLog
+    from apps.api.models.asset import (
+        Asset, AssetType, AssetVersion, FileType, MediaFile, ProcessingStatus,
+    )
+    from apps.api.models.project import Project, ProjectMember, ProjectRole, ProjectType
+    from apps.api.models.user import User
+
+    eng = _race_engine()
+    made = {"assets": []}
+    with _SASession(bind=eng) as s:
+        user = User(id=uuid.uuid4(), email=f"race-{uuid.uuid4().hex[:8]}@example.test", name="Race")
+        s.add(user); s.flush()
+        project = Project(id=uuid.uuid4(), name="race", project_type=ProjectType.team, created_by=user.id)
+        s.add(project); s.flush()
+        s.add(ProjectMember(project_id=project.id, user_id=user.id, role=ProjectRole.editor))
+        s.commit()
+        made.update(user=user.id, project=project.id)
+
+    def add_asset(pin=False):
+        with _SASession(bind=eng) as s:
+            asset = Asset(id=uuid.uuid4(), project_id=made["project"], name="clip",
+                          asset_type=AssetType.video, created_by=made["user"], last_version_number=3)
+            s.add(asset); s.flush()
+            versions = [AssetVersion(id=uuid.uuid4(), asset_id=asset.id, version_number=n,
+                                     processing_status=status, created_by=made["user"])
+                        for n, status in ((1, ProcessingStatus.ready), (2, ProcessingStatus.ready),
+                                          (3, ProcessingStatus.processing))]
+            versions[2].last_activity_at = datetime.now(timezone.utc) - timedelta(days=2)
+            s.add_all(versions); s.flush()
+            s.add(MediaFile(version_id=versions[2].id, file_type=FileType.video,
+                            original_filename="v3.mov", mime_type="video/quicktime",
+                            file_size_bytes=1000, s3_key_raw=f"raw/{versions[2].id}",
+                            s3_key_processed=f"processed/{versions[2].id}/master.m3u8"))
+            if pin:
+                asset.current_version_id = versions[0].id
+            s.commit()
+            made["assets"].append(asset.id)
+            return SimpleNamespace(asset=asset.id, user=made["user"], v1=versions[0].id,
+                                   v2=versions[1].id, v3=versions[2].id)
+
+    def drop_assets(asset_ids):
+        with _SASession(bind=eng) as s:
+            s.execute(update(Asset).where(Asset.id.in_(asset_ids)).values(current_version_id=None))
+            version_ids = [v for (v,) in s.query(AssetVersion.id).filter(
+                AssetVersion.asset_id.in_(asset_ids))]
+            s.query(MediaFile).filter(MediaFile.version_id.in_(version_ids)).delete()
+            s.query(ActivityLog).filter(ActivityLog.asset_id.in_(asset_ids)).delete()
+            s.query(AssetVersion).filter(AssetVersion.id.in_(version_ids)).delete()
+            s.query(Asset).filter(Asset.id.in_(asset_ids)).delete()
+            s.commit()
+
+    yield SimpleNamespace(engine=eng, add_asset=add_asset, drop_assets=drop_assets)
+
+    drop_assets(made["assets"])
+    with _SASession(bind=eng) as s:
+        s.query(ActivityLog).filter(ActivityLog.user_id == made["user"]).delete()
+        s.query(ProjectMember).filter(ProjectMember.project_id == made["project"]).delete()
+        s.query(Project).filter(Project.id == made["project"]).delete()
+        s.query(User).filter(User.id == made["user"]).delete()
+        s.commit()
+    eng.dispose()
+
+
+def _ready_step(step, session, asset, meanwhile=lambda: None):
+    """v3 becomes ready on `session`: the real `process_asset` with the encode
+    stubbed out, or the real sweep finding v3's output already written.
+    `meanwhile` runs where another request can come in: during the encode,
+    or before the sweep. Returns what it did, a database error included."""
+    from celery.exceptions import Retry
+    from apps.api.tasks import cleanup_tasks, transcode_tasks
+
+    with patch.object(session, "close"), \
+         patch.object(cleanup_tasks, "_clear_stuck_requeue_attempts"), \
+         patch.object(transcode_tasks, "_publish_event"), \
+         patch.object(transcode_tasks, "_notify_webhook"):
+        if step == "transcode":
+            task = transcode_tasks.process_asset
+            task = getattr(task, "_get_current_object", lambda: task)()
+            retried = []
+            task.push_request(retries=0, called_directly=False)
+            try:
+                with patch.object(transcode_tasks, "SessionLocal", return_value=session), \
+                     patch.object(transcode_tasks, "get_s3_client", return_value=MagicMock()), \
+                     patch.object(transcode_tasks, "_process_video",
+                                  side_effect=lambda *a, **k: meanwhile()), \
+                     patch.object(transcode_tasks, "_record_derived_size"), \
+                     patch.object(task, "retry",
+                                  side_effect=lambda exc=None, **k: retried.append(exc) or Retry()):
+                    try:
+                        task.run(str(asset.asset), str(asset.v3))
+                    except Retry:
+                        return f"retry after {type(getattr(retried[0], 'orig', retried[0])).__name__}"
+            finally:
+                task.pop_request()
+        else:
+            with patch.object(cleanup_tasks.settings, "stuck_processing_timeout_hours", 6), \
+                 patch.object(cleanup_tasks, "SessionLocal", return_value=session), \
+                 patch("apps.api.tasks.celery_app.send_task_safe"):
+                meanwhile()
+                try:
+                    cleanup_tasks.requeue_stuck_processing()
+                except Exception as exc:  # what a deadlock does to the sweep
+                    session.rollback()
+                    return type(getattr(exc, "orig", exc)).__name__
+    return "ready"
+
+
+def _race_state(race, asset):
+    """v3's status and whether it is deleted, the live version numbers and
+    the setting, as another connection sees them."""
+    from apps.api.models.asset import Asset, AssetVersion
+
+    with _SASession(bind=race.engine) as s:
+        v3 = s.get(AssetVersion, asset.v3)
+        live = [n for (n,) in s.query(AssetVersion.version_number).filter(
+            AssetVersion.asset_id == asset.asset, AssetVersion.deleted_at.is_(None),
+        ).order_by(AssetVersion.version_number)]
+        pin = s.get(Asset, asset.asset).current_version_id
+        return v3.processing_status.value, v3.deleted_at is not None, live, pin
+
+
+def _delete_door(door, session, asset, version_id, hold=False):
+    """Delete a version through one of the two doors. With `hold`, the
+    delete is left uncommitted and the function that commits it returned."""
+    from fastapi import HTTPException
+    from apps.api.models.user import User
+    from apps.api.services import admin_panel
+    import apps.api.routers.assets as assets_module
+
+    actor = session.get(User, asset.user)
+    release = session.commit
+    if door == "version switcher":
+        if hold:
+            session.commit = lambda: session.flush()
+        try:
+            assets_module.delete_asset_version(asset.asset, version_id, db=session,
+                                               current_user=actor)
+        except HTTPException as exc:
+            session.rollback()
+            return exc.status_code
+    else:
+        targets = admin_panel.resolve_targets(session, [], [], [version_id])
+        try:
+            admin_panel.check_gate(session, targets, 1, None)
+        except admin_panel.DeleteGate as exc:
+            session.rollback()
+            return exc.status_code
+        admin_panel.bulk_soft_delete(session, targets, actor)
+        if not hold:
+            session.commit()
+    return release if hold else 200
+
+
+def _waits_on_a_lock(engine, pid, timeout=5.0):
+    """Whether the backend `pid` comes to wait on a lock within `timeout`."""
+    import time
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if conn.execute(text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :p"),
+                            {"p": pid}).scalar() == "Lock":
+                return True
+            time.sleep(0.02)
+    return False
+
+
+@pytest.mark.parametrize("door", ["version switcher", "storage page"])
+@pytest.mark.parametrize("step", ["transcode", "sweep"])
+def test_a_newer_version_deleted_while_it_becomes_ready_waits_and_ends_nothing(ready_race, step, door):
+    """v1 is set, and v3 is deleted during its encode, the delete still open
+    when v3 becomes ready. The ready step waits for the asset's row, and then
+    reads v3 as deleted: the setting stays. Without the wait it read v3 as
+    live from before the delete and ended the setting, so the asset fell
+    back to v2."""
+    import threading
+    from sqlalchemy.orm import Session
+
+    asset = ready_race.add_asset(pin=True)
+    deleter = Session(bind=ready_race.engine, autoflush=False)
+    readier = Session(bind=ready_race.engine, autoflush=False)  # as SessionLocal
+    opened, release, outcome = threading.Event(), [], []
+
+    def delete():
+        release.append(_delete_door(door, deleter, asset, asset.v3, hold=True))
+        opened.set()
+
+    racer = threading.Thread(target=lambda: outcome.append(_ready_step(step, readier, asset, delete)))
+    try:
+        racer.start()
+        assert opened.wait(10), "the delete was never opened"
+        racer.join(timeout=1.0)
+        assert racer.is_alive(), f"it did not wait: {outcome}"
+        release[0]()
+        racer.join(timeout=10.0)
+        assert outcome == ["ready"]
+    finally:
+        deleter.rollback(); readier.rollback()
+        deleter.close(); readier.close()
+    assert _race_state(ready_race, asset) == ("ready", True, [1, 2], asset.v1)
+
+
+@pytest.mark.parametrize("door", ["version switcher", "storage page"])
+@pytest.mark.parametrize("step", ["transcode", "sweep"])
+def test_a_version_becoming_ready_and_its_delete_do_not_deadlock(ready_race, step, door):
+    """The order of the review of #616: v1 is set, v3 becomes ready, and its
+    delete starts while the ready step writes v3's row. The ready step holds
+    the asset's row by then, so the delete waits for it and both go through.
+    Taking v3's row first deadlocked, with the transcode retrying a full
+    encode of a version in the trash. On a session that flushes before every
+    query, as the reviewer's did: the workers' sessions do not, and the order
+    must not depend on that."""
+    import threading
+    from sqlalchemy import event, text
+    from sqlalchemy.orm import Session
+    from apps.api.models.asset import AssetVersion, ProcessingStatus
+
+    asset = ready_race.add_asset(pin=True)
+    deleter = Session(bind=ready_race.engine, autoflush=False)
+    readier = Session(bind=ready_race.engine, autoflush=True)
+    wrote_v3, deleter_pid, outcome = threading.Event(), [], {}
+
+    @event.listens_for(readier, "after_flush")
+    def hold_until_the_delete_waits(session, _ctx):
+        if any(isinstance(o, AssetVersion) and o.id == asset.v3
+               and o.processing_status == ProcessingStatus.ready for o in session.dirty):
+            wrote_v3.set()
+            for _ in range(200):
+                if deleter_pid:
+                    break
+                threading.Event().wait(0.02)
+            outcome["delete waited"] = _waits_on_a_lock(ready_race.engine, deleter_pid[0])
+
+    def delete():
+        deleter_pid.append(deleter.execute(text("SELECT pg_backend_pid()")).scalar())
+        try:
+            outcome["delete"] = _delete_door(door, deleter, asset, asset.v3)
+        except Exception as exc:
+            deleter.rollback()
+            outcome["delete"] = type(getattr(exc, "orig", exc)).__name__
+
+    ready = threading.Thread(target=lambda: outcome.setdefault(
+        "ready", _ready_step(step, readier, asset)))
+    try:
+        ready.start()
+        assert wrote_v3.wait(10), "the ready step never wrote v3"
+        racer = threading.Thread(target=delete)
+        racer.start()
+        ready.join(30); racer.join(30)
+        assert not ready.is_alive() and not racer.is_alive()
+    finally:
+        deleter.rollback(); readier.rollback()
+        deleter.close(); readier.close()
+    if door == "version switcher":
+        assert outcome == {"delete waited": True, "ready": "ready", "delete": 200}
+        # v3 was ready while live, so it ended the setting; deleting it does
+        # not bring the setting back.
+        assert _race_state(ready_race, asset) == ("ready", True, [1, 2], None)
+    else:
+        # The Storage page then sees v3 as the version the asset shows, which
+        # it deletes only with the whole file.
+        assert outcome == {"delete waited": True, "ready": "ready", "delete": 409}
+        assert _race_state(ready_race, asset) == ("ready", False, [1, 2, 3], None)
+
+
+@pytest.mark.parametrize("step", ["transcode", "sweep"])
+def test_a_newer_version_ready_while_a_setting_is_still_open_ends_it(ready_race, step):
+    """A `PUT` setting v1 is not committed yet when v3 becomes ready. The
+    ready step waits for it and then ends it. Without the wait it read the
+    asset as it was before the `PUT`, found nothing to end, and v1 stayed set
+    with a newer version ready."""
+    from sqlalchemy.orm import Session
+
+    asset = ready_race.add_asset()
+    setter = Session(bind=ready_race.engine, autoflush=False)
+    readier = Session(bind=ready_race.engine, autoflush=False)
+    try:
+        release = setter.commit
+        setter.commit = lambda: setter.flush()  # hold the setting open
+        assert _put_on(setter, {"asset": asset.asset, "user": asset.user}, asset.v1) == 200
+        assert _second_waits_for_first(lambda: _ready_step(step, readier, asset), release) == "ready"
+    finally:
+        setter.rollback(); readier.rollback()
+        setter.close(); readier.close()
+    assert _race_state(ready_race, asset) == ("ready", False, [1, 2, 3], None)
+
+
+@pytest.mark.parametrize("lower_set", [True, False], ids=["both set", "lower not set"])
+def test_the_sweep_takes_its_assets_in_the_order_the_storage_page_does(ready_race, lower_set):
+    """The sweep marks v3 of two assets ready in one transaction, meeting the
+    one with the higher id first. An editor's `PUT` holds the lower one; the
+    Storage page, deleting v2 of both, waits for it, and the sweep comes
+    next. The sweep takes both assets in id order before anything else, so
+    it waits behind the Storage page holding nothing, and all three go
+    through. Taking the higher one first, as the versions came, held what
+    the Storage page wanted next. Also when the lower one has no version set
+    before the `PUT`: the sweep takes every asset it will touch, not only
+    those with a setting."""
+    import threading
+    from sqlalchemy import update
+    from apps.api.models.asset import Asset
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+    from apps.api.models.user import User
+    from apps.api.services import admin_panel
+    from apps.api.tasks import cleanup_tasks
+
+    def order_met():
+        """The assets in the order the sweep meets them, from a sweep rolled back."""
+        met = []
+        with _SASession(bind=ready_race.engine, autoflush=False) as s, \
+             patch.object(cleanup_tasks, "newer_version_ready",
+                          side_effect=lambda _db, v: met.append(v.asset_id)), \
+             patch.object(cleanup_tasks, "_clear_stuck_requeue_attempts"), \
+             patch("apps.api.tasks.celery_app.send_task_safe"):
+            cleanup_tasks._requeue_stuck_processing(s, 6)
+            s.rollback()
+        return met
+
+    # The rows come back in no set order. Lay the assets out until the sweep
+    # meets the higher id first, the order that collides with the Storage page.
+    for _ in range(20):
+        a, b = ready_race.add_asset(), ready_race.add_asset()
+        met = order_met()
+        if len(met) == 2 and met[0] > met[1]:
+            break
+        ready_race.drop_assets([a.asset, b.asset])
+    else:
+        pytest.fail(f"the sweep never met the higher id first: {met}")
+    lower, higher = sorted((a, b), key=lambda x: x.asset)
+    with _SASession(bind=ready_race.engine) as s:
+        for asset in (lower, higher) if lower_set else (higher,):
+            s.execute(update(Asset).where(Asset.id == asset.asset).values(current_version_id=asset.v1))
+        s.commit()
+
+    setter = Session(bind=ready_race.engine, autoflush=False)
+    sweeper = Session(bind=ready_race.engine, autoflush=False)
+    admin = Session(bind=ready_race.engine, autoflush=False)
+    admin_pid, outcome = [], {}
+
+    def storage_page():
+        admin_pid.append(admin.execute(text("SELECT pg_backend_pid()")).scalar())
+        try:
+            targets = admin_panel.resolve_targets(admin, [], [], [lower.v2, higher.v2])
+            admin_panel.check_gate(admin, targets, 2, None)
+            admin_panel.bulk_soft_delete(admin, targets, admin.get(User, lower.user))
+            admin.commit()
+            outcome["storage page"] = 200
+        except Exception as exc:
+            admin.rollback()
+            outcome["storage page"] = type(getattr(exc, "orig", exc)).__name__
+
+    try:
+        release = setter.commit
+        setter.commit = lambda: setter.flush()  # hold the editor's PUT open
+        assert _put_on(setter, {"asset": lower.asset, "user": lower.user}, lower.v1) == 200
+        page = threading.Thread(target=storage_page)
+        page.start()
+        for _ in range(500):
+            if admin_pid:
+                break
+            threading.Event().wait(0.01)
+        assert _waits_on_a_lock(ready_race.engine, admin_pid[0]), "the Storage page did not wait"
+        sweep = threading.Thread(target=lambda: outcome.setdefault(
+            "sweep", _ready_step("sweep", sweeper, lower)))
+        sweep.start()
+        sweep.join(timeout=1.0)
+        assert sweep.is_alive(), f"the sweep did not wait: {outcome}"
+        release()
+        page.join(30); sweep.join(30)
+        assert not page.is_alive() and not sweep.is_alive()
+    finally:
+        setter.rollback(); sweeper.rollback(); admin.rollback()
+        setter.close(); sweeper.close(); admin.close()
+    assert outcome == {"storage page": 200, "sweep": "ready"}
+    for asset in (lower, higher):
+        assert _race_state(ready_race, asset) == ("ready", False, [1, 3], None)

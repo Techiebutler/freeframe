@@ -706,6 +706,16 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
         )
         .all()
     )
+    # Their assets' rows, all at once and in id order, before any version row
+    # is written: the ready branch below takes an asset's row
+    # (`newer_version_ready`), and taking it after this transaction already
+    # wrote a version of that asset, or taking two assets in another order than
+    # the Storage page does, deadlocks with a delete or restore, which take the
+    # asset first. Held until the caller commits, one pass of short queries.
+    if stuck:
+        db.query(Asset.id).filter(
+            Asset.id.in_({v.asset_id for v, _, _ in stuck})
+        ).order_by(Asset.id).with_for_update(key_share=True).all()
 
     requeued = 0
     capped = []
