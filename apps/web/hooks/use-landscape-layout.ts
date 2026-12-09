@@ -1,16 +1,22 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useMediaQuery } from '@/hooks/use-media-query'
 
 const LANDSCAPE = '(orientation: landscape)'
+
+// Input types that never raise the on-screen keyboard.
+const NO_KEYBOARD = new Set([
+  'button', 'checkbox', 'color', 'file', 'hidden', 'image',
+  'radio', 'range', 'reset', 'submit',
+])
 
 function isTextEntryFocused(): boolean {
   if (typeof document === 'undefined') return false
   const el = document.activeElement
   if (!el) return false
   if (el instanceof HTMLTextAreaElement) return true
-  if (el instanceof HTMLInputElement) return true
+  if (el instanceof HTMLInputElement) return !NO_KEYBOARD.has(el.type)
   return el instanceof HTMLElement && el.isContentEditable
 }
 
@@ -21,33 +27,42 @@ function isTextEntryFocused(): boolean {
  * match `landscape`; a real rotation always changes the width, so it still
  * applies. Without this, the comment sheet unmounts with its focused textarea
  * and the keyboard closes.
+ *
+ * Limits of the width test:
+ * - A held flip is re-checked on resize, not on blur. Leaving the field does
+ *   not re-run the check, so a held flip keeps its old answer until the next
+ *   resize.
+ * - The width compared is the one from the previous resize. A rotation whose
+ *   first resize reports the final width while still portrait (852x852, then
+ *   852x393) changes no width at the flip, so it is held too.
  */
 export function useLandscapeLayout(): boolean {
+  // The media query drives the re-check when it changes. The check itself
+  // reads the live query and width, so it never acts on a stale render.
   const raw = useMediaQuery(LANDSCAPE)
   const [stable, setStable] = useState(raw)
-  // Bumped on every resize, so the check below runs again when the width
-  // changes even though `raw` stays the same. Otherwise a real rotation made
-  // while an ignored keyboard flip is still in effect would never apply.
-  const [resizes, setResizes] = useState(0)
-  // The width at the previous check, so a flip is compared against the width
-  // the page actually had before it.
+  // Width at the previous check. Updated on every resize, so a later flip is
+  // compared against the width the page actually had.
   const widthRef = useRef<number | null>(null)
 
-  useEffect(() => {
-    const onResize = () => setResizes((n) => n + 1)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-
-  useEffect(() => {
-    const width = typeof window === 'undefined' ? 0 : window.innerWidth
-    const previousWidth = widthRef.current
-    widthRef.current = width
-    if (raw === stable) return
-    const widthChanged = previousWidth !== null && width !== previousWidth
-    if (!widthChanged && isTextEntryFocused()) return
-    setStable(raw)
-  }, [raw, stable, resizes])
+  // Layout effect, so the corrected layout commits before the browser paints.
+  // The resize listener sets state only when the answer changes, so resizes
+  // that change nothing do not re-render the screen.
+  useLayoutEffect(() => {
+    const settle = () => {
+      const width = window.innerWidth
+      const previousWidth = widthRef.current
+      widthRef.current = width
+      const landscape = window.matchMedia(LANDSCAPE).matches
+      if (landscape === stable) return
+      const widthChanged = previousWidth !== null && width !== previousWidth
+      if (!widthChanged && isTextEntryFocused()) return
+      setStable(landscape)
+    }
+    settle()
+    window.addEventListener('resize', settle)
+    return () => window.removeEventListener('resize', settle)
+  }, [raw, stable])
 
   return stable
 }
