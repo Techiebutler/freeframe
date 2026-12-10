@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -21,6 +21,7 @@ from ..models.asset import Asset, AssetVersion, MediaFile, ProcessingStatus
 from ..models.project import Project
 from ..models.user import User
 from . import storage as storage_service
+from .asset_locks import lock_assets
 from .versions import UNVIEWABLE_STATUSES, end_current_version
 from .activity_service import log_activity
 from .restore_rules import restore_asset_row, restore_version_row
@@ -437,23 +438,25 @@ def check_gate(db: Session, targets: dict, confirm_count: int, confirm_text: str
             "Reload the list and select again.",
         )
 
+    chosen_assets = {a["id"] for a in targets["assets"]}
+    # The lock an editor's delete or restore of a version takes
+    # (`_lock_live_asset`), so the two take turns on an asset and neither can
+    # take the version the other leaves. Taken before the version's own row,
+    # as there; the log entry naming the asset used to come after it, which
+    # could deadlock. Whole assets in the selection are in it too, all in id
+    # order, also when no version is selected: the delete alone takes them in
+    # the order its plan meets them, which deadlocks with another admin delete
+    # and with the stuck-processing sweep. See `services/asset_locks`.
+    locked = chosen_assets | {v["asset_id"] for v in versions}
+    if locked:
+        lock_assets(db, Asset.id.in_(locked))
+
     if versions:
-        chosen_assets = {a["id"] for a in targets["assets"]}
         chosen_projects = {p["id"] for p in targets["projects"]}
         at_risk = [
             v for v in versions
             if v["asset_id"] not in chosen_assets and v["project_id"] not in chosen_projects
         ]
-        # The lock an editor's delete or restore of a version takes
-        # (`_lock_live_asset`), so the two take turns on an asset and neither can
-        # take the version the other leaves. Taken before the version's own row,
-        # as there; the log entry naming the asset used to come after it, which
-        # could deadlock. Whole assets in the selection are in it too, all in one
-        # order, so two admin deletes cannot wait on each other. `key_share`
-        # leaves comments alone.
-        db.query(Asset.id).filter(
-            Asset.id.in_(chosen_assets | {v["asset_id"] for v in versions})
-        ).order_by(Asset.id).with_for_update(key_share=True).all()
         # An editor may have deleted one of them while this waited.
         still_live = db.query(AssetVersion.id).filter(
             AssetVersion.id.in_([v["id"] for v in versions]), AssetVersion.deleted_at.is_(None),
@@ -764,11 +767,13 @@ def restore(
 
     # Which ids this call really restores, settled before the update rather than
     # read back afterwards: afterwards a project that was never deleted looks
-    # exactly like one this call brought back.
+    # exactly like one this call brought back. Locked here, in id order, as
+    # *Empty trash* takes them: the UPDATE alone takes them in its plan's order,
+    # and deadlocks with it. See `services/asset_locks`.
     restored_project_ids = [
         pid for (pid,) in db.query(Project.id).filter(
             Project.id.in_(project_ids), Project.deleted_at.isnot(None),
-        ).all()
+        ).order_by(Project.id).with_for_update(key_share=True).all()
     ] if project_ids else []
 
     restored_projects = 0
@@ -777,6 +782,18 @@ def restore(
             Project.id.in_(restored_project_ids),
         ).update({"deleted_at": None}, synchronize_session="fetch")
         db.flush()
+
+    # Each asset is written on its own below, in the order the request named
+    # them, so take them all in id order first. Not one in a trashed project:
+    # that one is refused below and left alone, and *Empty trash* reaches it
+    # in that project's cascade, after its own roots, so locking it here
+    # closes a cycle with the purge. The projects restored above are live by
+    # now, as this transaction sees them. See `services/asset_locks`.
+    if asset_ids:
+        lock_assets(
+            db, Asset.id.in_(asset_ids), Asset.deleted_at.isnot(None),
+            Asset.project_id.in_(select(Project.id).where(Project.deleted_at.is_(None))),
+        )
 
     blocked: list = []
 
@@ -818,6 +835,19 @@ def restore(
         ("project_deleted_at",),
         restore_asset_row,
     )
+    # The versions likewise, after the assets as everywhere: written one by one
+    # in the request's order, while *Empty trash* takes them in id order. Only
+    # those whose asset and project are live as this transaction sees them,
+    # the assets restored above included; the others are refused, and *Empty
+    # trash* may reach them in a cascade. The versions' rows alone (`of`): the
+    # assets were taken above, in their own order.
+    if version_ids:
+        db.query(AssetVersion.id).join(Asset, AssetVersion.asset_id == Asset.id).join(
+            Project, Asset.project_id == Project.id,
+        ).filter(
+            AssetVersion.id.in_(version_ids), AssetVersion.deleted_at.isnot(None),
+            Asset.deleted_at.is_(None), Project.deleted_at.is_(None),
+        ).order_by(AssetVersion.id).with_for_update(key_share=True, of=AssetVersion).all()
     restored_versions, restored_version_ids = restore_children(
         version_ids,
         lambda vid: (
@@ -1144,7 +1174,10 @@ def purge_from_trash(db: Session, targets: dict, actor: User) -> dict:
     )
     cascading: dict = {key: [] for key, _, _ in levels}
     for key, model, _cascade in levels:
-        for root in targets[key]:
+        # In id order, whatever order they were resolved in (a seq scan's):
+        # a restore of the same trashed assets takes them in id order, and
+        # two lockers in different orders deadlock. See `services/asset_locks`.
+        for root in sorted(targets[key], key=lambda r: r["id"]):
             if cleanup_tasks._lock_if_still_purgeable(db, model, root["id"], now) is None:
                 continue
             cascading[key].append(root)
