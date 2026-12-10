@@ -767,11 +767,13 @@ def restore(
 
     # Which ids this call really restores, settled before the update rather than
     # read back afterwards: afterwards a project that was never deleted looks
-    # exactly like one this call brought back.
+    # exactly like one this call brought back. Locked here, in id order, as
+    # *Empty trash* takes them: the UPDATE alone takes them in its plan's order,
+    # and deadlocks with it. See `services/asset_locks`.
     restored_project_ids = [
         pid for (pid,) in db.query(Project.id).filter(
             Project.id.in_(project_ids), Project.deleted_at.isnot(None),
-        ).all()
+        ).order_by(Project.id).with_for_update(key_share=True).all()
     ] if project_ids else []
 
     restored_projects = 0
@@ -1152,7 +1154,10 @@ def purge_from_trash(db: Session, targets: dict, actor: User) -> dict:
     )
     cascading: dict = {key: [] for key, _, _ in levels}
     for key, model, _cascade in levels:
-        for root in targets[key]:
+        # In id order, whatever order they were resolved in (a seq scan's):
+        # a restore of the same trashed assets takes them in id order, and
+        # two lockers in different orders deadlock. See `services/asset_locks`.
+        for root in sorted(targets[key], key=lambda r: r["id"]):
             if cleanup_tasks._lock_if_still_purgeable(db, model, root["id"], now) is None:
                 continue
             cascading[key].append(root)

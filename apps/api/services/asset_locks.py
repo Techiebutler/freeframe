@@ -16,6 +16,14 @@ write would not have had: inserts naming the asset (a comment, a new
 version) take only FOR KEY SHARE and pass.
 
 Assets come before their versions, as in the sweep and the Storage page.
+
+The rule is id order, and this helper is one way to keep it. Where assets are
+taken one at a time instead, each with a check of its own under the lock,
+the loop goes in id order: *Empty trash* and *Delete permanently* sort their
+roots by id (`admin_panel.purge_from_trash`), and the retention collector's
+scans are ordered by id (`tasks/cleanup_tasks`). Those take `FOR UPDATE`,
+which conflicts with this lock as much as with itself, so only the order
+keeps them apart. Postgres orders a `uuid` byte by byte, as Python does.
 """
 import uuid
 
@@ -27,10 +35,13 @@ from ..models.asset import Asset
 def lock_assets(db: Session, *criteria) -> list[uuid.UUID]:
     """Lock the assets matching `criteria` in id order, until the caller commits.
 
-    Lock a superset of the rows the write that follows touches, never fewer:
-    a row the write reaches that was not locked here is locked in the write's
-    own order. Nothing pending is flushed first, so no row is written ahead of
-    these locks. Returns the ids locked.
+    Give the criteria of the write that follows, or wider ones: a row the
+    write reaches that was not locked here is locked in the write's own
+    order. Wider criteria do not close that entirely: this is one statement
+    and the write another, each with its own snapshot under READ COMMITTED,
+    so a row that comes to match in between (an asset moved into the folder
+    meanwhile) is locked in the write's order too. Nothing pending is flushed first, so no row is written
+    ahead of these locks. Returns the ids locked.
     """
     with db.no_autoflush:
         return [
