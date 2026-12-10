@@ -452,6 +452,9 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             assetId={asset.id}
             comments={comments}
             className="flex-1 min-h-0"
+            // The asset's thumbnail belongs to its current version, so it is
+            // the poster only while that version is the one on screen (#703).
+            poster={currentVersion?.is_current ? asset.thumbnail_url : undefined}
             transportExtra={
               // A chosen thumbnail (#703), in the transport bar beside the
               // playhead "Use current frame" reads. Editors and owners, the
