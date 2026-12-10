@@ -58,7 +58,8 @@ def test_reap_logic_soft_deletes_and_deletes_s3(mock_db, monkeypatch):
 
     version = MagicMock(deleted_at=None)
     media = MagicMock(s3_key_raw="raw/x", s3_key_processed="processed/x",
-                      s3_key_download="processed/x/download.mp4", s3_key_thumbnail="thumb/x")
+                      s3_key_download="processed/x/download.mp4", s3_key_thumbnail="thumb/x",
+                      s3_key_thumbnail_custom=None)
     # versions query returns [version]; media-files query (inside the loop) returns [media]
     mock_db.all.side_effect = [[version], [media]]
 

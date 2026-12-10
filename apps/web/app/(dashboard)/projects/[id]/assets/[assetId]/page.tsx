@@ -18,6 +18,7 @@ import { CommentInput } from '@/components/review/comment-input'
 import { VersionSwitcher } from '@/components/review/version-switcher'
 import { VERDICT_ROW_CLASS, VerdictControls } from '@/components/review/verdict-controls'
 import { ShareDialog } from '@/components/review/share-dialog'
+import { ThumbnailMenu } from '@/components/review/thumbnail-menu'
 import { CompareOverlay } from '@/components/review/compare/compare-overlay'
 import { useReviewStore } from '@/stores/review-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -757,6 +758,23 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
               <GitCompareArrows className="h-3.5 w-3.5" />
               Compare
             </button>
+          )}
+          {/* A chosen thumbnail (#703): editors and owners, the people who can
+              rename the asset, on a video version that is ready. */}
+          {asset.asset_type === 'video' && canDeleteVersion && currentVersion && versionReady && (
+            <ThumbnailMenu
+              assetId={asset.id}
+              versionId={currentVersion.id}
+              currentTime={playheadTime}
+              hasCustom={currentVersion.files?.[0]?.has_custom_thumbnail === true}
+              onChanged={() => {
+                refetchVersions()
+                // The grid's thumbnails come from the folder listing.
+                void globalMutate(
+                  (key) => typeof key === 'string' && key.startsWith(`/projects/${projectId}/assets`),
+                )
+              }}
+            />
           )}
           <button
             onClick={() => versionFileInputRef.current?.click()}
