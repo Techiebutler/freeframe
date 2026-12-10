@@ -90,3 +90,19 @@ describe('extra transport controls', () => {
     expect(screen.queryByLabelText(/^extra/)).toBeNull()
   })
 })
+
+// Before playback the player shows the version's thumbnail rather than the
+// first frame, which is often black or a slate (#703).
+describe('poster', () => {
+  it('shows the thumbnail before playback', () => {
+    stubWidth(1024)
+    const { container } = render(<VideoPlayer {...props} poster="https://s3/thumb.jpg" />)
+    expect(container.querySelector('video')!.getAttribute('poster')).toBe('https://s3/thumb.jpg')
+  })
+
+  it('leaves the browser default without one', () => {
+    stubWidth(1024)
+    const { container } = render(<VideoPlayer {...props} poster={null} />)
+    expect(container.querySelector('video')!.hasAttribute('poster')).toBe(false)
+  })
+})
