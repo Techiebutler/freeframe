@@ -167,6 +167,29 @@ export function InstanceSettingsTab() {
     }
   };
 
+  // Whether files that are not media may be uploaded. Off by default. The
+  // checkbox shows the value being saved while its PUT is in flight.
+  const [pendingNonMedia, setPendingNonMedia] = React.useState<boolean | null>(null);
+  const [nonMediaError, setNonMediaError] = React.useState("");
+  const [nonMediaSaved, flashNonMediaSaved] = useSavedFlash();
+  const allowNonMedia = pendingNonMedia ?? data?.allow_non_media_uploads === true;
+
+  const handleNonMediaChange = async (checked: boolean) => {
+    setPendingNonMedia(checked);
+    setNonMediaError("");
+    try {
+      const updated = await api.put<InstanceSettings>("/instance/settings", {
+        allow_non_media_uploads: checked,
+      });
+      mutate("/instance/settings", updated, { revalidate: false });
+      flashNonMediaSaved();
+    } catch (err: unknown) {
+      setNonMediaError(err instanceof Error ? err.message : "Failed to save");
+    } finally {
+      setPendingNonMedia(null);
+    }
+  };
+
   const savePartSize = async (bytes: number) => {
     const updated = await api.put<InstanceSettings>("/instance/settings", {
       upload_part_size_bytes: bytes,
@@ -531,6 +554,41 @@ export function InstanceSettingsTab() {
             )}
           </div>
         )}
+      </section>
+
+      <section className="space-y-4">
+        <h3 className="text-sm font-semibold text-text-primary">File types</h3>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="allow-non-media-uploads"
+              className="flex cursor-pointer items-center gap-2 text-sm font-medium text-text-secondary"
+            >
+              {/* disabled while saving, so two quick changes can't land out of order */}
+              <input
+                id="allow-non-media-uploads"
+                type="checkbox"
+                checked={allowNonMedia}
+                onChange={(e) => handleNonMediaChange(e.target.checked)}
+                disabled={!data || pendingNonMedia !== null}
+                aria-describedby="allow-non-media-uploads-help"
+                className="h-4 w-4 cursor-pointer rounded border-border accent-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border-focus disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              Allow non-media file types
+            </label>
+            {nonMediaSaved && <SavedMark />}
+          </div>
+          {nonMediaError ? (
+            <p className="text-xs text-status-error">{nonMediaError}</p>
+          ) : (
+            <p id="allow-non-media-uploads-help" className="text-xs text-text-tertiary">
+              Lets people upload any file, such as a ZIP archive, a PDF or a project file. Only
+              images, audio and video are transcoded and get a preview. Every other file is stored
+              as uploaded, and people download it to open it. Files already uploaded stay when
+              this is turned off.
+            </p>
+          )}
+        </div>
       </section>
 
       <section className="space-y-4">

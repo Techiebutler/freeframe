@@ -1,7 +1,9 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import * as React from 'react'
-import { X, Download, MoreHorizontal, Layers, Share2, Trash2, FolderInput, FolderIcon, Check, Film, Music, Image as ImageIcon, Images } from 'lucide-react'
+import { X, Download, MoreHorizontal, Layers, Share2, Trash2, FolderInput, FolderIcon, Check } from 'lucide-react'
+import { AssetTypeIcon } from '@/components/shared/file-type-icon'
 import { cn, formatBytes } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/shared/avatar'
@@ -29,13 +31,6 @@ type ItemKind = 'asset' | 'folder'
 /** One key space for folders and assets, whose ids could otherwise collide. */
 function itemKey(kind: ItemKind, id: string): string {
   return `${kind}:${id}`
-}
-
-const assetTypeIcons: Record<string, React.ElementType> = {
-  video: Film,
-  audio: Music,
-  image: ImageIcon,
-  image_carousel: Images,
 }
 
 interface AssetGridProps {
@@ -663,7 +658,6 @@ export function AssetGrid({
             const fileSize = fileSizes[asset.id]
             const versionCount = versionCounts[asset.id]
             const author = authorNames[asset.created_by]
-            const TypeIcon = assetTypeIcons[asset.asset_type] ?? ImageIcon
             const assetMenu = (
               <AssetMenuItems
                 asset={asset}
@@ -692,7 +686,7 @@ export function AssetGrid({
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt={asset.name} className="h-full w-full object-cover" />
                   ) : (
-                    <TypeIcon className="h-6 w-6 text-text-tertiary/60" />
+                    <AssetTypeIcon asset={asset} className="h-6 w-6 text-text-tertiary/60" />
                   )}
                   <button
                     className={cn(
@@ -713,7 +707,7 @@ export function AssetGrid({
                 </div>
                 {/* Name + status */}
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-text-primary truncate leading-snug">{asset.name}</p>
+                  <p className="text-sm font-medium text-text-primary truncate leading-snug">{assetDisplayName(asset)}</p>
                 </div>
                 {/* Uploader */}
                 {showUploader && (

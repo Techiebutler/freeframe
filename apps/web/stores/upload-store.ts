@@ -10,6 +10,7 @@ import { classifyInitiateError, type InitiateOutcome } from '@/lib/upload-initia
 import { currentSubject, watchSubject } from '@/lib/upload-owner'
 import { onSessionEnded } from '@/lib/auth'
 import { clientUploadConcurrency } from '@/lib/runtime-config'
+import { isMediaType, nonMediaMimeFor, uploadMimeFor } from '@/lib/upload-media-types'
 import {
   assertReadable, FileUnreadableError, FILE_READ_FAILED_MESSAGE,
 } from '@/lib/upload-readable'
@@ -2685,6 +2686,8 @@ async function runNew(id: string, runner: Runner, runKey: string): Promise<void>
   let version_id: string | undefined
   let asset_id: string | undefined
   let completionAttempted = false
+  // The type the file is sent as, set before its initiate.
+  let sentMimeType = ''
 
   // Everything the run takes is taken inside the `try`, so the `finally` gives
   // it all back and ends the run whatever throws. Even the first heartbeat is a
@@ -2726,6 +2729,15 @@ async function runNew(id: string, runner: Runner, runKey: string): Promise<void>
       return
     }
 
+    // The type the drop planned: a file read out of a dropped folder has no
+    // browser type at all. A new version is not planned by a drop, so its
+    // type is worked out here the way a drop works it out: the media type its
+    // name stands for, else the browser's own, else "unknown". The server
+    // decides whether the asset takes it.
+    sentMimeType = target.kind === 'asset'
+      ? startRow?.fileType || file.type
+      : uploadMimeFor(file.name, file.type) ?? nonMediaMimeFor(file.type)
+
     let initRes: InitiateResponse
     try {
       initRes = target.kind === 'asset'
@@ -2734,9 +2746,7 @@ async function runNew(id: string, runner: Runner, runKey: string): Promise<void>
           asset_name: sentName,
           original_filename: file.name,
           file_size_bytes: file.size,
-          // The type the drop planned: a file read out of a dropped folder
-          // has no browser type at all.
-          mime_type: startRow?.fileType || file.type,
+          mime_type: sentMimeType,
           folder_id: target.folderId,
         }, asOwner)
         : await api.post<VersionInitiateResponse>(`/assets/${target.assetId}/versions`, {
@@ -2744,7 +2754,7 @@ async function runNew(id: string, runner: Runner, runKey: string): Promise<void>
           asset_name: sentName,
           original_filename: file.name,
           file_size_bytes: file.size,
-          mime_type: file.type,
+          mime_type: sentMimeType,
         }, asOwner)
     } catch (err) {
       onInitiateFailed(id, err)
@@ -2839,7 +2849,9 @@ async function runNew(id: string, runner: Runner, runKey: string): Promise<void>
 
     // Upload done — backend now processes (transcode/convert).
     // For non-processable types (or if SSE isn't wired), mark complete directly.
-    const isMedia = file.type.startsWith('video/') || file.type.startsWith('audio/') || file.type.startsWith('image/')
+    // Only media is transcoded. A file that is not media is ready the moment
+    // its upload completes, and no transcode event will ever come for it.
+    const isMedia = isMediaType(sentMimeType)
     patchRow(id, isMedia
       ? { progress: 100, status: 'processing', processingProgress: 0 }
       : { progress: 100, status: 'complete' })
@@ -3149,7 +3161,7 @@ async function runResume(id: string, runner: Runner, runKey: string): Promise<vo
       parts: held.length > 0 ? [] : parts,
     }, asOwner, controller.signal)
 
-    const isMedia = /^(video|audio|image)\//.test(info.mime_type)
+    const isMedia = isMediaType(info.mime_type)
     updateFile({
       progress: 100,
       status: isMedia ? 'processing' : 'complete',

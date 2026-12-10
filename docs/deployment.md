@@ -765,6 +765,8 @@ Uploads wait in a queue. Files dropped or picked together start in the order the
 
 Who may download originals is also set in the app: **Settings → Instance → Instance settings → Downloads**. *Transcode only* (the default) gives share-link visitors, visitors to a public project and people an asset is shared with directly the transcode (a video's MP4, an audio file's MP3, an image's WebP), as earlier releases did; a video with no MP4 still downloads its original. *Original or transcode* lets them pick the original too. Project members can always pick the original one asset at a time. Bulk downloads (a selection on the project page, Download All on a share link) follow this setting for everyone: originals when it is on, transcodes when it is off. Camera masters can be many times the size of the transcode, so turning it on can raise storage egress considerably.
 
+Which files can be uploaded is set in the app too: **Settings → Instance → Instance settings → File types**. With *Allow non-media file types* off (the default), only images, audio and video upload, as in earlier releases. With it on, any file uploads. Only images, audio and video in the formats FreeFrame accepted before are transcoded; every other file is stored as uploaded and counts toward the storage limit at its full size, has no preview, and is downloaded to be opened. FreeFrame does not scan uploads, so turn this on only where you trust the people who can upload, and tell reviewers to treat a downloaded file as they would an email attachment. Media in a format FreeFrame does not transcode (an `.mts`, a `.3gp`, an MXF) is also such a file, and cannot later take a transcoded version: convert it before upload to review it in the player. Such a file is served only as a download, as `application/octet-stream`: every download link signs that content type and an attachment disposition, so it is never opened in the browser from storage. A version of such a file sends no webhook (see [Webhooks](#webhooks)). Turning the setting off stops new uploads of such files and keeps the ones already uploaded.
+
 ---
 
 ## Scaling
@@ -863,7 +865,8 @@ watchable (`transcode_complete`) or its processing fails (`transcode_failed`), s
 a chat channel, job board or script does not have to poll the API. The URL is
 instance-level and set only here, never from the app. The `worker` queues the
 notice and the `webhook_worker` sends it. Only a container that sees `WEBHOOK_URL`
-queues anything, so recreate both after changing it.
+queues anything, so recreate both after changing it. A version of a file that
+is not media (see *File types* above) is never transcoded and sends no webhook.
 
 ```json
 {

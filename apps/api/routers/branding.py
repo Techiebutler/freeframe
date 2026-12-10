@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
-from ..models.asset import Asset
+from ..models.asset import Asset, AssetType
 from ..models.project import ProjectRole
 from ..models.branding import ProjectBranding, WatermarkSettings
 from ..schemas.branding import (
@@ -201,6 +201,11 @@ def apply_watermark_to_asset(
         raise HTTPException(status_code=404, detail="Asset not found")
 
     require_project_role(db, asset.project_id, current_user, ProjectRole.editor)
+
+    if asset.asset_type == AssetType.file:
+        # A file that is not media has no picture to draw on: the task would run
+        # ffmpeg on the raw bytes, fail, and retry, downloading it each time.
+        raise HTTPException(status_code=409, detail="This file is not media and cannot be watermarked.")
 
     wm = db.query(WatermarkSettings).filter(
         WatermarkSettings.project_id == asset.project_id,

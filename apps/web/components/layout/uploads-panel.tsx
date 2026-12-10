@@ -1,5 +1,8 @@
 'use client'
 
+import { FileTypeIcon } from '@/components/shared/file-type-icon'
+import { fileKindFor, nameWithExtension } from '@/lib/file-kinds'
+import { isMediaType } from '@/lib/upload-media-types'
 import * as React from 'react'
 import {
   X,
@@ -29,7 +32,14 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function getFileIcon(fileType: string) {
+function getFileIcon(fileType: string, fileName?: string) {
+  // A file that is not media gets the icon of its kind, whatever family the
+  // browser filed it under (an SVG and a PSD are "image/", an .mts is
+  // "video/"), and the generic one when it has no kind: the icon the grid
+  // shows for it once it is uploaded.
+  if (!isMediaType(fileType)) {
+    return <FileTypeIcon kind={fileKindFor(fileName, fileType)} className="h-5 w-5" />
+  }
   if (fileType.startsWith('video/')) return <Film className="h-5 w-5" />
   if (fileType.startsWith('audio/')) return <Music className="h-5 w-5" />
   if (fileType.startsWith('image/')) return <ImageIcon className="h-5 w-5" />
@@ -274,6 +284,12 @@ function detailKind(upload: UploadFile): DetailKind | undefined {
  * transfer ends, and `/upload/complete` does not write the name again, so a
  * rename at 40% survives the upload it is riding on.
  */
+/** The name a row is shown under: the asset's, and for a file that is not
+ *  media the extension it was uploaded with after it. */
+function uploadDisplayName(upload: { assetName: string; fileName?: string; fileType: string }): string {
+  return isMediaType(upload.fileType) ? upload.assetName : nameWithExtension(upload.assetName, upload.fileName)
+}
+
 function UploadName({
   upload,
   onError,
@@ -337,7 +353,7 @@ function UploadName({
   if (!canRename) {
     return (
       <p className="text-sm font-medium text-text-primary truncate flex-1">
-        {upload.assetName}
+        {uploadDisplayName(upload)}
       </p>
     )
   }
@@ -350,7 +366,7 @@ function UploadName({
         title="Rename"
         className="text-sm font-medium text-text-primary truncate flex-1 text-left hover:underline decoration-dotted underline-offset-2"
       >
-        {upload.assetName}
+        {uploadDisplayName(upload)}
       </button>
       {/* The name is clickable on its own, but nothing about a line of text
           says so. The pencil is the part that can be seen. */}
@@ -494,7 +510,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
     >
       {/* Icon */}
       <div className="h-10 w-10 shrink-0 rounded-md bg-bg-tertiary flex items-center justify-center text-text-tertiary overflow-hidden">
-        {getFileIcon(upload.fileType)}
+        {getFileIcon(upload.fileType, upload.fileName)}
       </div>
 
       {/* Info */}
@@ -508,7 +524,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
               new version names the row after the asset, so the row read
               "Fujitsu 1.1" while a completely different file was going up --
               and the panel is the one place that should say which file. */}
-          {upload.fileName && upload.fileName !== upload.assetName && (
+          {upload.fileName && upload.fileName !== uploadDisplayName(upload) && (
             <>{upload.fileName} &middot; </>
           )}
           {upload.projectName || upload.projectId.slice(0, 8)} &middot; {formatBytes(upload.fileSize)}
@@ -610,7 +626,10 @@ function UploadRow({ upload }: { upload: UploadFile }) {
                 <input
                   ref={filePicker}
                   type="file"
-                  accept={upload.fileType || undefined}
+                  /* Only a media type narrows the picker. A file that is not
+                     media is often typed "application/octet-stream", which
+                     would grey out the very file being looked for. */
+                  accept={isMediaType(upload.fileType) ? upload.fileType : undefined}
                   className="hidden"
                   onChange={onPicked}
                 />

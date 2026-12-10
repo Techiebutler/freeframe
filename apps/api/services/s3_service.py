@@ -702,7 +702,12 @@ def generate_presigned_put_url(s3_key: str, content_type: str | None = None, exp
     return s3.generate_presigned_url("put_object", Params=params, ExpiresIn=expires_in)
 
 
-def generate_presigned_get_url(s3_key: str, expires_in: int = 3600, download_filename: str | None = None) -> str:
+def generate_presigned_get_url(
+    s3_key: str,
+    expires_in: int = 3600,
+    download_filename: str | None = None,
+    response_content_type: str | None = None,
+) -> str:
     """Generate a presigned GET URL for an object.
 
     Args:
@@ -710,11 +715,17 @@ def generate_presigned_get_url(s3_key: str, expires_in: int = 3600, download_fil
         expires_in: URL expiry in seconds.
         download_filename: If set, adds Content-Disposition: attachment header
                           so the browser downloads with this filename.
+        response_content_type: If set, signs this as the Content-Type the
+                          store answers with, whatever type the object was
+                          stored under. A store cannot drop or change a
+                          signed override.
     """
     s3 = _get_presign_client()
     params: dict = {"Bucket": settings.s3_bucket, "Key": s3_key}
     if download_filename:
         params["ResponseContentDisposition"] = build_content_disposition(download_filename)
+    if response_content_type:
+        params["ResponseContentType"] = response_content_type
     return s3.generate_presigned_url(
         "get_object",
         Params=params,

@@ -33,9 +33,11 @@ from ..schemas.upload import (
     PresignPartRequest, PresignPartResponse,
     CompleteUploadRequest, CompleteUploadResponse, AbortUploadRequest,
     ResumeUploadResponse,
-    ALLOWED_MIME_TYPES, CHUNK_SIZE_BYTES, _format_bytes, mime_to_asset_type,
+    CHUNK_SIZE_BYTES, NON_MEDIA_CONTENT_TYPE, _format_bytes,
+    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, normalize_mime,
+    version_type_error,
 )
-from ..services.storage import choose_part_size, upload_guard_error
+from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
 from ..services.versions import next_version_number
 
 logger = logging.getLogger(__name__)
@@ -53,9 +55,15 @@ def initiate_upload(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Validate mime type
-    if body.mime_type not in ALLOWED_MIME_TYPES:
+    # Validate mime type. A type that is not media is accepted only where the
+    # instance allows files that are not media, and never reaches the transcoder.
+    # Every check below and the stored value read the normalized type, so
+    # `Video/MP4` and `video/mp4; codecs=avc1` are the `video/mp4` they mean.
+    declared = normalize_mime(body.mime_type)
+    media = is_media_mime(declared)
+    if not media and not get_allow_non_media_uploads(db):
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {body.mime_type}")
+    mime_type = declared if media else non_media_mime(declared)
     guard_error = upload_guard_error(db, body.file_size_bytes)
     if guard_error:
         raise HTTPException(status_code=400, detail=guard_error)
@@ -76,6 +84,9 @@ def initiate_upload(
             raise HTTPException(status_code=404, detail="Asset not found")
         if asset.project_id != body.project_id:
             raise HTTPException(status_code=400, detail="Asset does not belong to the specified project")
+        type_error = version_type_error(asset.asset_type, declared)
+        if type_error:
+            raise HTTPException(status_code=400, detail=type_error)
     else:
         # Validate the target folder for a new asset: it must exist, belong to this project, and not
         # be soft-deleted -- otherwise a live asset could be placed under a trashed folder and later
@@ -90,7 +101,7 @@ def initiate_upload(
             if not folder:
                 raise HTTPException(status_code=404, detail="Folder not found")
 
-        asset_type = mime_to_asset_type(body.mime_type)
+        asset_type = mime_to_asset_type(declared)
         asset = Asset(
             project_id=body.project_id,
             name=body.asset_name,
@@ -116,9 +127,10 @@ def initiate_upload(
     ext = os.path.splitext(body.original_filename)[1].lower()
     s3_key = f"raw/{body.project_id}/{asset.id}/{version.id}/original{ext}"
 
-    # Initiate S3 multipart upload
+    # Initiate S3 multipart upload. A file that is not media is stored under a
+    # fixed Content-Type, never the declared one: see NON_MEDIA_CONTENT_TYPE.
     try:
-        upload_id = create_multipart_upload(s3_key, body.mime_type)
+        upload_id = create_multipart_upload(s3_key, mime_type if media else NON_MEDIA_CONTENT_TYPE)
     except Exception as exc:  # noqa: BLE001 - classified by storage_initiate_error
         err = storage_initiate_error(exc)
         if err is None:
@@ -138,12 +150,11 @@ def initiate_upload(
     version.chunk_size_bytes = part_size
 
     # Create MediaFile record
-    file_type_map = {AssetType.image: FileType.image, AssetType.audio: FileType.audio, AssetType.video: FileType.video, AssetType.image_carousel: FileType.image}
     media_file = MediaFile(
         version_id=version.id,
-        file_type=file_type_map.get(asset.asset_type, FileType.video),
+        file_type=file_type_for(asset.asset_type),
         original_filename=body.original_filename,
-        mime_type=body.mime_type,
+        mime_type=mime_type,
         file_size_bytes=body.file_size_bytes,
         s3_key_raw=s3_key,
     )
@@ -811,7 +822,16 @@ def complete_upload(
         # Read the ids before the commit: `expire_on_commit` is on, so touching
         # them afterwards costs a fresh SELECT per completion.
         asset_id, version_id = version.asset_id, version.id
+        # A file that is not media has nothing to transcode: the object the
+        # upload assembled is the whole of the version. It goes straight to
+        # `ready` and is never dispatched, so only media reaches the transcoder.
+        plain_file = media_file.file_type == FileType.file
+        landed = ProcessingStatus.ready if plain_file else ProcessingStatus.processing
         _reconcile_size()
+        if plain_file:
+            # Measured, and nothing: no job will ever write output for it. Left
+            # NULL, the storage overview would count it as unmeasured for good.
+            media_file.derived_size_bytes = 0
 
         # Claim the version rather than assigning to it. The status check above is
         # an unsynchronised read, so two concurrent completions can both pass it:
@@ -831,7 +851,7 @@ def complete_upload(
                 AssetVersion.processing_status == ProcessingStatus.uploading,
             )
             .update(
-                {AssetVersion.processing_status: ProcessingStatus.processing},
+                {AssetVersion.processing_status: landed},
                 synchronize_session=False,
             )
         )
@@ -841,12 +861,18 @@ def complete_upload(
             # The bulk UPDATE does not touch the instance already loaded in this
             # session, so without this the row says `processing` while the object
             # in hand still says `uploading`.
-            version.processing_status = ProcessingStatus.processing
-            # The rows, not the request. The guard above makes these equal, but
-            # reading them from the version keeps the dispatch correct on its own
-            # rather than by way of a check thirty lines up that a later edit
-            # could move.
-            background_tasks.add_task(_trigger_processing, asset_id, version_id)
+            version.processing_status = landed
+            if plain_file:
+                # Read here, not in the task: the request's session is closed
+                # by the time a background task runs.
+                project_id = db.query(Asset.project_id).filter(Asset.id == asset_id).scalar()
+                background_tasks.add_task(_announce_file_ready, project_id, asset_id, version_id)
+            else:
+                # The rows, not the request. The guard above makes these equal, but
+                # reading them from the version keeps the dispatch correct on its own
+                # rather than by way of a check thirty lines up that a later edit
+                # could move.
+                background_tasks.add_task(_trigger_processing, asset_id, version_id)
         else:
             # Someone else moved it off `uploading` first. Dispatching again would
             # be the double transcode this guard exists to prevent. A version that
@@ -859,7 +885,7 @@ def complete_upload(
             )
 
         return CompleteUploadResponse(
-            status="processing", asset_id=asset_id, version_id=version_id
+            status=landed.value, asset_id=asset_id, version_id=version_id
         )
 
     # Read before anything commits: `expire_on_commit` would turn each into a
@@ -984,6 +1010,26 @@ def _trigger_processing(asset_id: uuid.UUID, version_id: uuid.UUID):
     from ..tasks.transcode_tasks import process_asset
     from ..tasks.celery_app import send_task_safe
     send_task_safe(process_asset, str(asset_id), str(version_id))
+
+
+def _announce_file_ready(project_id, asset_id: uuid.UUID, version_id: uuid.UUID) -> None:
+    """Tell the project's open pages that a file that is not media is ready.
+
+    The event a finished transcode sends, because it means the same thing to a
+    page: this version can now be shown, so read the listing again. Nothing
+    was transcoded, so no webhook goes out. Best effort: the upload already
+    succeeded, and a page that misses the event shows the file on its next load.
+    """
+    try:
+        from ..services import event_service
+        if project_id is None:
+            return
+        event_service.publish_sync(str(project_id), "transcode_complete", {
+            "asset_id": str(asset_id),
+            "version_id": str(version_id),
+        })
+    except Exception:  # noqa: BLE001 - an announcement must never fail an upload
+        logger.warning("could not announce that file version %s is ready", version_id, exc_info=True)
 
 
 def _may_remove_asset(db: Session, asset_id: uuid.UUID, user: User) -> bool:

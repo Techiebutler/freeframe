@@ -51,6 +51,13 @@ export interface DropDestination {
   projectName?: string
   /** The folder the drop landed on; null for the project root. */
   folderId: string | null
+  /**
+   * The instance setting "Allow non-media file types", as the page holds it
+   * (`useAllowNonMediaUploads`). With it, files that are not media are queued
+   * too. Left out, they are skipped and the panel says so. The server checks
+   * every upload again, so a stale value here costs a refused file at most.
+   */
+  allowNonMedia?: boolean
 }
 
 export type DropOutcome =
@@ -192,7 +199,7 @@ export async function startDrop(
   if (goneWhileReading) return goneWhileReading
 
   const store = useUploadStore.getState()
-  const plan = planDrop(got.files)
+  const plan = planDrop(got.files, { allowNonMedia: dest.allowNonMedia === true })
   const notes = planNotes(plan)
   const unread = got.unreadable + got.unreadableFolders
   if (unread > 0) notes.push(unreadableNote(unread))

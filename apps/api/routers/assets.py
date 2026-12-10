@@ -26,9 +26,10 @@ from ..services.downloads import (
 from .hls_proxy import create_hls_token
 from ..schemas.upload import (
     InitiateUploadRequest, InitiateUploadResponse,
-    ALLOWED_MIME_TYPES, mime_to_asset_type,
+    NON_MEDIA_CONTENT_TYPE, file_type_for, is_media_mime, non_media_mime, normalize_mime,
+    version_type_error,
 )
-from ..services.storage import choose_part_size, upload_guard_error
+from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
 from ..services.restore_rules import RESTORABLE_STATUSES, version_comes_back
 from ..services.versions import UNVIEWABLE_STATUSES, current_version, end_current_version, next_version_number
 from ..services.s3_service import create_multipart_upload
@@ -674,6 +675,12 @@ def get_stream_url(
 ):
     asset, media_file = _ready_media_file(db, asset_id, version_id, current_user)
 
+    if not download and asset.asset_type == AssetType.file:
+        # There is nothing to play, and the object is never handed out to be
+        # opened in a page: its type is the uploader's word. A download is
+        # served with an attachment disposition, and is the only way out.
+        raise HTTPException(status_code=409, detail="This file has no preview. Download it instead.")
+
     if download:
         # A download needs one file, and the ladder is segments. With no choice
         # made this is the MP4 remuxed from the top rung: it is what the reviewer
@@ -692,6 +699,10 @@ def get_stream_url(
             download_filename=download_filename(
                 asset, media_file, choice,
                 version_in_name(ready_versions(db, asset.id), media_file.version_id),
+            ),
+            # Not left to the stored type: see NON_MEDIA_CONTENT_TYPE.
+            response_content_type=(
+                NON_MEDIA_CONTENT_TYPE if asset.asset_type == AssetType.file else None
             ),
         )
     elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
@@ -739,8 +750,16 @@ def initiate_new_version(
         raise HTTPException(status_code=404, detail="Asset not found")
     require_project_role(db, asset.project_id, current_user, ProjectRole.editor)
 
-    if body.mime_type not in ALLOWED_MIME_TYPES:
+    # See initiate_upload: a type that is not media is accepted only where the
+    # instance allows it, and only as a version of an asset that is not media.
+    declared = normalize_mime(body.mime_type)
+    media = is_media_mime(declared)
+    if not media and not get_allow_non_media_uploads(db):
         raise HTTPException(status_code=400, detail="Unsupported file type")
+    type_error = version_type_error(asset.asset_type, declared)
+    if type_error:
+        raise HTTPException(status_code=400, detail=type_error)
+    mime_type = declared if media else non_media_mime(declared)
     guard_error = upload_guard_error(db, body.file_size_bytes)
     if guard_error:
         raise HTTPException(status_code=400, detail=guard_error)
@@ -762,7 +781,7 @@ def initiate_new_version(
     ext = os.path.splitext(body.original_filename)[1].lower()
     s3_key = f"raw/{asset.project_id}/{asset_id}/{version.id}/original{ext}"
     try:
-        upload_id = create_multipart_upload(s3_key, body.mime_type)
+        upload_id = create_multipart_upload(s3_key, mime_type if media else NON_MEDIA_CONTENT_TYPE)
     except Exception as exc:  # noqa: BLE001 - classified by storage_initiate_error
         err = storage_initiate_error(exc)
         if err is None:
@@ -779,12 +798,11 @@ def initiate_new_version(
     # of the client that happens to be pushing it.
     version.chunk_size_bytes = part_size
 
-    file_type_map = {AssetType.image: FileType.image, AssetType.audio: FileType.audio, AssetType.video: FileType.video, AssetType.image_carousel: FileType.image}
     media_file = MediaFile(
         version_id=version.id,
-        file_type=file_type_map.get(asset.asset_type, FileType.video),
+        file_type=file_type_for(asset.asset_type),
         original_filename=body.original_filename,
-        mime_type=body.mime_type,
+        mime_type=mime_type,
         file_size_bytes=body.file_size_bytes,
         s3_key_raw=s3_key,
     )

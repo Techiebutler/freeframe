@@ -4,7 +4,9 @@
  */
 import { describe, it, expect } from 'vitest'
 
-import { assetNameFor, planDrop, planNotes, uploadMimeFor } from '../upload-media-types'
+import {
+  assetNameFor, isMediaType, nonMediaMimeFor, planDrop, planNotes, UNKNOWN_FILE_TYPE, uploadMimeFor,
+} from '../upload-media-types'
 
 const f = (name: string, opts: { type?: string; size?: number; dirs?: string[] } = {}) => ({
   file: new File([new Uint8Array(opts.size ?? 1)], name, { type: opts.type ?? '' }),
@@ -127,5 +129,83 @@ describe('assetNameFor', () => {
 
   it('is NFC', () => {
     expect(assetNameFor('Cafe\u0301.mov')).toBe('Caf\u00e9')
+  })
+})
+
+describe('planDrop with files that are not media allowed', () => {
+  const allowed = { allowNonMedia: true }
+
+  it('uploads every file, media as its media type and the rest as the browser named it', () => {
+    const plan = planDrop(
+      [f('a.zip', { type: 'application/zip' }), f('a.mov'), f('notes.pdf', { type: 'application/pdf' })],
+      allowed,
+    )
+
+    expect(plan.upload.map((p) => [p.file.name, p.mimeType])).toEqual([
+      ['a.zip', 'application/zip'],
+      ['a.mov', 'video/quicktime'],
+      ['notes.pdf', 'application/pdf'],
+    ])
+    expect(plan.skipped).toEqual({ count: 0, extensions: [] })
+    expect(planNotes(plan)).toEqual([])
+  })
+
+  it('sends a file the browser has no type for as application/octet-stream', () => {
+    // Every file read out of a dropped folder has type "".
+    const plan = planDrop([f('grade.cube'), f('README')], allowed)
+
+    expect(plan.upload.map((p) => p.mimeType)).toEqual([UNKNOWN_FILE_TYPE, UNKNOWN_FILE_TYPE])
+    expect(UNKNOWN_FILE_TYPE).toBe('application/octet-stream')
+  })
+
+  it('still leaves out hidden and system files, empty files and overlong names', () => {
+    const plan = planDrop(
+      [
+        f('.DS_Store'),
+        f('Thumbs.db'),
+        f('a.zip', { dirs: ['Shoot', '.git'] }),
+        f('empty.zip', { size: 0 }),
+        f(`${'n'.repeat(500)}.zip`),
+        f('kept.zip'),
+      ],
+      allowed,
+    )
+
+    expect(plan.upload.map((p) => p.file.name)).toEqual(['kept.zip'])
+    expect(plan.empty).toBe(1)
+    expect(plan.nameTooLong).toBe(1)
+    expect(plan.skipped.count).toBe(0)
+  })
+
+  it('is off unless asked for', () => {
+    expect(planDrop([f('a.zip')]).upload).toEqual([])
+    expect(planDrop([f('a.zip')], {}).upload).toEqual([])
+    expect(planDrop([f('a.zip')], { allowNonMedia: false }).upload).toEqual([])
+  })
+})
+
+describe('isMediaType', () => {
+  it('is true only for the types the server transcodes', () => {
+    expect(isMediaType('video/quicktime')).toBe(true)
+    expect(isMediaType('audio/x-wav')).toBe(true)
+    expect(isMediaType('image/png')).toBe(true)
+    // A media family is not enough: these are stored, not transcoded.
+    expect(isMediaType('image/svg+xml')).toBe(false)
+    expect(isMediaType('image/vnd.adobe.photoshop')).toBe(false)
+    expect(isMediaType('application/zip')).toBe(false)
+    expect(isMediaType('')).toBe(false)
+  })
+
+  it('reads a type as the server does: any case, parameters ignored', () => {
+    expect(isMediaType('Video/MP4')).toBe(true)
+    expect(isMediaType('video/mp4; codecs=avc1')).toBe(true)
+    // Media the server does not transcode is a file there, and here.
+    expect(isMediaType('video/mp2t')).toBe(false)
+    expect(isMediaType('video/3gpp')).toBe(false)
+  })
+
+  it('names a type for a file the browser has none for', () => {
+    expect(nonMediaMimeFor('')).toBe('application/octet-stream')
+    expect(nonMediaMimeFor('application/zip')).toBe('application/zip')
   })
 })

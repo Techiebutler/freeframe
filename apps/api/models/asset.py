@@ -15,6 +15,10 @@ class AssetType(str, PyEnum):
     image_carousel = "image_carousel"
     audio = "audio"
     video = "video"
+    # Anything that is not media: an archive, a document, a project file. It is
+    # stored and downloaded as it was uploaded. Nothing transcodes it, so it
+    # has no stream, no thumbnail and no processed output.
+    file = "file"
 
 class AssetStatus(str, PyEnum):
     draft = "draft"
@@ -112,6 +116,8 @@ class FileType(str, PyEnum):
     image = "image"
     audio = "audio"
     video = "video"
+    # The one file of an `AssetType.file` asset. See there.
+    file = "file"
 
 class MediaFile(Base):
     """The one file a version is made of.

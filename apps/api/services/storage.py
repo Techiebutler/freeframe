@@ -25,6 +25,16 @@ def get_allow_original_downloads(db: Session) -> bool:
     return bool(row.allow_original_downloads) if row else False
 
 
+def get_allow_non_media_uploads(db: Session) -> bool:
+    """Non-creating read: may files that are not media be uploaded? No row == no.
+
+    `is True`, not `bool(...)`: the value decides whether an arbitrary file is
+    accepted, so anything that is not the stored boolean reads as off.
+    """
+    row = db.query(InstanceSettings).first()
+    return row.allow_non_media_uploads is True if row else False
+
+
 def choose_part_size(db: Session, file_size_bytes: int) -> tuple[int, str | None]:
     """The part size a new upload is cut on, and why it cannot be uploaded at all
     (a fixed size too small for 10,000 parts to hold the file), or None."""

@@ -23,11 +23,15 @@ import { collectInputFiles, type Collected } from '@/lib/upload-folder-walk'
  *  unprefixed spelling some have read. */
 const FOLDER_PICKER = { webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>
 
+/** What the file picker offers while only media may be uploaded. */
+export const MEDIA_ACCEPT = 'video/*,audio/*,image/*'
+
 export function UploadMenu({
   onPick,
   trigger,
   open,
   onOpenChange,
+  allowNonMedia = false,
 }: {
   /** What was picked, each file with its folders inside a picked folder. */
   onPick: (picked: Collected) => void
@@ -36,6 +40,9 @@ export function UploadMenu({
   /** Controlled, for a page that opens the menu from elsewhere too. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** The instance setting: the file picker then offers every file, not only
+   *  media. What is picked is filtered again when it is queued. */
+  allowNonMedia?: boolean
 }) {
   const filesInput = React.useRef<HTMLInputElement>(null)
   const folderInput = React.useRef<HTMLInputElement>(null)
@@ -69,7 +76,7 @@ export function UploadMenu({
         ref={filesInput}
         type="file"
         multiple
-        accept="video/*,audio/*,image/*"
+        accept={allowNonMedia ? undefined : MEDIA_ACCEPT}
         className="hidden"
         tabIndex={-1}
         aria-hidden="true"

@@ -2,7 +2,8 @@
 
 import React, { useCallback, useRef, useState } from 'react'
 import useSWR from 'swr'
-import { Folder, Film, Music, Image as ImageIcon, Images, MoreHorizontal } from 'lucide-react'
+import { Folder, MoreHorizontal } from 'lucide-react'
+import { AssetTypeIcon } from '@/components/shared/file-type-icon'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
@@ -11,21 +12,13 @@ import type { Folder as FolderType, AssetResponse } from '@/types'
 import { carriesFiles } from '@/lib/drag'
 import { collectDataTransfer, type Collected } from '@/lib/upload-folder-walk'
 
-const assetTypeIcons = {
-  video: Film,
-  audio: Music,
-  image: ImageIcon,
-  image_carousel: Images,
-} as const
-
 function ThumbCell({ asset, className }: { asset: AssetResponse; className?: string }) {
   const [failed, setFailed] = React.useState(false)
-  const TypeIcon = assetTypeIcons[asset.asset_type as keyof typeof assetTypeIcons] ?? ImageIcon
 
   if (failed || !asset.thumbnail_url) {
     return (
       <div className={cn('overflow-hidden bg-bg-tertiary flex items-center justify-center', className)}>
-        <TypeIcon className="h-6 w-6 text-text-tertiary/50" />
+        <AssetTypeIcon asset={asset} className="h-6 w-6 text-text-tertiary/50" />
       </div>
     )
   }

@@ -1,8 +1,9 @@
+import re
 from datetime import datetime
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 import uuid
-from ..models.asset import AssetType
+from ..models.asset import AssetType, FileType
 from ..config import settings
 
 # The web client sends the browser's File.type verbatim, and browsers do not
@@ -26,6 +27,85 @@ ALLOWED_MIME_TYPES = {
     "video/x-matroska", "video/matroska",
     "video/webm", "video/mpeg", "video/x-ms-wmv",
 }
+
+# The type a file that is not media is uploaded under, and the type every
+# download of it is signed to be served as, whatever type the client declared.
+# The declared type is the uploader's word and nothing checks it, so it must
+# never become the Content-Type storage answers with: a file declared
+# `text/html` and opened from a presigned URL would run as a page on the
+# storage origin. The upload's type alone does not hold on every store:
+# SeaweedFS reads exactly this value as "no type given" and guesses one from
+# the key's extension. So a download presign also signs this value as the
+# response type (`ResponseContentType`), with an attachment disposition, and
+# that is what keeps the file a download. The declared type is still recorded
+# on the media file row, where the interface reads it to pick an icon.
+NON_MEDIA_CONTENT_TYPE = "application/octet-stream"
+
+# `type/subtype` in the characters RFC 6838 allows, parameters left out.
+_MIME_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$")
+# `media_files.mime_type` is a String(100).
+_MAX_STORED_MIME_LENGTH = 100
+
+
+def normalize_mime(mime_type: str | None) -> str:
+    """A declared type as the upload routes compare and store it: lower case,
+    parameters and surrounding space removed. MIME types are case-insensitive
+    and an API client may send `Video/MP4` or `video/mp4; codecs=avc1`, which
+    are both `video/mp4`. Both initiate routes call this once, before any
+    other check, so every check and the stored value see the same type."""
+    return (mime_type or "").split(";", 1)[0].strip().lower()
+
+
+def is_media_mime(mime_type: str) -> bool:
+    """Whether a file of this type is media: uploaded as an image, audio or
+    video asset and sent to the transcoder. Everything else is a plain file.
+
+    Takes a type from normalize_mime. A media type that is not in
+    ALLOWED_MIME_TYPES (`video/mp2t`, `video/3gpp`, `application/mxf`) is not
+    media here: where the instance allows files, it uploads as one."""
+    return mime_type in ALLOWED_MIME_TYPES
+
+
+def non_media_mime(mime_type: str) -> str:
+    """The type recorded for a file that is not media.
+
+    The browser's own when it is a well-formed `type/subtype` that fits the
+    column, lower-cased and without parameters. Otherwise
+    `application/octet-stream`: a browser reports "" for a file it does not
+    know, and that is no reason to refuse the upload.
+    """
+    cleaned = normalize_mime(mime_type)
+    if len(cleaned) > _MAX_STORED_MIME_LENGTH or not _MIME_SHAPE.match(cleaned):
+        return NON_MEDIA_CONTENT_TYPE
+    return cleaned
+
+
+def file_type_for(asset_type: AssetType) -> FileType:
+    """The `FileType` of the file a version of an asset of this type holds."""
+    return {
+        AssetType.image: FileType.image,
+        AssetType.image_carousel: FileType.image,
+        AssetType.audio: FileType.audio,
+        AssetType.video: FileType.video,
+        AssetType.file: FileType.file,
+    }.get(asset_type, FileType.video)
+
+
+def version_type_error(asset_type: AssetType, mime_type: str) -> str | None:
+    """Why a file of this type cannot be a new version of an asset, or None.
+
+    An asset keeps the pipeline it was created with: a media asset is
+    transcoded and reviewed in a player, a file asset is neither. A version of
+    the other kind would have no place in either, so it is refused and the
+    person is told to upload it as its own asset.
+    """
+    media = is_media_mime(mime_type)
+    if asset_type == AssetType.file and media:
+        return "This asset is not media. Upload a media file as a new asset."
+    if asset_type != AssetType.file and not media:
+        return "This asset is media. Upload other files as a new asset."
+    return None
+
 
 # The part size every new upload is cut on. Returned by initiate and by the
 # resume endpoint so the client never uses a constant of its own: a build whose
@@ -119,6 +199,11 @@ def upload_size_error(file_size_bytes: int) -> str | None:
     return None
 
 def mime_to_asset_type(mime_type: str) -> AssetType:
+    """The type of a new asset made from a file of this type. Media types map
+    to their own asset type; anything else is `AssetType.file`, which the
+    caller accepts only where the instance allows it."""
+    if not is_media_mime(mime_type):
+        return AssetType.file
     if mime_type.startswith("image/"):
         return AssetType.image
     elif mime_type.startswith("audio/"):

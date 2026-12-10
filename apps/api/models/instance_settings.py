@@ -17,6 +17,8 @@ class InstanceSettings(Base):
     upload_part_size_bytes == 0 means parts are sized from each file (see part_size_for).
     allow_original_downloads lets people outside a project (share links, public
     projects, direct shares) download originals; members always can.
+    allow_non_media_uploads lets people upload files that are not media
+    (archives, documents); they are stored and downloaded, never transcoded.
     compression_level is how hard review streams are compressed, 1 (highest
     quality) to 5 (smallest files); see packages.transcoder.base.
     """
@@ -26,6 +28,7 @@ class InstanceSettings(Base):
     storage_limit_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     upload_part_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     allow_original_downloads: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    allow_non_media_uploads: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # NULL rather than a server default of 3, and the distinction is the
     # feature: NULL means "nobody has chosen", which keeps
     # TRANSCODER_CRF_OFFSET in charge of an instance configured that way. A

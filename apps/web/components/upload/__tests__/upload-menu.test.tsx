@@ -27,6 +27,16 @@ function pick(input: HTMLInputElement, files: File[]) {
 }
 
 describe('UploadMenu', () => {
+  it('offers only media in the file picker by default', () => {
+    renderMenu()
+    expect(filesInput().accept).toBe('video/*,audio/*,image/*')
+  })
+
+  it('offers every file in the file picker where the instance allows files that are not media', () => {
+    render(<UploadMenu onPick={vi.fn()} trigger={<button>Upload</button>} allowNonMedia />)
+    expect(filesInput().hasAttribute('accept')).toBe(false)
+  })
+
   it('offers Upload files and Upload folder', async () => {
     renderMenu()
 

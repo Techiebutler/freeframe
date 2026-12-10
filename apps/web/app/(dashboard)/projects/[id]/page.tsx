@@ -32,6 +32,9 @@ import { DownloadMenu } from "@/components/shared/download-menu";
 import { downloadAsset, fetchAssetDownloadOptions } from "@/lib/asset-download";
 import { CommentPanel } from "@/components/review/comment-panel";
 import { UploadMenu } from "@/components/upload/upload-menu";
+import { useAllowNonMediaUploads } from "@/hooks/use-instance-settings";
+import { AssetTypeIcon } from "@/components/shared/file-type-icon";
+import { assetTypeLabel, assetDisplayName } from "@/lib/file-kinds";
 import { useFileDropRegion } from "@/components/projects/use-file-drop-region";
 import { startDrop } from "@/lib/upload-drop";
 import { currentSubject } from "@/lib/upload-owner";
@@ -74,6 +77,7 @@ export default function ProjectDetailPage() {
 
   // The Upload menu, opened from the toolbar button or the empty state.
   const [uploadMenuOpen, setUploadMenuOpen] = React.useState(false);
+  const allowNonMedia = useAllowNonMediaUploads();
   const [selectedAsset, setSelectedAsset] =
     React.useState<AssetResponse | null>(null);
   const [shareLinksExpanded, setShareLinksExpanded] = React.useState(true);
@@ -379,7 +383,7 @@ export default function ProjectDetailPage() {
       const items: { type: "folder" | "asset"; id: string; name: string }[] = [];
       for (const id of assetIds) {
         const asset = assets?.find((a) => a.id === id);
-        if (asset) items.push({ type: "asset", id, name: asset.name });
+        if (asset) items.push({ type: "asset", id, name: assetDisplayName(asset) });
       }
       for (const id of folderIds) {
         const folder = subfolders?.find((f) => f.id === id);
@@ -431,7 +435,7 @@ export default function ProjectDetailPage() {
     ) => {
       void startDrop(
         dropped,
-        { projectId, projectName: project?.name, folderId },
+        { projectId, projectName: project?.name, folderId, allowNonMedia },
         owner,
       ).then((outcome) => {
         if (outcome.kind === "signed-out") toast.error("Sign in to upload");
@@ -439,7 +443,7 @@ export default function ProjectDetailPage() {
           toast.error("Another account signed in, so nothing was uploaded");
       });
     },
-    [projectId, project?.name, toast],
+    [projectId, project?.name, allowNonMedia, toast],
   );
 
   // Drops made while the role is still loading, each with the project it was
@@ -1000,6 +1004,7 @@ export default function ProjectDetailPage() {
                       open={uploadMenuOpen}
                       onOpenChange={setUploadMenuOpen}
                       onPick={handlePick}
+                      allowNonMedia={allowNonMedia}
                       trigger={
                         <Button size="sm">
                           <Upload className="h-4 w-4" />
@@ -1150,6 +1155,8 @@ export default function ProjectDetailPage() {
                           alt={selectedAsset.name}
                           className="h-full w-full object-cover"
                         />
+                      ) : selectedAsset.asset_type === "file" ? (
+                        <AssetTypeIcon asset={selectedAsset} className="h-12 w-12 text-text-secondary" />
                       ) : (
                         <span className="text-xs text-text-tertiary uppercase font-bold">
                           {selectedAsset.asset_type}
@@ -1158,14 +1165,14 @@ export default function ProjectDetailPage() {
                     </div>
 
                     <h4 className="text-sm font-semibold text-text-primary break-words">
-                      {selectedAsset.name}
+                      {assetDisplayName(selectedAsset)}
                     </h4>
 
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-text-tertiary">Type</span>
-                        <span className="text-xs text-text-primary capitalize">
-                          {selectedAsset.asset_type.replace("_", " ")}
+                        <span className="text-xs text-text-primary">
+                          {assetTypeLabel(selectedAsset)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
