@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -784,9 +784,16 @@ def restore(
         db.flush()
 
     # Each asset is written on its own below, in the order the request named
-    # them, so take them all in id order first. See `services/asset_locks`.
+    # them, so take them all in id order first. Not one in a trashed project:
+    # that one is refused below and left alone, and *Empty trash* reaches it
+    # in that project's cascade, after its own roots, so locking it here
+    # closes a cycle with the purge. The projects restored above are live by
+    # now, as this transaction sees them. See `services/asset_locks`.
     if asset_ids:
-        lock_assets(db, Asset.id.in_(asset_ids), Asset.deleted_at.isnot(None))
+        lock_assets(
+            db, Asset.id.in_(asset_ids), Asset.deleted_at.isnot(None),
+            Asset.project_id.in_(select(Project.id).where(Project.deleted_at.is_(None))),
+        )
 
     blocked: list = []
 
@@ -828,6 +835,19 @@ def restore(
         ("project_deleted_at",),
         restore_asset_row,
     )
+    # The versions likewise, after the assets as everywhere: written one by one
+    # in the request's order, while *Empty trash* takes them in id order. Only
+    # those whose asset and project are live as this transaction sees them,
+    # the assets restored above included; the others are refused, and *Empty
+    # trash* may reach them in a cascade. The versions' rows alone (`of`): the
+    # assets were taken above, in their own order.
+    if version_ids:
+        db.query(AssetVersion.id).join(Asset, AssetVersion.asset_id == Asset.id).join(
+            Project, Asset.project_id == Project.id,
+        ).filter(
+            AssetVersion.id.in_(version_ids), AssetVersion.deleted_at.isnot(None),
+            Asset.deleted_at.is_(None), Project.deleted_at.is_(None),
+        ).order_by(AssetVersion.id).with_for_update(key_share=True, of=AssetVersion).all()
     restored_versions, restored_version_ids = restore_children(
         version_ids,
         lambda vid: (

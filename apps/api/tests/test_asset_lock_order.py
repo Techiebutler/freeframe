@@ -519,3 +519,384 @@ def test_the_admin_trash_restore_and_emptying_the_trash_take_projects_in_id_orde
             s.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
             s.commit()
         eng.dispose()
+
+
+# ── the admin trash restore first, Empty trash second ────────────────────────
+#
+# The other way round from the cases above. The restore locks both assets in
+# one statement (`lock_assets`), so it holds A while it waits for the holder on
+# B, and the purge, which takes its roots in id order, queues behind it for A
+# instead of taking A and then wanting B. This is the case that depends on the
+# helper's own ORDER BY: without it the statement takes the rows in its plan's
+# order, which `_layout` makes B first, and with it reversed B comes first too.
+
+def test_the_admin_trash_restore_and_then_emptying_the_trash_do_not_deadlock(ready_race):
+    outcome, state = _race(ready_race, _admin_restore_higher_first, _hold_with_ready,
+                           _trash_both_done, then=("purge", _empty_trash_higher_first))
+    # The restore came first: both back in use, and the purge skipped them.
+    assert outcome == {"door": 2, "purge": 0}
+    assert state == [("ready", False), ("ready", False)]
+
+
+# ── what the admin trash restore leaves alone ────────────────────────────────
+#
+# The restore refuses a row whose parent is in the trash (`blocked_by_parent`)
+# and writes nothing to it, so it has no reason to lock it. Locking it anyway
+# puts it in the restore's id order while *Empty trash* reaches it later, in a
+# trashed project's cascade, after its own roots: the purge holds a root and
+# wants that row while the restore holds the row and wants the root.
+
+def _waits_or_finishes(engine, pid, thread, timeout=5.0):
+    """Whether `thread`, on backend `pid`, comes to wait on a lock or ends."""
+    import time
+
+    with engine.connect() as conn:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not thread.is_alive():
+                return True
+            if conn.execute(text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :p"),
+                            {"p": pid}).scalar() == "Lock":
+                return True
+            time.sleep(0.02)
+    return False
+
+
+def _locked(engine, table, row_id):
+    """Whether another transaction holds `row_id` of `table` (a NOWAIT lock
+    attempt fails)."""
+    from sqlalchemy.exc import OperationalError
+
+    with engine.connect() as conn:
+        try:
+            conn.execute(text(f"SELECT id FROM {table} WHERE id = :i FOR UPDATE NOWAIT"),
+                         {"i": row_id})
+            return False
+        except OperationalError as exc:
+            assert type(exc.orig).__name__ == "LockNotAvailable", exc
+            return True
+        finally:
+            conn.rollback()
+
+
+def _in_a_trashed_project(race, moved):
+    """A trashed project, with the asset `moved` taken into it. Returns its
+    id and a function that puts the asset back and removes the project."""
+    from apps.api.models.asset import Asset
+    from apps.api.models.project import Project, ProjectType
+
+    with _SASession(bind=race.engine) as s:
+        home = s.get(Asset, moved.asset).project_id
+        project_id = uuid.uuid4()
+        s.add(Project(id=project_id, name="trashed", project_type=ProjectType.team,
+                      created_by=moved.user))
+        s.flush()
+        s.execute(update(Asset).where(Asset.id == moved.asset).values(project_id=project_id))
+        s.execute(update(Project).where(Project.id == project_id)
+                  .values(deleted_at=datetime.now(timezone.utc)))
+        s.commit()
+
+    def undo():
+        with _SASession(bind=race.engine) as s:
+            s.execute(update(Asset).where(Asset.id == moved.asset).values(project_id=home))
+            s.execute(text("DELETE FROM activity_logs WHERE project_id = :p"), {"p": project_id})
+            s.execute(text("DELETE FROM projects WHERE id = :p"), {"p": project_id})
+            s.commit()
+    return project_id, undo
+
+
+def _trash_assets(race, *assets):
+    from apps.api.models.asset import Asset
+
+    with _SASession(bind=race.engine) as s:
+        s.execute(update(Asset).where(Asset.id.in_([a.asset for a in assets]))
+                  .values(deleted_at=datetime.now(timezone.utc)))
+        s.commit()
+
+
+def _trash_versions(race, *version_ids):
+    from apps.api.models.asset import AssetVersion
+
+    with _SASession(bind=race.engine) as s:
+        s.execute(update(AssetVersion).where(AssetVersion.id.in_(version_ids))
+                  .values(deleted_at=datetime.now(timezone.utc)))
+        s.commit()
+
+
+def _two_assets(race):
+    a, b = race.add_asset(), race.add_asset()
+    return sorted((a, b), key=lambda x: x.asset)
+
+
+def _restore_then_purge(race, hold, restore, purge):
+    """Hold a row with `hold`, start `restore` and let it wait or finish,
+    start `purge` and see it wait, release the row. Returns what each
+    answered, a database error included."""
+    holder = Session(bind=race.engine, autoflush=False)
+    restorer = Session(bind=race.engine, autoflush=False)
+    purger = Session(bind=race.engine, autoflush=False)
+    outcome = {}
+
+    def run(key, party, session):
+        try:
+            outcome[key] = party(session)
+            session.commit()
+        except Exception as exc:  # what a deadlock does to a request
+            session.rollback()
+            outcome[key] = type(getattr(exc, "orig", exc)).__name__
+
+    try:
+        hold(holder)
+        restore_pid = restorer.execute(text("SELECT pg_backend_pid()")).scalar()
+        purge_pid = purger.execute(text("SELECT pg_backend_pid()")).scalar()
+        first = threading.Thread(target=run, args=("restore", restore, restorer))
+        first.start()
+        assert _waits_or_finishes(race.engine, restore_pid, first), outcome
+        second = threading.Thread(target=run, args=("purge", purge, purger))
+        second.start()
+        assert _waits_on_a_lock(race.engine, purge_pid), f"the purge did not wait: {outcome}"
+        holder.rollback()
+        first.join(30); second.join(30)
+        assert not first.is_alive() and not second.is_alive()
+        return outcome
+    finally:
+        for s in (holder, restorer, purger):
+            s.rollback()
+            s.close()
+
+
+def test_the_admin_trash_restore_does_not_lock_an_asset_in_a_trashed_project(ready_race):
+    """X, the lower id, is in the trash inside a trashed project P; Y is in
+    the trash in a live one. The restore names both and can bring back Y
+    only. It locks Y and not X."""
+    from apps.api.services import admin_panel
+
+    race = ready_race
+    x, y = _two_assets(race)
+    project_id, undo = _in_a_trashed_project(race, x)
+    try:
+        _trash_assets(race, x, y)
+        with Session(bind=race.engine, autoflush=False) as s:
+            try:
+                result = admin_panel.restore(s, [], [y.asset, x.asset], [])
+                assert (result["restored_assets"], result["blocked_by_parent"]) == (1, [str(x.asset)])
+                assert not _locked(race.engine, "assets", x.asset)
+                assert _locked(race.engine, "assets", y.asset)
+            finally:
+                s.rollback()
+    finally:
+        undo()
+        race.drop_assets([x.asset, y.asset])
+
+
+def test_the_admin_trash_restore_and_emptying_a_trashed_project_do_not_deadlock(ready_race):
+    """*Empty trash* on P and on Y, the restore on X and Y, X held by a
+    transcode finishing. The purge locks P, then Y as a root, then reaches X
+    in P's cascade. Before the fix the restore held X, in id order, and
+    wanted Y."""
+    from apps.api.models.user import User
+    from apps.api.services import admin_panel
+
+    race = ready_race
+    x, y = _two_assets(race)
+    project_id, undo = _in_a_trashed_project(race, x)
+    try:
+        _trash_assets(race, x, y)
+        _ready_v3(race, x, y)
+
+        def restore(session):
+            result = admin_panel.restore(session, [], [y.asset, x.asset], [])
+            return result["restored_assets"], result["blocked_by_parent"]
+
+        def purge(session):
+            targets = admin_panel.trash_purge_targets(session, [project_id], [y.asset], [], False)
+            result = admin_panel.purge_from_trash(session, targets, session.get(User, x.user))
+            return result["purged_projects"], result["purged_assets"]
+
+        outcome = _restore_then_purge(race, lambda h: _hold_with_ready(h, x), restore, purge)
+        # The restore brought Y back and left X; the purge removed P with X
+        # and found Y back in use.
+        assert outcome == {"restore": (1, [str(x.asset)]), "purge": (1, 1)}
+    finally:
+        undo()
+        race.drop_assets([x.asset, y.asset])
+
+
+def _versions_across_a_trashed_project(race):
+    """Two assets, one moved into a trashed project, and a trashed version
+    of each: VX in the trashed project and VY in a live one, VX the lower
+    id. Returns (VX, VY, the trashed project's id, the user, undo)."""
+    a, b = race.add_asset(), race.add_asset()
+    # Some version of one asset is lower than some version of the other.
+    if min(a.v1, a.v2) > max(b.v1, b.v2):
+        a, b = b, a
+    vx = min(a.v1, a.v2)
+    vy = next(v for v in (b.v1, b.v2) if v > vx)
+    project_id, undo_project = _in_a_trashed_project(race, a)
+    _trash_versions(race, vx, vy)
+
+    def undo():
+        undo_project()
+        race.drop_assets([a.asset, b.asset])
+    return vx, vy, project_id, a.user, undo
+
+
+def test_the_admin_trash_restore_does_not_lock_a_version_in_a_trashed_project(ready_race):
+    """Nor, for the version it does lock, that version's asset or project:
+    the assets were taken before, in their own order, and a version's asset
+    taken in the versions' order closes a cycle with any door that takes
+    assets in id order."""
+    from apps.api.models.asset import Asset, AssetVersion
+    from apps.api.services import admin_panel
+
+    race = ready_race
+    vx, vy, project_id, user_id, undo = _versions_across_a_trashed_project(race)
+    try:
+        with _SASession(bind=race.engine) as s:
+            vy_asset = s.get(AssetVersion, vy).asset_id
+            vy_project = s.get(Asset, vy_asset).project_id
+        with Session(bind=race.engine, autoflush=False) as s:
+            try:
+                result = admin_panel.restore(s, [], [], [vy, vx])
+                assert (result["restored_versions"], result["blocked_by_parent"]) == (1, [str(vx)])
+                assert not _locked(race.engine, "asset_versions", vx)
+                assert _locked(race.engine, "asset_versions", vy)
+                assert not _locked(race.engine, "assets", vy_asset)
+                assert not _locked(race.engine, "projects", vy_project)
+            finally:
+                s.rollback()
+    finally:
+        undo()
+
+
+def test_the_admin_trash_restore_and_emptying_a_trashed_project_do_not_deadlock_on_versions(ready_race):
+    """The same with versions: *Empty trash* on P and on VY, the restore on
+    VX and VY, VX held. The purge locks P and VY as roots and reaches VX in
+    P's cascade."""
+    from apps.api.models.user import User
+    from apps.api.services import admin_panel
+
+    race = ready_race
+    vx, vy, project_id, user_id, undo = _versions_across_a_trashed_project(race)
+    try:
+        def restore(session):
+            result = admin_panel.restore(session, [], [], [vy, vx])
+            return result["restored_versions"], result["blocked_by_parent"]
+
+        def purge(session):
+            targets = admin_panel.trash_purge_targets(session, [project_id], [], [vy], False)
+            result = admin_panel.purge_from_trash(session, targets, session.get(User, user_id))
+            return result["purged_projects"], result["purged_versions"]
+
+        def hold(holder):
+            holder.execute(text("SELECT id FROM asset_versions WHERE id = :i FOR NO KEY UPDATE"),
+                           {"i": vx})
+
+        outcome = _restore_then_purge(race, hold, restore, purge)
+        # P's cascade removed its asset's three versions, VX among them.
+        assert outcome == {"restore": (1, [str(vx)]), "purge": (1, 3)}
+    finally:
+        undo()
+
+
+def test_the_admin_trash_restore_takes_versions_in_id_order(ready_race):
+    """Two trashed versions of one live asset, V_lo held by a third party
+    writing it. *Empty trash* on both goes first and waits for V_lo; the
+    restore of both, named higher first, comes second. The restore wrote
+    them one by one in the request's order: it took V_hi and waited for
+    V_lo, and the purge, given V_lo, wanted V_hi."""
+    from apps.api.models.user import User
+    from apps.api.services import admin_panel
+
+    race = ready_race
+    a = race.add_asset()
+    lo, hi = sorted((a.v1, a.v2))
+    try:
+        _trash_versions(race, lo, hi)
+        holder = Session(bind=race.engine, autoflush=False)
+        purger = Session(bind=race.engine, autoflush=False)
+        restorer = Session(bind=race.engine, autoflush=False)
+        outcome = {}
+
+        def run(key, party, session):
+            try:
+                outcome[key] = party(session)
+                session.commit()
+            except Exception as exc:  # what a deadlock does to a request
+                session.rollback()
+                outcome[key] = type(getattr(exc, "orig", exc)).__name__
+
+        def purge(session):
+            targets = admin_panel.trash_purge_targets(session, [], [], [lo, hi], False)
+            return admin_panel.purge_from_trash(
+                session, targets, session.get(User, a.user))["purged_versions"]
+
+        def restore(session):
+            return admin_panel.restore(session, [], [], [hi, lo])["restored_versions"]
+
+        try:
+            holder.execute(text("SELECT id FROM asset_versions WHERE id = :i FOR NO KEY UPDATE"),
+                           {"i": lo})
+            purge_pid = purger.execute(text("SELECT pg_backend_pid()")).scalar()
+            restore_pid = restorer.execute(text("SELECT pg_backend_pid()")).scalar()
+            first = threading.Thread(target=run, args=("purge", purge, purger))
+            first.start()
+            assert _waits_on_a_lock(race.engine, purge_pid), f"the purge did not wait: {outcome}"
+            second = threading.Thread(target=run, args=("restore", restore, restorer))
+            second.start()
+            assert _waits_on_a_lock(race.engine, restore_pid), f"the restore did not wait: {outcome}"
+            holder.rollback()
+            first.join(30); second.join(30)
+            assert not first.is_alive() and not second.is_alive()
+        finally:
+            for s in (holder, purger, restorer):
+                s.rollback()
+                s.close()
+        # The purge came first and removed both; the restore found nothing.
+        assert outcome == {"purge": 2, "restore": 0}
+    finally:
+        race.drop_assets([a.asset])
+
+
+# ── a purged project's assets before their versions ──────────────────────────
+
+def test_purging_a_project_locks_its_assets_before_any_version(ready_race):
+    """The cascade deletes an asset's versions before the asset itself, and
+    deleting the asset's current version writes the asset's row (`ON DELETE
+    SET NULL`). So the project's assets are all locked, in id order, before
+    the first version is touched, as every other door takes assets before
+    their versions."""
+    from apps.api.models.asset import Asset
+    from apps.api.tasks import cleanup_tasks
+
+    race = ready_race
+    lo, hi = _two_assets(race)
+    with _SASession(bind=race.engine) as s:
+        home = s.get(Asset, hi.asset).project_id
+    project_id, undo = _in_a_trashed_project(race, lo)
+    try:
+        with _SASession(bind=race.engine) as s:
+            s.execute(update(Asset).where(Asset.id == hi.asset).values(project_id=project_id))
+            s.commit()
+        seen = []
+        purge_version = cleanup_tasks._purge_version
+
+        def first_version(db, version_id, counts):
+            if not seen:
+                seen.append([_locked(race.engine, "assets", x.asset) for x in (lo, hi)])
+            purge_version(db, version_id, counts)
+
+        with Session(bind=race.engine, autoflush=False) as s, \
+                patch.object(cleanup_tasks, "_purge_version", first_version):
+            try:
+                cleanup_tasks._purge_project(
+                    s, project_id, cleanup_tasks.PurgeCounts(retention_days=30, deferred=[]))
+            finally:
+                s.rollback()
+        assert seen == [[True, True]]
+    finally:
+        with _SASession(bind=race.engine) as s:
+            s.execute(update(Asset).where(Asset.id == hi.asset).values(project_id=home))
+            s.commit()
+        undo()
+        race.drop_assets([lo.asset, hi.asset])
