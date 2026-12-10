@@ -45,12 +45,6 @@ interface VideoPlayerProps {
    * body would open behind the fullscreen element.
    */
   transportExtra?: (opts: { compact: boolean }) => React.ReactNode;
-  /**
-   * The picture shown before playback starts: the version's thumbnail, chosen
-   * or automatic (#703). Without it the browser shows the first frame, which
-   * is often black or a slate.
-   */
-  poster?: string | null;
 }
 
 // ─── Video frame constraint ──────────────────────────────────────────────────
@@ -145,7 +139,6 @@ export function VideoPlayer({
   className,
   initialStreamUrl,
   transportExtra,
-  poster,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
@@ -521,7 +514,6 @@ export function VideoPlayer({
           )}
           playsInline
           preload="metadata"
-          poster={poster ?? undefined}
         />
 
         {/* Loading spinner */}
