@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import Enum as PyEnum
 from typing import Optional
-from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index
+from sqlalchemy import String, Text, Enum, DateTime, ForeignKey, Integer, BigInteger, Float, func, UniqueConstraint, Index, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 try:
@@ -52,9 +52,29 @@ class Asset(Base):
     # or a share URL names one cut for the life of the asset. Only
     # `services.versions.next_version_number` writes it.
     last_version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # The version an editor set as current (PUT /assets/{id}/current-version),
+    # or NULL for the default: the newest one. Everything that resolves "the
+    # latest version" goes through `services.versions.current_version`, which
+    # reads this. Only ever a version of this asset that was ready when set.
+    # Cleared when that version is deleted, and when a newer version becomes
+    # ready, so a new upload takes over (`services.versions.newer_version_ready`).
+    # `use_alter`: the two tables point at each other.
+    current_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("asset_versions.id", ondelete="SET NULL", use_alter=True,
+                   name="fk_assets_current_version_id"),
+        nullable=True,
+    )
 
     __table_args__ = (
         Index("ix_assets_project_folder_deleted", "project_id", "folder_id", "deleted_at"),
+        # Every hard delete of a version makes Postgres look for assets naming
+        # it (`ON DELETE SET NULL`), and the purge deletes them one at a time.
+        # Partial: almost every asset has no version set.
+        Index(
+            "ix_assets_current_version_id", "current_version_id",
+            postgresql_where=text("current_version_id IS NOT NULL"),
+        ),
     )
 
 class AssetVersion(Base):
