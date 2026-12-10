@@ -210,4 +210,6 @@ class PreferencesUpdate(BaseModel):
     theme: _PreferenceString | None = None
     notifications: NotificationPreferences | None = None
     projects_view: ProjectsViewPreferences | None = None
+    # The web app's display language; must match LOCALES in apps/web/lib/i18n/locales.ts.
+    language: Literal["en", "fr"] | None = None
 

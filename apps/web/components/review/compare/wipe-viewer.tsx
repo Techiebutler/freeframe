@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { ImageFrameConstraint } from '@/components/review/image-frame-constraint'
+import { useT } from '@/lib/i18n/use-t'
 
 interface WipeViewerProps {
   urlA: string
@@ -31,6 +32,7 @@ interface WipeViewerProps {
  * line always matches the visible split, regardless of zoom/pan.
  */
 export function WipeViewer({ urlA, urlB, badgeA, badgeB, transform, overlay, overlaySide }: WipeViewerProps) {
+  const t = useT()
   const [split, setSplit] = React.useState(50)
   const stageRef = React.useRef<HTMLDivElement>(null)
   // Annotations are authored in image-frame space, so display has to measure the
@@ -133,7 +135,7 @@ export function WipeViewer({ urlA, urlB, badgeA, badgeB, transform, overlay, ove
         data-split={String(Math.round(split))}
         role="slider"
         tabIndex={0}
-        aria-label={`Wipe divider between ${badgeA} and ${badgeB}`}
+        aria-label={t('review.compare.wipeDivider', { a: badgeA, b: badgeB })}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(split)}

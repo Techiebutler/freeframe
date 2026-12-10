@@ -150,6 +150,22 @@ Always review auto-generated migrations before committing.
 - Use Zustand for client state, SWR for server state
 - Run linting: `npm run lint`
 
+### Interface text and translations
+The web app is translated into English and French (`apps/web/lib/i18n`). Don't write
+user-facing text straight into a component:
+
+- Add the English text to a catalog in `apps/web/lib/i18n/messages/en/` and the French one,
+  under the same key, in `messages/fr/`. The French catalogs are typed against the English
+  ones, so a missing key fails `tsc`.
+- Read it with `const t = useT()` then `t('projects.title')`. Fill placeholders with
+  `t('upload.count', { count })`: a message written `{ one, other }` picks its plural form
+  from `count`. To put a React node inside a sentence, use `t.rich(key, { name: <b>…</b> })`.
+- Outside React (server components, helpers), call `translate(locale, key, params)`.
+- Keep the English text exactly as it was when you move existing text to a key: components
+  render in English without a provider, and tests assert the English strings.
+- A new language goes in `LOCALES` (`lib/i18n/locales.ts`), a new `messages/<code>/` folder,
+  and the `language` values `PreferencesUpdate` accepts in `apps/api/schemas/auth.py`.
+
 ---
 
 ## Pull Request Process

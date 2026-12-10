@@ -31,7 +31,7 @@ import { cn, copyToClipboard, dateInputValue, endOfDayISO } from '@/lib/utils'
 import { withBasePath } from '@/lib/base-path'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
-import { SHARE_PASSWORD_TOO_LONG, sharePasswordTooLong } from '@/lib/share-password'
+import { SHARE_PASSWORD_MAX_BYTES, sharePasswordTooLong } from '@/lib/share-password'
 import { permissionForApprovals, permissionForComments, togglesFrom } from '@/lib/share-permission'
 import {
   ShareAppearanceFields,
@@ -39,6 +39,8 @@ import {
   appearanceFromView,
 } from '@/components/projects/share-appearance-fields'
 import type { AssetResponse, Folder, ShareLink, ShareLinkAppearance, SharePermission } from '@/types'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -122,14 +124,16 @@ function useCopyStatus(text: string) {
 }
 
 function CopyAnnouncer({ status }: { status: CopyStatus }) {
+  const t = useT()
   return (
     <div className="sr-only" aria-live="polite" role="status">
-      {status === 'copied' ? 'URL copied to clipboard' : status === 'failed' ? 'Copy failed' : ''}
+      {status === 'copied' ? t('share.urlCopied') : status === 'failed' ? t('share.copyFailed') : ''}
     </div>
   )
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
+  const t = useT()
   const { status, copy: handleCopy } = useCopyStatus(text)
 
   return (
@@ -139,12 +143,12 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
         {status === 'copied' ? (
           <>
             <Check className="h-3.5 w-3.5 text-status-success" />
-            {label ? 'Copied!' : ''}
+            {label ? t('share.copiedBang') : ''}
           </>
         ) : status === 'failed' ? (
           <>
             <X className="h-3.5 w-3.5 text-status-error" />
-            {label ? 'Failed' : ''}
+            {label ? t('share.failed') : ''}
           </>
         ) : (
           <>
@@ -162,6 +166,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
 interface InviteUser { id: string; name: string; email: string }
 
 function ShareInviteInput({ token, shareLink }: { token: string; shareLink: { asset_id: string | null; folder_id: string | null; project_id?: string | null; permission: string } }) {
+  const t = useT()
   const [query, setQuery] = React.useState('')
   const [suggestions, setSuggestions] = React.useState<InviteUser[]>([])
   const [showDrop, setShowDrop] = React.useState(false)
@@ -245,7 +250,7 @@ function ShareInviteInput({ token, shareLink }: { token: string; shareLink: { as
         onKeyDown={(e) => {
           if (e.key === 'Enter' && query.includes('@') && !showDrop) invite(undefined, query.trim())
         }}
-        placeholder="Send to name or email"
+        placeholder={t('share.sendToNameOrEmail')}
         className="flex h-9 w-full rounded-md border border-border bg-bg-secondary px-3 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
       />
       {showDrop && (
@@ -267,8 +272,8 @@ function ShareInviteInput({ token, shareLink }: { token: string; shareLink: { as
           ))}
         </div>
       )}
-      {sent && <p className="text-2xs text-status-success mt-1">Invited {sent}</p>}
-      {!sent && !invitedUsers.length && <p className="text-2xs text-text-tertiary mt-1">Type to search or enter email</p>}
+      {sent && <p className="text-2xs text-status-success mt-1">{t('share.invited', { name: sent })}</p>}
+      {!sent && !invitedUsers.length && <p className="text-2xs text-text-tertiary mt-1">{t('share.typeToSearchOrEmail')}</p>}
 
       {/* Invited users list */}
       {invitedUsers.length > 0 && (
@@ -283,7 +288,7 @@ function ShareInviteInput({ token, shareLink }: { token: string; shareLink: { as
               <button
                 onClick={() => setInvitedUsers(prev => prev.filter(p => p.id !== u.id))}
                 className="text-text-tertiary hover:text-status-error transition-colors shrink-0"
-                title="Remove"
+                title={t('common.remove')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -299,14 +304,15 @@ function ShareInviteInput({ token, shareLink }: { token: string; shareLink: { as
 
 /** The approvals switch under Comments. It carries a name and a description, since a client choosing it should know what it lets people do. */
 function AllowApprovalsRow({ checked, onCheckedChange }: { checked: boolean; onCheckedChange: (checked: boolean) => void }) {
+  const t = useT()
   const id = React.useId()
   return (
     <div className="flex items-center justify-between gap-3 py-2.5">
       <div className="flex items-center gap-2.5 min-w-0">
         <CheckCircle2 className="h-4 w-4 shrink-0 text-text-tertiary" />
         <div className="min-w-0">
-          <p id={`${id}-label`} className="text-sm text-text-primary">Allow approvals</p>
-          <p id={`${id}-desc`} className="text-2xs text-text-tertiary">Let viewers approve, ask for changes or reject</p>
+          <p id={`${id}-label`} className="text-sm text-text-primary">{t('share.allowApprovals')}</p>
+          <p id={`${id}-desc`} className="text-2xs text-text-tertiary">{t('share.allowApprovalsHint')}</p>
         </div>
       </div>
       <Switch.Root
@@ -351,6 +357,7 @@ interface ConfigurePhaseProps {
 }
 
 function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, onClose, linkKind, canCopyCurrentView }: ConfigurePhaseProps) {
+  const t = useT()
   const [title, setTitle] = React.useState(defaultTitle)
   // Comments on, downloads off, matching ShareLinkCreate on the API. Both have to
   // move together or a link created through the API keeps the old behaviour while
@@ -396,7 +403,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
             </button>
           )}
           <Dialog.Title className="text-sm font-semibold text-text-primary truncate">
-            {createdUrl ? 'Share Link Created' : 'Configure Share Link'}
+            {createdUrl ? t('share.shareLinkCreated') : t('share.configureShareLink')}
           </Dialog.Title>
         </div>
         <Dialog.Close className="text-text-tertiary hover:text-text-primary transition-colors">
@@ -414,7 +421,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
       >
         {/* Link name */}
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-text-secondary">Link name</label>
+          <label className="text-xs font-medium text-text-secondary">{t('share.linkName')}</label>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -428,15 +435,15 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
               <Globe className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Visibility</span>
+              <span className="text-sm text-text-primary">{t('share.visibility')}</span>
             </div>
             <select
               value={visibility}
               onChange={(e) => setVisibility(e.target.value as 'public' | 'secure')}
               className="shrink-0 rounded-full border border-border bg-bg-secondary px-2 py-0.5 text-2xs font-medium text-text-primary outline-none cursor-pointer"
             >
-              <option value="public">🌐 Public</option>
-              <option value="secure">🔒 Secure</option>
+              <option value="public">🌐 {t('share.accessPublic')}</option>
+              <option value="secure">🔒 {t('share.accessSecure')}</option>
             </select>
           </div>
 
@@ -444,12 +451,12 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
               <MessageSquare className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Allow comments</span>
+              <span className="text-sm text-text-primary">{t('share.allowComments')}</span>
             </div>
             <Switch.Root
               checked={togglesFrom(permission).comments}
               onCheckedChange={(v) => setPermission(permissionForComments(v))}
-              aria-label="Allow comments"
+              aria-label={t('share.allowComments')}
               className="w-9 h-5 rounded-full relative bg-bg-tertiary border border-border data-[state=checked]:bg-accent transition-colors"
             >
               <Switch.Thumb className="block w-4 h-4 rounded-full bg-white shadow transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
@@ -466,7 +473,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
               <Download className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Allow downloads</span>
+              <span className="text-sm text-text-primary">{t('share.allowDownloads')}</span>
             </div>
             <Switch.Root
               checked={allowDownloads}
@@ -482,7 +489,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
             <div className="flex items-center justify-between py-2.5">
               <div className="flex items-center gap-2.5">
                 <Key className="h-4 w-4 text-text-tertiary" />
-                <span className="text-sm text-text-primary">Passphrase</span>
+                <span className="text-sm text-text-primary">{t('share.passphrase')}</span>
               </div>
               <Switch.Root
                 checked={passphrase}
@@ -502,7 +509,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
                   type={showPassphraseInput ? 'text' : 'password'}
                   value={passphraseValue}
                   onChange={(e) => setPassphraseValue(e.target.value)}
-                  placeholder="Enter passphrase"
+                  placeholder={t('share.enterPassphrase')}
                   className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 pr-14 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
                 />
                 <button
@@ -510,7 +517,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
                   onClick={() => setShowPassphraseInput(!showPassphraseInput)}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-2xs text-text-tertiary hover:text-text-primary transition-colors px-1 py-0.5"
                 >
-                  {showPassphraseInput ? 'Hide' : 'Show'}
+                  {showPassphraseInput ? t('share.hide') : t('share.show')}
                 </button>
               </div>
             )}
@@ -520,7 +527,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
               <Clock className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Expiration date</span>
+              <span className="text-sm text-text-primary">{t('share.expirationDate')}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <input
@@ -541,7 +548,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
               <Droplets className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Watermark</span>
+              <span className="text-sm text-text-primary">{t('share.watermark')}</span>
             </div>
             <Switch.Root
               checked={watermark}
@@ -564,7 +571,7 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           >
             <div className="flex items-center gap-2.5">
               <Paintbrush className="h-4 w-4 text-text-tertiary" />
-              <span className="text-sm text-text-primary">Appearance</span>
+              <span className="text-sm text-text-primary">{t('share.appearance')}</span>
             </div>
             {showAppearance ? (
               <ChevronDown className="h-4 w-4 text-text-tertiary" />
@@ -611,31 +618,31 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
             disabled={creating}
           >
             {!createdUrl ? (
-              'Create'
+              t('common.create')
             ) : copyStatus === 'copied' ? (
               <>
                 <Check className="h-3.5 w-3.5" />
-                Copied!
+                {t('share.copiedBang')}
               </>
             ) : copyStatus === 'failed' ? (
               <>
                 <X className="h-3.5 w-3.5" />
-                Failed
+                {t('share.failed')}
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" />
-                Copy
+                {t('common.copy')}
               </>
             )}
           </Button>
           {createdUrl ? (
             <Button key="close" variant="secondary" size="sm" className="w-20" onClick={onClose}>
-              Close
+              {t('common.close')}
             </Button>
           ) : (
             <Button key="back" variant="secondary" size="sm" className="w-20" onClick={onBack}>
-              Back
+              {t('common.back')}
             </Button>
           )}
         </div>
@@ -665,6 +672,7 @@ function SelectionPhase({
   onCancel,
   onCreate,
 }: SelectionPhaseProps) {
+  const t = useT()
   const hasItems = folders.length > 0 || assets.length > 0
   const totalItems = folders.length + assets.length
   const folderCount = folders.length
@@ -675,7 +683,7 @@ function SelectionPhase({
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border px-5 py-4">
         <Dialog.Title className="text-sm font-semibold text-text-primary">
-          Create Share Link
+          {t('share.createShareLink')}
         </Dialog.Title>
         <Dialog.Close className="text-text-tertiary hover:text-text-primary transition-colors">
           <X className="h-4 w-4" />
@@ -691,10 +699,10 @@ function SelectionPhase({
             </div>
             <div>
               <p className="text-sm font-semibold text-text-primary">
-                {currentFolderId ? 'Share this folder' : 'Share project'}
+                {currentFolderId ? t('share.shareThisFolder') : t('share.shareProject')}
               </p>
               <p className="text-xs text-text-tertiary">
-                One link with all contents included
+                {t('share.oneLinkAllContents')}
               </p>
             </div>
           </div>
@@ -704,16 +712,16 @@ function SelectionPhase({
             {folderCount > 0 && (
               <span className="flex items-center gap-1">
                 <FolderIcon className="h-3.5 w-3.5 text-text-tertiary" />
-                {folderCount} folder{folderCount !== 1 ? 's' : ''}
+                {t('share.folderCountLower', { count: folderCount })}
               </span>
             )}
             {assetCount > 0 && (
               <span className="flex items-center gap-1">
                 <Image className="h-3.5 w-3.5 text-text-tertiary" />
-                {assetCount} asset{assetCount !== 1 ? 's' : ''}
+                {t('share.assetCountLower', { count: assetCount })}
               </span>
             )}
-            {totalItems === 0 && <span>Empty — no items to share</span>}
+            {totalItems === 0 && <span>{t('share.emptyNoItems')}</span>}
           </div>
         </div>
       </div>
@@ -721,14 +729,14 @@ function SelectionPhase({
       {/* Footer */}
       <div className="flex items-center justify-end border-t border-border px-5 py-3 gap-2">
         <Button variant="secondary" size="sm" onClick={onCancel}>
-          Cancel
+          {t('common.cancel')}
         </Button>
         <Button
           size="sm"
           onClick={onCreate}
           disabled={totalItems === 0}
         >
-          Next
+          {t('common.next')}
         </Button>
       </div>
     </>
@@ -746,6 +754,7 @@ interface LinkCreatedPhaseProps {
 }
 
 function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvancedSettings }: LinkCreatedPhaseProps) {
+  const t = useT()
   const [title, setTitle] = React.useState(result.title)
   const [editingTitle, setEditingTitle] = React.useState(false)
   const [savingTitle, setSavingTitle] = React.useState(false)
@@ -842,12 +851,12 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
   }, [editingTitle])
 
   // Compute settings summary
-  const settingsSummary = [
-    'view',
-    allowDownloads ? 'download' : null,
-    togglesFrom(permission).comments ? 'comment' : null,
-    togglesFrom(permission).approvals ? 'approve' : null,
-  ].filter(Boolean)
+  const settingsSummary = ([
+    'share.summaryView',
+    allowDownloads ? 'share.summaryDownload' : null,
+    togglesFrom(permission).comments ? 'share.summaryComment' : null,
+    togglesFrom(permission).approvals ? 'share.summaryApprove' : null,
+  ] as (MessageKey | null)[]).filter((k): k is NonNullable<typeof k> => !!k).map((k) => t(k))
 
   return (
     <>
@@ -896,7 +905,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
         {allResults && allResults.length > 1 && (
           <div className="space-y-1">
             <p className="text-2xs font-medium text-text-tertiary uppercase tracking-wider">
-              {allResults.length} share links created
+              {t('share.shareLinksCreated', { count: allResults.length })}
             </p>
             <div className="flex flex-wrap gap-1.5">
               {allResults.map((r) => (
@@ -932,7 +941,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               }
             }}
             className="text-text-tertiary hover:text-text-primary transition-colors shrink-0"
-            aria-label={urlCopyFailed ? 'Copy failed' : 'Copy share URL'}
+            aria-label={urlCopyFailed ? t('share.copyFailed') : t('share.copyShareUrl')}
           >
             {urlCopied ? (
               <Check className="h-3.5 w-3.5 text-status-success" />
@@ -951,8 +960,8 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
             }}
             className="shrink-0 rounded-full border border-border bg-bg-secondary px-2 py-0.5 text-2xs font-medium text-text-primary outline-none cursor-pointer"
           >
-            <option value="public">🌐 Public</option>
-            <option value="secure">🔒 Secure</option>
+            <option value="public">🌐 {t('share.accessPublic')}</option>
+            <option value="secure">🔒 {t('share.accessSecure')}</option>
           </select>
         </div>
 
@@ -984,9 +993,9 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               className="w-full flex items-center justify-between rounded-lg border border-border bg-bg-tertiary px-4 py-3 hover:bg-bg-hover transition-colors"
             >
               <div className="text-left">
-                <p className="text-sm font-medium text-text-primary">Settings</p>
+                <p className="text-sm font-medium text-text-primary">{t('share.settings')}</p>
                 <p className="text-xs text-text-tertiary">
-                  Anyone with the link can {settingsSummary.join(', ')}.
+                  {t('share.anyoneWithLinkCan', { actions: settingsSummary.join(', ') })}
                 </p>
               </div>
               <ChevronRight className="h-4 w-4 text-text-tertiary" />
@@ -1000,7 +1009,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               className="flex items-center gap-1 text-sm font-medium text-text-primary hover:text-accent transition-colors"
             >
               <ChevronLeft className="h-4 w-4" />
-              Back
+              {t('common.back')}
             </button>
 
             <div className="space-y-1">
@@ -1008,7 +1017,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               <div className="flex items-center justify-between py-2.5">
                 <div className="flex items-center gap-2.5">
                   <LayoutGrid className="h-4 w-4 text-text-tertiary" />
-                  <span className="text-sm text-text-primary">Layout</span>
+                  <span className="text-sm text-text-primary">{t('share.appearanceLayout')}</span>
                 </div>
                 <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-tertiary p-0.5">
                   {(['grid', 'list'] as const).map((l) => (
@@ -1021,7 +1030,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
                         patchLink({ appearance: next })
                       }}
                       className={cn('rounded-md px-3 py-1 text-2xs font-medium capitalize', appearance.layout === l ? 'bg-accent text-accent-foreground' : 'text-text-tertiary hover:text-text-primary', 'disabled:opacity-50')}
-                    >{l}</button>
+                    >{l === 'grid' ? t('share.layoutGridLower') : t('share.layoutListLower')}</button>
                   ))}
                 </div>
               </div>
@@ -1030,12 +1039,12 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               <div className="flex items-center justify-between py-2.5">
                 <div className="flex items-center gap-2.5">
                   <MessageSquare className="h-4 w-4 text-text-tertiary" />
-                  <span className="text-sm text-text-primary">Allow comments</span>
+                  <span className="text-sm text-text-primary">{t('share.allowComments')}</span>
                 </div>
                 <Switch.Root
                   checked={togglesFrom(permission).comments}
                   onCheckedChange={(v) => { const next = permissionForComments(v); setPermission(next); patchLink({ permission: next }) }}
-                  aria-label="Allow comments"
+                  aria-label={t('share.allowComments')}
                   className="w-9 h-5 rounded-full relative bg-bg-tertiary border border-border data-[state=checked]:bg-accent transition-colors"
                 >
                   <Switch.Thumb className="block w-4 h-4 rounded-full bg-white shadow transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
@@ -1052,7 +1061,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               <div className="flex items-center justify-between py-2.5">
                 <div className="flex items-center gap-2.5">
                   <Download className="h-4 w-4 text-text-tertiary" />
-                  <span className="text-sm text-text-primary">Allow downloads</span>
+                  <span className="text-sm text-text-primary">{t('share.allowDownloads')}</span>
                 </div>
                 <Switch.Root
                   checked={allowDownloads}
@@ -1068,7 +1077,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
                 <div className="flex items-center justify-between py-2.5">
                   <div className="flex items-center gap-2.5">
                     <Key className="h-4 w-4 text-text-tertiary" />
-                    <span className="text-sm text-text-primary">Passphrase</span>
+                    <span className="text-sm text-text-primary">{t('share.passphrase')}</span>
                   </div>
                   <Switch.Root
                     checked={passphrase}
@@ -1110,7 +1119,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
                         }
                       }}
                       aria-invalid={passphraseTooLong || undefined}
-                      placeholder={passphraseStored ? 'Password set. Type a new one to replace it' : 'Enter passphrase'}
+                      placeholder={passphraseStored ? t('share.passwordSetReplace') : t('share.enterPassphrase')}
                       className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 pr-14 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
                     />
                     <button
@@ -1118,12 +1127,12 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
                       onClick={() => setShowPassphraseInput(!showPassphraseInput)}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-2xs text-text-tertiary hover:text-text-primary transition-colors px-1 py-0.5"
                     >
-                      {showPassphraseInput ? 'Hide' : 'Show'}
+                      {showPassphraseInput ? t('share.hide') : t('share.show')}
                     </button>
                   </div>
                 )}
                 {passphrase && passphraseTooLong && (
-                  <p role="alert" className="text-xs text-status-error">{SHARE_PASSWORD_TOO_LONG}</p>
+                  <p role="alert" className="text-xs text-status-error">{t('share.passphraseTooLong', { max: SHARE_PASSWORD_MAX_BYTES })}</p>
                 )}
               </div>
 
@@ -1131,7 +1140,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               <div className="flex items-center justify-between py-2.5">
                 <div className="flex items-center gap-2.5">
                   <Clock className="h-4 w-4 text-text-tertiary" />
-                  <span className="text-sm text-text-primary">Expiration date</span>
+                  <span className="text-sm text-text-primary">{t('share.expirationDate')}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1152,7 +1161,7 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
               <div className="flex items-center justify-between py-2.5">
                 <div className="flex items-center gap-2.5">
                   <Droplets className="h-4 w-4 text-text-tertiary" />
-                  <span className="text-sm text-text-primary">Watermark</span>
+                  <span className="text-sm text-text-primary">{t('share.watermark')}</span>
                 </div>
                 <Switch.Root
                   checked={watermark}
@@ -1176,13 +1185,13 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
           }}
           className="text-xs text-text-tertiary hover:text-text-secondary transition-colors flex items-center gap-1"
         >
-          Advanced settings
+          {t('share.advancedSettings')}
           <ExternalLink className="h-3 w-3" />
         </button>
         <div className="flex items-center gap-2">
-          <CopyButton text={shareUrl} label="Copy Link" />
+          <CopyButton text={shareUrl} label={t('share.copyLinkMenu')} />
           <Button size="sm" onClick={onDone}>
-            Done
+            {t('common.done')}
           </Button>
         </div>
       </div>
@@ -1206,6 +1215,7 @@ export function ShareCreateDialog({
   onAdvancedSettings,
   currentViewAvailable = true,
 }: ShareCreateDialogProps) {
+  const t = useT()
   type Phase = 'selection' | 'configure' | 'result'
 
   const [selectedItems, setSelectedItems] = React.useState<Map<string, SelectedItem>>(new Map())
@@ -1222,8 +1232,8 @@ export function ShareCreateDialog({
     const list = Array.from(items.values())
     const singleItem = list.length === 1 ? list[0] : null
     if (singleItem) return singleItem.name
-    if (currentFolderId) return folders.find(f => f.id === currentFolderId)?.name || 'Shared Folder'
-    return 'Shared Project'
+    if (currentFolderId) return folders.find(f => f.id === currentFolderId)?.name || t('share.sharedFolderDefault')
+    return t('share.sharedProjectDefault')
   }
 
   // Reset only when the dialog opens. The other deps are read for the reset but
@@ -1358,7 +1368,7 @@ export function ShareCreateDialog({
       // Stay open so the person can copy the new link; Create becomes Close.
       setCreatedUrl(buildShareUrl(shareLink.token, shareLink.short_code))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create share link')
+      setError(err instanceof Error ? err.message : t('share.failedToCreate'))
     } finally {
       setCreating(false)
     }
@@ -1383,7 +1393,7 @@ export function ShareCreateDialog({
           )}
         >
           <Dialog.Description className="sr-only">
-            Select items to share and create a public share link.
+            {t('share.createDialogDescription')}
           </Dialog.Description>
 
           {error && (

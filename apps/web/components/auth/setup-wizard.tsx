@@ -9,6 +9,7 @@ import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useBranding } from '@/components/shared/branding-provider'
+import { useT, type TFunction } from '@/lib/i18n/use-t'
 
 interface FormState {
   email: string
@@ -25,25 +26,25 @@ interface FormErrors {
   general?: string
 }
 
-function validate(form: FormState): FormErrors {
+function validate(form: FormState, t: TFunction): FormErrors {
   const errors: FormErrors = {}
   if (!form.email) {
-    errors.email = 'Email is required'
+    errors.email = t('auth.emailRequired')
   } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
-    errors.email = 'Enter a valid email address'
+    errors.email = t('auth.emailInvalid')
   }
   if (!form.name.trim()) {
-    errors.name = 'Name is required'
+    errors.name = t('auth.nameRequired')
   }
   if (!form.password) {
-    errors.password = 'Password is required'
+    errors.password = t('auth.passwordRequired')
   } else if (form.password.length < 8) {
-    errors.password = 'Password must be at least 8 characters'
+    errors.password = t('auth.passwordTooShort')
   }
   if (!form.confirmPassword) {
-    errors.confirmPassword = 'Please confirm your password'
+    errors.confirmPassword = t('auth.confirmPasswordRequired')
   } else if (form.password !== form.confirmPassword) {
-    errors.confirmPassword = 'Passwords do not match'
+    errors.confirmPassword = t('auth.passwordsMismatch')
   }
   return errors
 }
@@ -51,6 +52,7 @@ function validate(form: FormState): FormErrors {
 export function SetupWizard() {
   const router = useRouter()
   const { orgName } = useBranding()
+  const t = useT()
   const [form, setForm] = useState<FormState>({
     email: '',
     name: '',
@@ -73,7 +75,7 @@ export function SetupWizard() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const validation = validate(form)
+    const validation = validate(form, t)
     if (Object.keys(validation).length > 0) {
       setErrors(validation)
       return
@@ -96,7 +98,7 @@ export function SetupWizard() {
       if (err instanceof ApiError) {
         setErrors({ general: err.detail })
       } else {
-        setErrors({ general: 'Something went wrong. Please try again.' })
+        setErrors({ general: t('common.somethingWentWrong') })
       }
     } finally {
       setLoading(false)
@@ -111,8 +113,8 @@ export function SetupWizard() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
           </svg>
         </div>
-        <h2 className="text-lg font-semibold text-text-primary mb-1">Admin account created</h2>
-        <p className="text-sm text-text-secondary">Redirecting you to login…</p>
+        <h2 className="text-lg font-semibold text-text-primary mb-1">{t('auth.setup.created')}</h2>
+        <p className="text-sm text-text-secondary">{t('auth.setup.redirecting')}</p>
       </div>
     )
   }
@@ -120,9 +122,9 @@ export function SetupWizard() {
   return (
     <div>
       <div className="mb-8">
-        <h1 className="text-xl font-semibold text-text-primary mb-1">Welcome to {orgName}</h1>
+        <h1 className="text-xl font-semibold text-text-primary mb-1">{t('auth.setup.welcome', { orgName })}</h1>
         <p className="text-sm text-text-secondary">
-          Create the super admin account to get started. This can only be done once.
+          {t('auth.setup.subtitle')}
         </p>
       </div>
 
@@ -134,7 +136,7 @@ export function SetupWizard() {
         )}
 
         <Input
-          label="Full name"
+          label={t('auth.fullNameLabel')}
           type="text"
           placeholder="Alex Johnson"
           autoComplete="name"
@@ -144,9 +146,9 @@ export function SetupWizard() {
         />
 
         <Input
-          label="Email address"
+          label={t('auth.emailLabel')}
           type="email"
-          placeholder="you@example.com"
+          placeholder={t('auth.emailPlaceholder')}
           autoComplete="email"
           value={form.email}
           onChange={handleChange('email')}
@@ -154,9 +156,9 @@ export function SetupWizard() {
         />
 
         <Input
-          label="Password"
+          label={t('auth.passwordLabel')}
           type="password"
-          placeholder="Min. 8 characters"
+          placeholder={t('auth.passwordMinPlaceholder')}
           autoComplete="new-password"
           value={form.password}
           onChange={handleChange('password')}
@@ -164,9 +166,9 @@ export function SetupWizard() {
         />
 
         <Input
-          label="Confirm password"
+          label={t('auth.confirmPasswordLabel')}
           type="password"
-          placeholder="Repeat password"
+          placeholder={t('auth.confirmPasswordPlaceholder')}
           autoComplete="new-password"
           value={form.confirmPassword}
           onChange={handleChange('confirmPassword')}
@@ -179,7 +181,7 @@ export function SetupWizard() {
           loading={loading}
           className="mt-2 w-full"
         >
-          Create admin account
+          {t('auth.setup.submit')}
         </Button>
       </form>
     </div>

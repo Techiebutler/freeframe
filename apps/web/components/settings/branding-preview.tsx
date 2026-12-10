@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { resolveBrandingLogo } from '@/lib/branding-logo'
 import { useBrandingStore } from '@/stores/branding-store'
 import { useResolvedTheme } from '@/hooks/use-resolved-theme'
+import { useT } from '@/lib/i18n/use-t'
 import {
   AppShellMock,
   LoginScreenMock,
@@ -15,9 +16,9 @@ import {
 } from './app-shell-mock'
 
 const SCREENS = [
-  { key: 'app', label: 'App' },
-  { key: 'login', label: 'Sign-in' },
-  { key: 'email', label: 'Email' },
+  { key: 'app', labelKey: 'admin.branding.screen.app' },
+  { key: 'login', labelKey: 'admin.branding.screen.login' },
+  { key: 'email', labelKey: 'common.email' },
 ] as const
 
 type ScreenKey = (typeof SCREENS)[number]['key']
@@ -34,6 +35,7 @@ type ScreenKey = (typeof SCREENS)[number]['key']
  * lands rather than waiting for a reload.
  */
 export function BrandingPreview() {
+  const t = useT()
   const { orgName, orgLogoDark, orgLogoLight, loginLogoUrl } = useBrandingStore()
   const theme = useResolvedTheme()
   const [screen, setScreen] = React.useState<ScreenKey>('app')
@@ -78,13 +80,13 @@ export function BrandingPreview() {
           <Eye className="h-4 w-4 text-text-primary" />
         </div>
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-text-primary">Preview</p>
+          <p className="text-sm font-semibold text-text-primary">{t('admin.branding.preview')}</p>
           <p className="text-xs text-text-tertiary">
             {screen === 'login'
-              ? 'What people see before signing in'
+              ? t('admin.branding.previewLoginSubtitle')
               : screen === 'email'
-                ? 'What this instance sends from'
-                : 'What your team sees after signing in'}
+                ? t('admin.branding.previewEmailSubtitle')
+                : t('admin.branding.previewAppSubtitle')}
           </p>
         </div>
 
@@ -102,7 +104,7 @@ export function BrandingPreview() {
                   : 'text-text-tertiary hover:text-text-secondary',
               )}
             >
-              {s.label}
+              {t(s.labelKey)}
             </button>
           ))}
         </div>
@@ -158,10 +160,10 @@ export function BrandingPreview() {
 
       <p className="mt-3 text-xs text-text-tertiary">
         {screen === 'login'
-          ? 'Uses the sign-in logo when one is set, falling back to your org logo. Copies the real screen’s spacing, so the mark is shown at the size it will actually render.'
+          ? t('admin.branding.previewLoginNote')
           : screen === 'email'
-            ? 'Every email this instance sends carries your name in the header and footer. The From line follows it too, unless MAIL_FROM_NAME pins a different one.'
-            : 'The sidebar is a faithful copy: same widths, spacing and logo size as the real one. Projects and avatars are placeholders.'}
+            ? t('admin.branding.previewEmailNote')
+            : t('admin.branding.previewAppNote')}
       </p>
     </div>
   )

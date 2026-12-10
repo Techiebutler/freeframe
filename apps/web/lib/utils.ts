@@ -1,5 +1,7 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { DEFAULT_LOCALE, type Locale } from '@/lib/i18n/locales'
+import { translate } from '@/lib/i18n/translate'
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs))
@@ -74,13 +76,15 @@ export function formatBytes(bytes: number): string {
  * Time remaining as the uploads panel words it, rounded up to the minute
  * e.g. 20 → "< 1 min left", 180 → "3 min left", 4800 → "1 h 20 min left"
  */
-export function formatTimeLeft(seconds: number): string {
-  if (seconds < 60) return '< 1 min left'
+export function formatTimeLeft(seconds: number, locale: Locale = DEFAULT_LOCALE): string {
+  if (seconds < 60) return translate(locale, 'time.lessThanMinuteLeft')
   const minutes = Math.ceil(seconds / 60)
-  if (minutes < 60) return `${minutes} min left`
+  if (minutes < 60) return translate(locale, 'time.minutesLeft', { minutes })
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
-  return rest ? `${hours} h ${rest} min left` : `${hours} h left`
+  return rest
+    ? translate(locale, 'time.hoursMinutesLeft', { hours, minutes: rest })
+    : translate(locale, 'time.hoursLeft', { hours })
 }
 
 export const GB = 1024 ** 3
@@ -105,30 +109,30 @@ export function storageMeterState(
 
 /**
  * Format an ISO date string into a relative time string
- * e.g. "2 hours ago", "3 days ago", "just now"
+ * e.g. "2 hours ago", "3 days ago", "just now" (or the French equivalents)
  */
-export function formatRelativeTime(date: string): string {
+export function formatRelativeTime(date: string, locale: Locale = DEFAULT_LOCALE): string {
   const now = Date.now()
   const then = new Date(date).getTime()
   const diffMs = now - then
   const diffSecs = Math.floor(diffMs / 1000)
 
-  if (diffSecs < 60) return 'just now'
+  if (diffSecs < 60) return translate(locale, 'time.justNow')
 
   const diffMins = Math.floor(diffSecs / 60)
-  if (diffMins < 60) return `${diffMins} minute${diffMins !== 1 ? 's' : ''} ago`
+  if (diffMins < 60) return translate(locale, 'time.minutesAgo', { count: diffMins })
 
   const diffHours = Math.floor(diffMins / 60)
-  if (diffHours < 24) return `${diffHours} hour${diffHours !== 1 ? 's' : ''} ago`
+  if (diffHours < 24) return translate(locale, 'time.hoursAgo', { count: diffHours })
 
   const diffDays = Math.floor(diffHours / 24)
-  if (diffDays < 30) return `${diffDays} day${diffDays !== 1 ? 's' : ''} ago`
+  if (diffDays < 30) return translate(locale, 'time.daysAgo', { count: diffDays })
 
   const diffMonths = Math.floor(diffDays / 30)
-  if (diffMonths < 12) return `${diffMonths} month${diffMonths !== 1 ? 's' : ''} ago`
+  if (diffMonths < 12) return translate(locale, 'time.monthsAgo', { count: diffMonths })
 
   const diffYears = Math.floor(diffMonths / 12)
-  return `${diffYears} year${diffYears !== 1 ? 's' : ''} ago`
+  return translate(locale, 'time.yearsAgo', { count: diffYears })
 }
 
 /**

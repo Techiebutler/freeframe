@@ -4,16 +4,18 @@ import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Keyboard, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface ShortcutItem {
   keys: string[]
-  label: string
+  labelKey: MessageKey
 }
 
 interface ShortcutGroup {
-  title: string
+  titleKey: MessageKey
   items: ShortcutItem[]
 }
 
@@ -23,36 +25,36 @@ interface ShortcutGroup {
 // the panel went unmounted for a long time while listing keys nothing handled.
 const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
-    title: 'Navigation',
+    titleKey: 'workspace.shortcuts.group.navigation',
     items: [
-      { keys: ['⌘', 'K'], label: 'Open command palette / search' },
-      { keys: ['?'], label: 'Show keyboard shortcuts' },
+      { keys: ['⌘', 'K'], labelKey: 'workspace.shortcuts.openPalette' },
+      { keys: ['?'], labelKey: 'workspace.shortcuts.showShortcuts' },
     ],
   },
   {
-    title: 'Review',
+    titleKey: 'workspace.shortcuts.group.review',
     items: [
-      { keys: ['Space'], label: 'Play / pause video or audio' },
-      { keys: ['J'], label: 'Play in reverse; press again to go faster' },
-      { keys: ['K'], label: 'Stop / play' },
-      { keys: ['L'], label: 'Play forward; press again to go faster' },
+      { keys: ['Space'], labelKey: 'workspace.shortcuts.playPause' },
+      { keys: ['J'], labelKey: 'workspace.shortcuts.playReverse' },
+      { keys: ['K'], labelKey: 'workspace.shortcuts.stopPlay' },
+      { keys: ['L'], labelKey: 'workspace.shortcuts.playForward' },
     ],
   },
   {
-    title: 'Project',
+    titleKey: 'workspace.shortcuts.group.project',
     items: [
-      { keys: ['⌘', 'A'], label: 'Select all' },
-      { keys: ['Shift', 'Click'], label: 'Select a range of folders or assets' },
-      { keys: ['⌘', 'Click'], label: 'Add / remove a folder or asset from the selection' },
-      { keys: ['Esc'], label: 'Deselect all' },
+      { keys: ['⌘', 'A'], labelKey: 'workspace.shortcuts.selectAll' },
+      { keys: ['Shift', 'Click'], labelKey: 'workspace.shortcuts.selectRange' },
+      { keys: ['⌘', 'Click'], labelKey: 'workspace.shortcuts.toggleSelection' },
+      { keys: ['Esc'], labelKey: 'workspace.shortcuts.deselectAll' },
     ],
   },
   {
-    title: 'Comments',
+    titleKey: 'workspace.shortcuts.group.comments',
     items: [
-      { keys: ['Enter'], label: 'Post comment' },
-      { keys: ['Shift', 'Enter'], label: 'New line' },
-      { keys: ['Esc'], label: 'Cancel reply' },
+      { keys: ['Enter'], labelKey: 'workspace.shortcuts.postComment' },
+      { keys: ['Shift', 'Enter'], labelKey: 'workspace.shortcuts.newLine' },
+      { keys: ['Esc'], labelKey: 'workspace.shortcuts.cancelReply' },
     ],
   },
 ]
@@ -82,6 +84,7 @@ export function KeyboardShortcuts({
   onOpenChange,
   standalone = false,
 }: KeyboardShortcutsProps) {
+  const t = useT()
   const [internalOpen, setInternalOpen] = React.useState(false)
 
   const isOpen = standalone ? internalOpen : (controlledOpen ?? false)
@@ -133,13 +136,13 @@ export function KeyboardShortcuts({
             <div className="flex items-center gap-2">
               <Keyboard className="h-5 w-5 text-text-tertiary" />
               <Dialog.Title className="text-base font-semibold text-text-primary">
-                Keyboard Shortcuts
+                {t('workspace.shortcuts.title')}
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
               <button className="rounded-md p-1 text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text-primary">
                 <X className="h-4 w-4" />
-                <span className="sr-only">Close</span>
+                <span className="sr-only">{t('common.close')}</span>
               </button>
             </Dialog.Close>
           </div>
@@ -148,9 +151,9 @@ export function KeyboardShortcuts({
           <div className="flex-1 overflow-y-auto px-6 py-4">
             <div className="grid grid-cols-1 gap-8 sm:grid-cols-2">
               {SHORTCUT_GROUPS.map((group) => (
-                <div key={group.title} className="space-y-3">
+                <div key={group.titleKey} className="space-y-3">
                   <h3 className="text-2xs font-medium uppercase tracking-wider text-text-tertiary">
-                    {group.title}
+                    {t(group.titleKey)}
                   </h3>
                   <div className="space-y-2">
                     {group.items.map((item, idx) => (
@@ -159,7 +162,7 @@ export function KeyboardShortcuts({
                         className="flex items-center justify-between gap-4"
                       >
                         <span className="text-sm text-text-secondary">
-                          {item.label}
+                          {t(item.labelKey)}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
                           {item.keys.map((key, ki) => (
@@ -177,11 +180,13 @@ export function KeyboardShortcuts({
           {/* Footer hint */}
           <div className="border-t border-border px-6 py-3">
             <p className="text-2xs text-text-tertiary">
-              Press{' '}
-              <kbd className="rounded border border-border px-1 py-0.5 font-mono text-2xs">
-                ?
-              </kbd>{' '}
-              anytime to toggle this panel
+              {t.rich('workspace.shortcuts.footer', {
+                key: (
+                  <kbd key="key" className="rounded border border-border px-1 py-0.5 font-mono text-2xs">
+                    ?
+                  </kbd>
+                ),
+              })}
             </p>
           </div>
         </Dialog.Content>

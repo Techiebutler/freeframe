@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/shared/empty-state";
+import { useT } from "@/lib/i18n/use-t";
 import type { LucideIcon } from "lucide-react";
 
 /**
@@ -94,6 +95,7 @@ export function ListState({
   rows?: number;
   children: React.ReactNode;
 }) {
+  const t = useT();
   if (isLoading) {
     return (
       <div className="space-y-2">
@@ -106,7 +108,7 @@ export function ListState({
   if (error) {
     return (
       <p className="text-sm text-status-error">
-        {error instanceof Error ? error.message : "Could not load this list."}
+        {error instanceof Error ? error.message : t("admin.list.couldNotLoad")}
       </p>
     );
   }
@@ -190,6 +192,7 @@ export function TypedConfirmDialog({
   error?: string | null;
   onConfirm: () => Promise<void>;
 }) {
+  const t = useT();
   const [typed, setTyped] = React.useState("");
   const satisfied = requiredText === null || typed.trim() === requiredText;
 
@@ -223,7 +226,7 @@ export function TypedConfirmDialog({
             htmlFor="admin-confirm-phrase"
             className="text-sm text-text-secondary"
           >
-            {prompt ?? `Type ${requiredText} to confirm:`}
+            {prompt ?? t("admin.list.typeToConfirm", { text: requiredText })}
           </label>
           <Input
             id="admin-confirm-phrase"

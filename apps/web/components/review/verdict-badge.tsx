@@ -1,4 +1,7 @@
+'use client'
+
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 import {
   verdictCountToneLabel,
   verdictTone,
@@ -12,12 +15,13 @@ import type { VerdictSummary } from '@/types'
  * card. No popover: clicking the card opens the asset, where the indicator is.
  */
 export function VerdictBadge({ summary }: { summary?: VerdictSummary | null }) {
+  const t = useT()
   if (!summary) return null
   const tone = verdictTone(summary)
   if (!tone) return null
 
   const count = summary.approved + summary.changes_requested + summary.rejected
-  const label = verdictCountToneLabel(count, tone)
+  const label = verdictCountToneLabel(count, tone, t)
 
   return (
     <span

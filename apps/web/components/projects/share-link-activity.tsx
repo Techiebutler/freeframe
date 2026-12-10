@@ -5,24 +5,26 @@ import { Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatRelativeTime } from '@/lib/utils'
 import type { ShareActivityAction, ShareLinkActivity } from '@/types'
+import { useIntlLocale, useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 interface ShareLinkActivityPanelProps {
   token: string
 }
 
-const ACTION_LABELS: Record<ShareActivityAction, string> = {
-  opened: 'Opened Share Link',
-  viewed_asset: 'Viewed Asset',
-  commented: 'Commented',
-  approved: 'Approved',
-  rejected: 'Rejected',
-  downloaded: 'Downloaded',
+const ACTION_LABELS: Record<ShareActivityAction, MessageKey> = {
+  opened: 'share.activityOpened',
+  viewed_asset: 'share.activityViewedAsset',
+  commented: 'share.activityCommented',
+  approved: 'share.activityApproved',
+  rejected: 'share.activityRejected',
+  downloaded: 'share.activityDownloaded',
 }
 
 // Which file a download handed out, so an owner can tell whether the master went.
-const RENDITION_LABELS: Record<string, string> = {
-  original: 'Original',
-  transcode: 'Transcode',
+const RENDITION_LABELS: Record<string, MessageKey> = {
+  original: 'share.renditionOriginal',
+  transcode: 'share.renditionTranscode',
 }
 
 function actionLabelColor(action: ShareActivityAction): string {
@@ -50,13 +52,13 @@ function avatarColor(seed: string): string {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length]
 }
 
-function groupByDate(activities: ShareLinkActivity[]): { label: string; items: ShareLinkActivity[] }[] {
+function groupByDate(activities: ShareLinkActivity[], locale: string): { label: string; items: ShareLinkActivity[] }[] {
   const groups: { label: string; items: ShareLinkActivity[] }[] = []
   const seen: Record<string, number> = {}
 
   for (const activity of activities) {
     const d = new Date(activity.created_at)
-    const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    const label = d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
     if (seen[label] === undefined) {
       seen[label] = groups.length
       groups.push({ label, items: [] })
@@ -70,6 +72,8 @@ function groupByDate(activities: ShareLinkActivity[]): { label: string; items: S
 const PER_PAGE = 20
 
 export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
+  const t = useT()
+  const intlLocale = useIntlLocale()
   const [activities, setActivities] = React.useState<ShareLinkActivity[]>([])
   const [page, setPage] = React.useState(1)
   const [hasMore, setHasMore] = React.useState(true)
@@ -146,15 +150,15 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
   if (activities.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-16 px-6 text-center">
-        <p className="text-sm text-text-secondary">No activity yet</p>
+        <p className="text-sm text-text-secondary">{t('share.noActivityYet')}</p>
         <p className="mt-1 text-xs text-text-tertiary">
-          Activity will appear here once someone views this share link.
+          {t('share.noActivityBody')}
         </p>
       </div>
     )
   }
 
-  const groups = groupByDate(activities)
+  const groups = groupByDate(activities, intlLocale)
 
   return (
     <div className="py-2">
@@ -172,10 +176,10 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
               const displayName = activity.actor_name || activity.actor_email
               const initial = displayName.charAt(0).toUpperCase()
               const colorClass = avatarColor(activity.actor_email)
-              const rendition = activity.rendition ? RENDITION_LABELS[activity.rendition] : null
+              const rendition = activity.rendition && RENDITION_LABELS[activity.rendition] ? t(RENDITION_LABELS[activity.rendition]) : null
               const actionLabel = rendition
-                ? `${ACTION_LABELS[activity.action]} (${rendition})`
-                : ACTION_LABELS[activity.action]
+                ? `${t(ACTION_LABELS[activity.action])} (${rendition})`
+                : t(ACTION_LABELS[activity.action])
               const actionColor = actionLabelColor(activity.action)
 
               return (
@@ -195,7 +199,7 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
                       </span>
                       {activity.asset_name && (
                         <>
-                          <span className="text-xs text-text-tertiary">on</span>
+                          <span className="text-xs text-text-tertiary">{t('share.activityOn')}</span>
                           <span className="text-xs text-text-secondary truncate max-w-[120px]">
                             {activity.asset_name}
                           </span>
@@ -205,7 +209,7 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
                     <div className="flex items-center gap-2 mt-0.5">
                       <span className={`text-xs font-medium ${actionColor}`}>{actionLabel}</span>
                       <span className="text-text-tertiary">·</span>
-                      <span className="text-xs text-text-tertiary">{formatRelativeTime(activity.created_at)}</span>
+                      <span className="text-xs text-text-tertiary">{formatRelativeTime(activity.created_at, t.locale)}</span>
                     </div>
                   </div>
                 </div>
@@ -225,7 +229,7 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
       )}
 
       {!hasMore && activities.length > PER_PAGE && (
-        <p className="text-center text-2xs text-text-tertiary py-3">All activity loaded</p>
+        <p className="text-center text-2xs text-text-tertiary py-3">{t('share.allActivityLoaded')}</p>
       )}
     </div>
   )

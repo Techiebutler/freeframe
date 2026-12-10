@@ -26,6 +26,8 @@ import {
 import { useUploadSpeedStore } from '@/stores/upload-speed-store'
 import { carriesFiles } from '@/lib/drag'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { useIntlLocale, useT, type TFunction } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -81,10 +83,14 @@ function byQueueOrder(a: UploadFile, b: UploadFile): number {
  * `toLocaleDateString` builds a new formatter on every call. It formats with the
  * same locale and options, so the labels are the same to the byte.
  */
-let dayFormat: Intl.DateTimeFormat | null = null
-function dayLabel(): Intl.DateTimeFormat {
-  if (dayFormat === null) dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-  return dayFormat
+const dayFormats = new Map<string | undefined, Intl.DateTimeFormat>()
+function dayLabel(locale: string | undefined): Intl.DateTimeFormat {
+  let format = dayFormats.get(locale)
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
+    dayFormats.set(locale, format)
+  }
+  return format
 }
 
 /**
@@ -96,7 +102,7 @@ function dayLabel(): Intl.DateTimeFormat {
  * row's own date would put "Oct 18" above the newest drop. The rows without a
  * `dropSeq` follow in `createdAt` order, so their days are already in order.
  */
-function groupByDate(files: UploadFile[]): { label: string; items: UploadFile[] }[] {
+function groupByDate(files: UploadFile[], locale: string | undefined): { label: string; items: UploadFile[] }[] {
   const now = new Date()
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const yesterday = today - 86400000
@@ -110,7 +116,7 @@ function groupByDate(files: UploadFile[]): { label: string; items: UploadFile[] 
     } else if (f.createdAt >= yesterday) {
       label = 'Yesterday'
     } else {
-      label = dayLabel().format(f.createdAt)
+      label = dayLabel(locale).format(f.createdAt)
     }
     if (!groups[label]) groups[label] = []
     groups[label].push(f)
@@ -126,11 +132,11 @@ function groupByDate(files: UploadFile[]): { label: string; items: UploadFile[] 
  * every entry as it was, so the panel does not re-render for it, and the row
  * it changed re-renders on its own.
  */
-function listingOf(files: UploadFile[], filter: FilterTab): string[] {
+function listingOf(files: UploadFile[], filter: FilterTab, locale: string | undefined): string[] {
   // The way rows will start, not the time they were added: see `byQueueOrder`.
   const listed = files.filter((f) => matchesFilter(f, filter)).sort(byQueueOrder)
   const entries: string[] = []
-  for (const group of groupByDate(listed)) {
+  for (const group of groupByDate(listed, locale)) {
     entries.push(`h:${group.label}`)
     for (const f of group.items) entries.push(`r:${f.id}`)
   }
@@ -162,11 +168,11 @@ function countsOf(files: UploadFile[]): PanelCounts {
  * waiting for their turn ("2 queued"), as the rows' own badges show them. The
  * Active tab counts both, since both are on their way.
  */
-function headerCount(counts: PanelCounts): string {
+function headerCount(counts: PanelCounts, t: TFunction): string {
   const running = counts.active - counts.queued
   const parts: string[] = []
-  if (running > 0) parts.push(`${running} active`)
-  if (counts.queued > 0) parts.push(`${counts.queued} queued`)
+  if (running > 0) parts.push(t('workspace.uploads.activeCount', { count: running }))
+  if (counts.queued > 0) parts.push(t('workspace.uploads.queuedCount', { count: counts.queued }))
   return parts.join(' · ')
 }
 
@@ -180,6 +186,13 @@ function groupsOf(listing: string[]): { label: string; ids: string[] }[] {
   return groups
 }
 
+const EMPTY_TITLE: Record<FilterTab, MessageKey> = {
+  all: 'workspace.uploads.emptyAll',
+  active: 'workspace.uploads.emptyActive',
+  complete: 'workspace.uploads.emptyComplete',
+  failed: 'workspace.uploads.emptyFailed',
+}
+
 /** What a closed panel selects: nothing to sort or count on every write. */
 const NO_LISTING: string[] = []
 const NO_COUNTS: PanelCounts = { all: 0, active: 0, complete: 0, failed: 0, queued: 0 }
@@ -188,29 +201,30 @@ const NO_COUNTS: PanelCounts = { all: 0, active: 0, complete: 0, failed: 0, queu
 
 function StatusBadge({ upload }: { upload: UploadFile }) {
   const { status, finalizing } = upload
+  const t = useT()
   // A resume waiting for its turn reads like any other file waiting for one.
   if (isWaitingResume(upload)) {
-    return <span className="inline-flex items-center rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary">Queued</span>
+    return <span className="inline-flex items-center rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary">{t('workspace.uploads.status.queued')}</span>
   }
   switch (status) {
     case 'queued':
-      return <span className="inline-flex items-center rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary">Queued</span>
+      return <span className="inline-flex items-center rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary">{t('workspace.uploads.status.queued')}</span>
     case 'starting':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><Loader2 className="h-2.5 w-2.5 animate-spin" />{upload.resuming ? 'Resuming' : 'Starting'}</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><Loader2 className="h-2.5 w-2.5 animate-spin" />{upload.resuming ? t('workspace.uploads.status.resuming') : t('workspace.uploads.status.starting')}</span>
     case 'uploading':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><Loader2 className="h-2.5 w-2.5 animate-spin" />{finalizing ? 'Finalizing' : 'Uploading'}</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><Loader2 className="h-2.5 w-2.5 animate-spin" />{finalizing ? t('workspace.uploads.status.finalizing') : t('workspace.uploads.status.uploading')}</span>
     case 'processing':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400"><Cog className="h-2.5 w-2.5 animate-spin" />Processing</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400"><Cog className="h-2.5 w-2.5 animate-spin" />{t('workspace.uploads.status.processing')}</span>
     case 'complete':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-status-success/10 px-2 py-0.5 text-[10px] font-medium text-status-success"><CheckCircle className="h-2.5 w-2.5" />Ready</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-status-success/10 px-2 py-0.5 text-[10px] font-medium text-status-success"><CheckCircle className="h-2.5 w-2.5" />{t('workspace.uploads.status.ready')}</span>
     case 'failed':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-status-error/10 px-2 py-0.5 text-[10px] font-medium text-status-error"><AlertCircle className="h-2.5 w-2.5" />Failed</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-status-error/10 px-2 py-0.5 text-[10px] font-medium text-status-error"><AlertCircle className="h-2.5 w-2.5" />{t('workspace.uploads.status.failed')}</span>
     case 'cancelled':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary"><Ban className="h-2.5 w-2.5" />Cancelled</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-text-tertiary"><Ban className="h-2.5 w-2.5" />{t('workspace.uploads.status.cancelled')}</span>
     case 'interrupted':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400"><PauseCircle className="h-2.5 w-2.5" />Interrupted</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400"><PauseCircle className="h-2.5 w-2.5" />{t('workspace.uploads.status.interrupted')}</span>
     case 'elsewhere':
-      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><MonitorUp className="h-2.5 w-2.5" />Elsewhere</span>
+      return <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"><MonitorUp className="h-2.5 w-2.5" />{t('workspace.uploads.status.elsewhere')}</span>
   }
 }
 
@@ -230,18 +244,18 @@ type DetailKind =
  * A row that is the hold's probe says why the queue is waiting; the rest
  * simply wait their turn.
  */
-function waitingLine(upload: UploadFile): { kind: DetailKind; text: string } | null {
+function waitingLine(upload: UploadFile): { kind: DetailKind; textKey: MessageKey } | null {
   if (upload.status === 'queued' || isWaitingResume(upload)) {
-    if (upload.holdReason === 'connection') return { kind: 'waiting-for-connection', text: 'Waiting for connection' }
-    if (upload.holdReason === 'storage') return { kind: 'waiting-for-storage', text: 'Waiting for storage' }
+    if (upload.holdReason === 'connection') return { kind: 'waiting-for-connection', textKey: 'workspace.uploads.waitingForConnection' }
+    if (upload.holdReason === 'storage') return { kind: 'waiting-for-storage', textKey: 'workspace.uploads.waitingForStorage' }
     return upload.status === 'queued'
-      ? { kind: 'waiting-to-start', text: 'Waiting to start' }
-      : { kind: 'waiting-to-resume', text: 'Waiting to resume' }
+      ? { kind: 'waiting-to-start', textKey: 'workspace.uploads.waitingToStart' }
+      : { kind: 'waiting-to-resume', textKey: 'workspace.uploads.waitingToResume' }
   }
   if (upload.status === 'starting') {
     return upload.resuming
-      ? { kind: 'resuming', text: 'Resuming…' }
-      : { kind: 'starting', text: 'Starting…' }
+      ? { kind: 'resuming', textKey: 'workspace.uploads.resumingEllipsis' }
+      : { kind: 'starting', textKey: 'workspace.uploads.startingEllipsis' }
   }
   return null
 }
@@ -284,6 +298,7 @@ function UploadName({
   onError: (message: string | null) => void
 }) {
   const renameUpload = useUploadStore((s) => s.renameUpload)
+  const t = useT()
   // Offered before the asset exists too: the row is what `/upload/initiate`
   // reads for the name, so an edit made while it still says "Queued" is
   // carried into the asset it creates rather than being dropped.
@@ -328,7 +343,7 @@ function UploadName({
           if (e.key === 'Enter') void commit()
           if (e.key === 'Escape') cancel()
         }}
-        aria-label="Asset name"
+        aria-label={t('workspace.uploads.assetName')}
         autoFocus
       />
     )
@@ -347,7 +362,7 @@ function UploadName({
       <button
         type="button"
         onClick={open}
-        title="Rename"
+        title={t('common.rename')}
         className="text-sm font-medium text-text-primary truncate flex-1 text-left hover:underline decoration-dotted underline-offset-2"
       >
         {upload.assetName}
@@ -357,8 +372,8 @@ function UploadName({
       <button
         type="button"
         onClick={open}
-        title="Rename"
-        aria-label={`Rename ${upload.assetName}`}
+        title={t('common.rename')}
+        aria-label={t('workspace.uploads.renameNamed', { name: upload.assetName })}
         className="shrink-0 h-5 w-5 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
       >
         <Pencil className="h-3 w-3" />
@@ -405,12 +420,11 @@ const readTick = () => tick
  */
 function RelativeTime({ at }: { at: number }) {
   React.useSyncExternalStore(subscribeTick, readTick, readTick)
-  return <>{formatRelativeTime(new Date(at).toISOString())}</>
+  const t = useT()
+  return <>{formatRelativeTime(new Date(at).toISOString(), t.locale)}</>
 }
 
 // ─── Upload Item ──────────────────────────────────────────────────────────────
-
-const DISMISS_KEPT = 'Dismiss (the partial upload stays on the server until it is cleaned up)'
 
 /**
  * One row of the panel, by id.
@@ -434,6 +448,7 @@ export const UploadItem = React.memo(function UploadItem({ fileId }: { fileId: s
 function UploadRow({ upload }: { upload: UploadFile }) {
   // One selector per action: actions never change, and reading the whole store
   // here would re-render the row on every write to any other.
+  const t = useT()
   const cancelUpload = useUploadStore((s) => s.cancelUpload)
   const removeFile = useUploadStore((s) => s.removeFile)
   const resumeUpload = useUploadStore((s) => s.resumeUpload)
@@ -518,7 +533,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
         {showProgress && (
           <div
             role="progressbar"
-            aria-label={isProcessing ? 'Processing progress' : 'Upload progress'}
+            aria-label={isProcessing ? t('workspace.uploads.processingProgress') : t('workspace.uploads.uploadProgress')}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progressValue}
@@ -537,22 +552,22 @@ function UploadRow({ upload }: { upload: UploadFile }) {
         {/* Detail line */}
         <div className="flex items-center gap-1 mt-1">
           {waiting && (
-            <span className="text-[11px] text-text-secondary truncate">{waiting.text}</span>
+            <span className="text-[11px] text-text-secondary truncate">{t(waiting.textKey)}</span>
           )}
           {upload.status === 'uploading' && (
             <span className="text-[11px] text-text-secondary">
-              {isFinalizing ? 'Finalizing…' : `Uploading ${upload.progress}%`}
+              {isFinalizing ? t('workspace.uploads.finalizingEllipsis') : t('workspace.uploads.uploadingPercent', { progress: upload.progress })}
             </span>
           )}
           {upload.status === 'uploading' && !isFinalizing && rate && (
             <span className="ml-auto shrink-0 text-[11px] tabular-nums text-text-tertiary">
               {formatBytes(rate.bytesPerSecond)}/s
-              {rate.secondsLeft !== null && <> &middot; {formatTimeLeft(rate.secondsLeft)}</>}
+              {rate.secondsLeft !== null && <> &middot; {formatTimeLeft(rate.secondsLeft, t.locale)}</>}
             </span>
           )}
           {upload.status === 'processing' && (
             <span className="text-[11px] text-amber-400">
-              {upload.processingProgress > 0 ? `Processing ${upload.processingProgress}%` : 'Processing…'}
+              {upload.processingProgress > 0 ? t('workspace.uploads.processingPercent', { progress: upload.processingProgress }) : t('workspace.uploads.processingEllipsis')}
             </span>
           )}
           {upload.status === 'complete' && (
@@ -568,7 +583,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
             // transfer that is still running, and a resume would send the same
             // parts twice into one upload.
             <span className="text-[11px] text-text-secondary truncate">
-              Still uploading in another tab or on another device
+              {t('workspace.uploads.elsewhereDetail')}
             </span>
           )}
           {isInterrupted && (
@@ -583,7 +598,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
                 upload.error ? 'text-status-error' : 'text-amber-400/90',
               )}
             >
-              {upload.error ?? 'Transfer stopped \u00b7 resume to send only what is missing'}
+              {upload.error ?? t('workspace.uploads.transferStopped')}
             </span>
           )}
           {/* The name has already snapped back by the time this shows, which
@@ -617,8 +632,8 @@ function UploadRow({ upload }: { upload: UploadFile }) {
                 <button
                   onClick={() => filePicker.current?.click()}
                   className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-accent hover:bg-bg-hover transition-colors"
-                  title={`Resume — pick ${upload.fileName} again`}
-                  aria-label={`Resume ${upload.fileName}`}
+                  title={t('workspace.uploads.resumeTitle', { fileName: upload.fileName })}
+                  aria-label={t('workspace.uploads.resumeNamed', { fileName: upload.fileName })}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -627,7 +642,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
             <button
               onClick={() => { setDiscardError(null); setConfirmingDiscard(true) }}
               className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-status-error hover:bg-bg-hover transition-colors"
-              title="Discard this upload and free the space it is holding"
+              title={t('workspace.uploads.discardTitle')}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -639,8 +654,8 @@ function UploadRow({ upload }: { upload: UploadFile }) {
                 className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors"
                 // Unlike a failed row's Dismiss this leaves something behind,
                 // and the user is the one choosing to.
-                title={DISMISS_KEPT}
-                aria-label={DISMISS_KEPT}
+                title={t('workspace.uploads.dismissKept')}
+                aria-label={t('workspace.uploads.dismissKept')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -650,9 +665,9 @@ function UploadRow({ upload }: { upload: UploadFile }) {
         <ConfirmDialog
           open={confirmingDiscard}
           onOpenChange={setConfirmingDiscard}
-          title={`Discard ${upload.fileName}?`}
-          description="The parts already sent are deleted now and cannot be recovered. To finish this upload instead, resume it."
-          confirmLabel="Discard"
+          title={t('workspace.uploads.discardConfirmTitle', { fileName: upload.fileName })}
+          description={t('workspace.uploads.discardConfirmBody')}
+          confirmLabel={t('workspace.uploads.discard')}
           variant="danger"
           error={discardError}
           onConfirm={async () => {
@@ -668,8 +683,8 @@ function UploadRow({ upload }: { upload: UploadFile }) {
           <button
             onClick={() => cancelUpload(upload.id)}
             className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors"
-            title="Cancel upload"
-            aria-label={`Cancel upload of ${upload.fileName}`}
+            title={t('workspace.uploads.cancelUpload')}
+            aria-label={t('workspace.uploads.cancelUploadOf', { fileName: upload.fileName })}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -678,7 +693,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
           <button
             onClick={() => removeFile(upload.id)}
             className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors"
-            title="Remove"
+            title={t('common.remove')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -691,8 +706,8 @@ function UploadRow({ upload }: { upload: UploadFile }) {
               <button
                 onClick={() => retryUpload(upload.id)}
                 className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-accent hover:bg-bg-hover transition-colors"
-                title="Retry"
-                aria-label={`Retry ${upload.fileName}`}
+                title={t('workspace.uploads.retry')}
+                aria-label={t('workspace.uploads.retryNamed', { fileName: upload.fileName })}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
@@ -701,7 +716,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
             <button
               onClick={() => removeFile(upload.id)}
               className="h-6 w-6 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors"
-              title="Dismiss"
+              title={t('workspace.uploads.dismiss')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -722,6 +737,7 @@ function UploadRow({ upload }: { upload: UploadFile }) {
 function DropNotes() {
   const notes = useUploadStore(useShallow(visibleDropNotes))
   const dismiss = useUploadStore((s) => s.dismissDropNote)
+  const t = useT()
   if (notes.length === 0) return null
   return (
     <ul className="px-3 pt-2.5 space-y-1.5 shrink-0" aria-live="polite">
@@ -734,7 +750,7 @@ function DropNotes() {
           <span className="flex-1 min-w-0 break-words">{note.text}</span>
           <button
             type="button"
-            aria-label="Dismiss"
+            aria-label={t('workspace.uploads.dismiss')}
             onClick={() => dismiss(note.id)}
             className="h-4 w-4 shrink-0 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary transition-colors"
           >
@@ -753,6 +769,8 @@ export function UploadsPanel({
    *  opens against its right edge, so it has to know which. */
   railCollapsed?: boolean
 } = {}) {
+  const t = useT()
+  const dayLocale = useIntlLocale()
   const panelOpen = useUploadStore((s) => s.panelOpen)
   const setPanelOpen = useUploadStore((s) => s.setPanelOpen)
   const headingRef = React.useRef<HTMLHeadingElement>(null)
@@ -767,7 +785,7 @@ export function UploadsPanel({
   // hidden, and are neither listed nor counted. Ids and numbers rather than
   // rows, so that the panel re-renders when what it lists changes and not on
   // every progress write (spec goal 14).
-  const listing = useUploadStore(useShallow((s) => (s.panelOpen ? listingOf(visibleFiles(s), filter) : NO_LISTING)))
+  const listing = useUploadStore(useShallow((s) => (s.panelOpen ? listingOf(visibleFiles(s), filter, dayLocale) : NO_LISTING)))
   const counts = useUploadStore(useShallow((s) => (s.panelOpen ? countsOf(visibleFiles(s)) : NO_COUNTS)))
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const sentinelRef = React.useRef<HTMLDivElement>(null)
@@ -806,10 +824,10 @@ export function UploadsPanel({
   const anyQueued = counts.queued > 0
 
   const tabs: { id: FilterTab; label: string; count: number }[] = [
-    { id: 'all', label: 'All', count: counts.all },
-    { id: 'active', label: 'Active', count: counts.active },
-    { id: 'complete', label: 'Complete', count: counts.complete },
-    { id: 'failed', label: 'Failed', count: counts.failed },
+    { id: 'all', label: t('workspace.uploads.tab.all'), count: counts.all },
+    { id: 'active', label: t('workspace.uploads.tab.active'), count: counts.active },
+    { id: 'complete', label: t('workspace.uploads.tab.complete'), count: counts.complete },
+    { id: 'failed', label: t('workspace.uploads.tab.failed'), count: counts.failed },
   ]
 
   return (
@@ -866,10 +884,10 @@ export function UploadsPanel({
         <div className="flex items-center justify-between px-4 h-12 border-b border-border shrink-0">
           {/* Focusable by script only: where focus goes when the button it was on goes away. */}
           <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-text-primary outline-none">
-            Uploads
+            {t('workspace.uploads.title')}
             {counts.active > 0 && (
               <span className="ml-1.5 text-xs font-normal text-accent">
-                {headerCount(counts)}
+                {headerCount(counts, t)}
               </span>
             )}
           </h2>
@@ -883,7 +901,7 @@ export function UploadsPanel({
                 }}
                 className="text-xs text-text-tertiary hover:text-text-secondary transition-colors px-2 py-1 rounded hover:bg-bg-hover"
               >
-                Cancel all queued
+                {t('workspace.uploads.cancelAllQueued')}
               </button>
             )}
             {counts.complete > 0 && (
@@ -891,7 +909,7 @@ export function UploadsPanel({
                 onClick={clearCompleted}
                 className="text-xs text-text-tertiary hover:text-text-secondary transition-colors px-2 py-1 rounded hover:bg-bg-hover"
               >
-                Clear
+                {t('workspace.uploads.clear')}
               </button>
             )}
             <button
@@ -941,12 +959,12 @@ export function UploadsPanel({
                 <FileIcon className="h-6 w-6 text-text-tertiary" />
               </div>
               <p className="text-sm text-text-secondary">
-                {filter === 'all' ? 'No uploads yet' : `No ${filter} uploads`}
+                {t(EMPTY_TITLE[filter])}
               </p>
               <p className="text-xs text-text-tertiary mt-1">
                 {filter === 'all'
-                  ? 'Upload files from any project to track them here.'
-                  : 'Items will appear here as uploads progress.'}
+                  ? t('workspace.uploads.emptyAllHint')
+                  : t('workspace.uploads.emptyHint')}
               </p>
             </div>
           ) : (
@@ -958,7 +976,9 @@ export function UploadsPanel({
                       data-testid="upload-group"
                       className="text-[10px] font-medium text-text-tertiary uppercase tracking-wider"
                     >
-                      {group.label}
+                      {group.label === 'Today'
+                        ? t('workspace.uploads.today')
+                        : group.label === 'Yesterday' ? t('workspace.uploads.yesterday') : group.label}
                     </span>
                   </div>
                   {group.ids.map((id) => (

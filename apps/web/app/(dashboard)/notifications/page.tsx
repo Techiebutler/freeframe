@@ -14,6 +14,8 @@ import { formatRelativeTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/shared/empty-state'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import type { Notification, NotificationType } from '@/types'
 
 const notificationIcons: Record<NotificationType, React.ElementType> = {
@@ -24,16 +26,17 @@ const notificationIcons: Record<NotificationType, React.ElementType> = {
   approval: CheckCircle,
 }
 
-const notificationLabels: Record<NotificationType, string> = {
-  mention: 'mentioned you',
-  assignment: 'assigned you to an asset',
-  due_soon: 'asset due soon',
-  comment: 'commented on an asset',
-  approval: 'updated approval status',
+const notificationLabels: Record<NotificationType, MessageKey> = {
+  mention: 'workspace.notifications.label.mention',
+  assignment: 'workspace.notifications.label.assignment',
+  due_soon: 'workspace.notifications.label.due_soon',
+  comment: 'workspace.notifications.label.comment',
+  approval: 'workspace.notifications.label.approval',
 }
 
 function NotificationItem({ notification }: { notification: Notification }) {
   const { markAsRead } = useNotificationStore()
+  const t = useT()
   const Icon = notificationIcons[notification.type]
 
   return (
@@ -59,10 +62,10 @@ function NotificationItem({ notification }: { notification: Notification }) {
 
       <div className="flex flex-1 flex-col gap-0.5 min-w-0">
         <p className="text-sm text-text-primary">
-          {notificationLabels[notification.type]}
+          {t(notificationLabels[notification.type])}
         </p>
         <p className="text-xs text-text-tertiary">
-          {formatRelativeTime(notification.created_at)}
+          {formatRelativeTime(notification.created_at, t.locale)}
         </p>
       </div>
 
@@ -74,7 +77,8 @@ function NotificationItem({ notification }: { notification: Notification }) {
 }
 
 export default function NotificationsPage() {
-  usePageTitle('Notifications')
+  const t = useT()
+  usePageTitle(t('workspace.notifications.title'))
   const { notifications, isLoading, fetchNotifications, markAllRead, unreadCount } =
     useNotificationStore()
 
@@ -87,16 +91,16 @@ export default function NotificationsPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-semibold text-text-primary">Notifications</h1>
+          <h1 className="text-lg font-semibold text-text-primary">{t('workspace.notifications.title')}</h1>
           {unreadCount > 0 && (
             <p className="text-sm text-text-secondary mt-0.5">
-              {unreadCount} unread
+              {t('workspace.notifications.unreadCount', { count: unreadCount })}
             </p>
           )}
         </div>
         {unreadCount > 0 && (
           <Button variant="ghost" size="sm" onClick={markAllRead}>
-            Mark all read
+            {t('workspace.notifications.markAllRead')}
           </Button>
         )}
       </div>
@@ -114,8 +118,8 @@ export default function NotificationsPage() {
       ) : notifications.length === 0 ? (
         <EmptyState
           icon={Bell}
-          title="No Updates Yet"
-          description="New activity on your account will show here."
+          title={t('workspace.notifications.emptyTitle')}
+          description={t('workspace.notifications.emptyBody')}
         />
       ) : (
         <div className="space-y-0.5">

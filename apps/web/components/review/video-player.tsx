@@ -23,6 +23,7 @@ import { useShuttle } from "@/hooks/use-shuttle";
 import { useMediaQuery, MEDIA_SM } from "@/hooks/use-media-query";
 import { useReview } from "./review-provider";
 import { ProgressBar } from "./progress-bar";
+import { useT } from "@/lib/i18n/use-t";
 import type { Comment } from "@/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -132,6 +133,7 @@ export function VideoPlayer({
   className,
   initialStreamUrl,
 }: VideoPlayerProps) {
+  const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [loop, setLoop] = useState(false);
@@ -297,10 +299,10 @@ export function VideoPlayer({
   const speedLabel = reverseRate ? `-${reverseRate}x` : `${playbackRate}x`;
 
   const currentQualityLabel = qualityLevels.find((level) => level.index === currentQuality)?.label;
-  const autoQualityLabel = currentQualityLabel ? "Auto (" + currentQualityLabel + ")" : "Auto";
+  const autoQualityLabel = currentQualityLabel ? t("review.autoQualityWithLevel", { level: currentQualityLabel }) : t("review.autoQuality");
   const selectedQualityLabel = selectedQuality === -1
     ? autoQualityLabel
-    : qualityLevels.find((level) => level.index === selectedQuality)?.label ?? "Auto";
+    : qualityLevels.find((level) => level.index === selectedQuality)?.label ?? t("review.autoQuality");
 
   // A source can be vertical or 4:3, so the stage must not assume 16:9.
   // `resize` covers a version switch that changes the dimensions without
@@ -558,7 +560,7 @@ export function VideoPlayer({
           <button
             onClick={togglePlay}
             className={cn("flex items-center justify-center rounded text-text-primary hover:bg-bg-hover transition-colors", compact ? "h-11 w-11" : "h-7 w-7")}
-            aria-label={playing ? "Pause" : "Play"}
+            aria-label={playing ? t("review.pause") : t("review.play")}
           >
             {playing ? (
               <Pause className="h-4 w-4" />
@@ -577,7 +579,7 @@ export function VideoPlayer({
                   ? "text-accent bg-accent/10"
                   : "text-text-tertiary hover:text-text-secondary hover:bg-bg-hover",
               )}
-              aria-label="Loop"
+              aria-label={t("review.loop")}
             >
               <Repeat className="h-4 w-4" />
             </button>
@@ -585,7 +587,7 @@ export function VideoPlayer({
             <button
               onClick={handleSpeedCycle}
               className="flex h-7 items-center justify-center rounded px-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors tabular-nums"
-              aria-label="Playback speed"
+              aria-label={t("review.playbackSpeed")}
             >
               {speedLabel}
             </button>
@@ -593,7 +595,7 @@ export function VideoPlayer({
             <button
               onClick={toggleMute}
               className="flex h-7 w-7 items-center justify-center rounded text-text-tertiary hover:text-text-secondary hover:bg-bg-hover transition-colors"
-              aria-label={isMuted ? "Unmute" : "Mute"}
+              aria-label={isMuted ? t("review.unmute") : t("review.mute")}
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="h-4 w-4" />
@@ -632,13 +634,13 @@ export function VideoPlayer({
           {timeFormatOpen && (
             <div className="absolute bottom-full left-1/2 -translate-x-1/2 slide-in-from-left-1/2 mb-2 z-50 w-48 rounded-xl border border-white/10 bg-[#2a2a30] shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100">
               <div className="px-3 py-2 text-[11px] text-text-tertiary uppercase tracking-wider font-medium">
-                Time Format
+                {t("review.timeFormat")}
               </div>
               {(
                 [
-                  { id: "frames" as TimeFormat, label: "Frames" },
-                  { id: "standard" as TimeFormat, label: "Standard" },
-                  { id: "timecode" as TimeFormat, label: "Timecode" },
+                  { id: "frames" as TimeFormat, label: t("review.timeFormat.frames") },
+                  { id: "standard" as TimeFormat, label: t("review.timeFormat.standard") },
+                  { id: "timecode" as TimeFormat, label: t("review.timeFormat.timecode") },
                 ] as const
               ).map((item) => (
                 <button
@@ -671,7 +673,7 @@ export function VideoPlayer({
               <button
                 onClick={() => setOverflowOpen((p) => !p)}
                 className="flex h-11 w-11 items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors"
-                aria-label="More controls"
+                aria-label={t("review.moreControls")}
                 aria-expanded={overflowOpen}
               >
                 <MoreHorizontal className="h-5 w-5" />
@@ -693,7 +695,7 @@ export function VideoPlayer({
                         key={level.index}
                         onClick={() => { setQuality(level.index); setOverflowOpen(false); }}
                         className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
-                        aria-label={`Quality ${level.label}`}
+                        aria-label={t("review.qualityLevel", { level: level.label })}
                       >
                         {level.label}
                         {selectedQuality === level.index && <Check className="h-4 w-4 text-accent" />}
@@ -705,21 +707,21 @@ export function VideoPlayer({
                         onClick={() => { setLoop((v) => !v); setOverflowOpen(false); }}
                         className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                       >
-                        Loop
+                        {t("review.loop")}
                         {loop && <Check className="h-4 w-4 text-accent" />}
                       </button>
                       <button
                         onClick={() => { handleSpeedCycle(); }}
                         className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                       >
-                        Speed
+                        {t("review.speed")}
                         <span className="tabular-nums text-text-tertiary">{speedLabel}</span>
                       </button>
                       <button
                         onClick={() => { toggleMute(); setOverflowOpen(false); }}
                         className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                       >
-                        {isMuted || volume === 0 ? 'Unmute' : 'Mute'}
+                        {isMuted || volume === 0 ? t('review.unmute') : t('review.mute')}
                         {isMuted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                       </button>
                       {qualityLevels.length > 0 && (
@@ -727,7 +729,7 @@ export function VideoPlayer({
                           onClick={() => setQualityListOpen(true)}
                           className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                         >
-                          Quality
+                          {t("review.quality")}
                           <span className="flex items-center gap-1 text-text-tertiary">
                             {selectedQualityLabel}
                             <ChevronRight className="h-3 w-3" />
@@ -746,7 +748,7 @@ export function VideoPlayer({
               value={selectedQuality}
               onChange={(e) => setQuality(parseInt(e.target.value, 10))}
               className="bg-transparent text-text-secondary text-xs border border-border rounded px-1.5 py-1 cursor-pointer shrink-0 hover:text-text-primary transition-colors"
-              aria-label="Quality"
+              aria-label={t("review.quality")}
             >
               <option value={-1} className="bg-bg-secondary">
                 {autoQualityLabel}
@@ -767,7 +769,7 @@ export function VideoPlayer({
           <button
             onClick={handleFullscreen}
             className={cn("flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors", compact ? "h-11 w-11" : "h-7 w-7")}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            aria-label={isFullscreen ? t("review.exitFullscreen") : t("review.enterFullscreen")}
           >
             {isFullscreen ? (
               <Minimize className="h-4 w-4" />

@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Download, Link as LinkIcon, Pencil, Share2, Trash2 } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
 import { withBasePath } from '@/lib/base-path'
+import { useT } from '@/lib/i18n/use-t'
 import { DownloadSubmenu } from '@/components/shared/download-menu'
 import { MenuAction, MenuSeparator } from '@/components/shared/item-menu'
 import type { Asset, DownloadOption } from '@/types'
@@ -31,12 +32,13 @@ export function AssetMenuItems({
   onRename,
   onDelete,
 }: AssetMenuHandlers & { asset: Pick<Asset, 'id' | 'project_id'> }) {
+  const t = useT()
   return (
     <>
       {onShare && (
         <>
           <MenuAction icon={Share2} onSelect={onShare}>
-            Create Share Link
+            {t('projects.createShareLink')}
           </MenuAction>
           <MenuSeparator />
         </>
@@ -46,7 +48,7 @@ export function AssetMenuItems({
           <DownloadSubmenu load={loadDownloadOptions} onPick={onDownload} />
         ) : (
           <MenuAction icon={Download} onSelect={() => onDownload()} immediate>
-            Download
+            {t('common.download')}
           </MenuAction>
         ))}
       <MenuAction
@@ -58,17 +60,17 @@ export function AssetMenuItems({
           )
         }}
       >
-        Copy Asset URL
+        {t('projects.menu.copyAssetUrl')}
       </MenuAction>
       {(onRename || onDelete) && <MenuSeparator />}
       {onRename && (
         <MenuAction icon={Pencil} onSelect={onRename}>
-          Rename
+          {t('common.rename')}
         </MenuAction>
       )}
       {onDelete && (
         <MenuAction icon={Trash2} onSelect={onDelete} danger>
-          Delete
+          {t('common.delete')}
         </MenuAction>
       )}
     </>

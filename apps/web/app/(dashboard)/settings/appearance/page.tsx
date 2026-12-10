@@ -5,24 +5,27 @@ import { Monitor, Moon, Sun, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useThemeStore, type Theme } from '@/stores/theme-store'
 import { useBranding } from '@/components/shared/branding-provider'
+import { useLocale, useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
+import { LOCALES, LOCALE_NAMES } from '@/lib/i18n/locales'
 
-const themes: { value: Theme; label: string; description: string; icon: React.ElementType }[] = [
+const themes: { value: Theme; label: MessageKey; description: MessageKey; icon: React.ElementType }[] = [
   {
     value: 'dark',
-    label: 'Dark',
-    description: 'Dark background with light text',
+    label: 'appearance.theme.dark',
+    description: 'appearance.theme.darkDescription',
     icon: Moon,
   },
   {
     value: 'light',
-    label: 'Light',
-    description: 'Light background with dark text',
+    label: 'appearance.theme.light',
+    description: 'appearance.theme.lightDescription',
     icon: Sun,
   },
   {
     value: 'system',
-    label: 'System',
-    description: 'Follows your operating system preference',
+    label: 'appearance.theme.system',
+    description: 'appearance.theme.systemDescription',
     icon: Monitor,
   },
 ]
@@ -30,19 +33,21 @@ const themes: { value: Theme; label: string; description: string; icon: React.El
 export default function AppearancePage() {
   const { theme, setTheme } = useThemeStore()
   const { orgName } = useBranding()
+  const { locale, setLocale } = useLocale()
+  const translate = useT()
 
   return (
     <div className="p-6 max-w-2xl">
       <div className="mb-6">
-        <h2 className="text-lg font-semibold text-text-primary">Appearance</h2>
+        <h2 className="text-lg font-semibold text-text-primary">{translate('appearance.title')}</h2>
         <p className="text-sm text-text-tertiary mt-1">
-          Customize how {orgName} looks on your device.
+          {translate('appearance.subtitle', { orgName })}
         </p>
       </div>
 
       {/* Theme selector */}
       <div className="space-y-3">
-        <h3 className="text-sm font-medium text-text-primary">Theme</h3>
+        <h3 className="text-sm font-medium text-text-primary">{translate('appearance.theme')}</h3>
         <div className="grid grid-cols-3 gap-3">
           {themes.map((t) => {
             const Icon = t.icon
@@ -99,9 +104,9 @@ export default function AppearancePage() {
                 <div>
                   <div className="flex items-center justify-center gap-1.5">
                     <Icon className="h-4 w-4 text-text-secondary" />
-                    <span className="text-sm font-medium text-text-primary">{t.label}</span>
+                    <span className="text-sm font-medium text-text-primary">{translate(t.label)}</span>
                   </div>
-                  <p className="text-2xs text-text-tertiary mt-0.5">{t.description}</p>
+                  <p className="text-2xs text-text-tertiary mt-0.5">{translate(t.description)}</p>
                 </div>
 
                 {/* Active indicator */}
@@ -109,6 +114,46 @@ export default function AppearancePage() {
                   <div className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-accent-foreground">
                     <Check className="h-3 w-3" />
                   </div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Language selector */}
+      <div className="mt-8 space-y-3">
+        <div>
+          <h3 id="language-heading" className="text-sm font-medium text-text-primary">
+            {translate('appearance.language')}
+          </h3>
+          <p className="text-xs text-text-tertiary mt-0.5">
+            {translate('appearance.languageDescription', { orgName })}
+          </p>
+        </div>
+        <div role="radiogroup" aria-labelledby="language-heading" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {LOCALES.map((code) => {
+            const isActive = locale === code
+            return (
+              <button
+                key={code}
+                type="button"
+                role="radio"
+                aria-checked={isActive}
+                lang={code}
+                onClick={() => setLocale(code)}
+                className={cn(
+                  'flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-left text-sm font-medium transition-all',
+                  isActive
+                    ? 'border-accent bg-accent/5 text-text-primary ring-1 ring-accent/30'
+                    : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-tertiary hover:border-border-focus',
+                )}
+              >
+                <span>{LOCALE_NAMES[code]}</span>
+                {isActive && (
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-accent-foreground">
+                    <Check className="h-3 w-3" />
+                  </span>
                 )}
               </button>
             )

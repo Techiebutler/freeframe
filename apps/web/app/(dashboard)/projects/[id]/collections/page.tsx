@@ -19,6 +19,8 @@ import {
 import { cn, copyToClipboard } from "@/lib/utils";
 import { withBasePath } from "@/lib/base-path";
 import { api } from "@/lib/api";
+import { useT, useIntlLocale } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CollectionCard } from "@/components/projects/collection-card";
@@ -46,13 +48,19 @@ interface FilterRule {
   value: string;
 }
 
-const OPERATORS: { value: FilterOperator; label: string }[] = [
-  { value: "equals", label: "equals" },
-  { value: "contains", label: "contains" },
-  { value: "greater_than", label: "greater than" },
-  { value: "less_than", label: "less than" },
-  { value: "in", label: "in (comma-separated)" },
+const OPERATORS: { value: FilterOperator; labelKey: MessageKey }[] = [
+  { value: "equals", labelKey: "projects.collections.opEquals" },
+  { value: "contains", labelKey: "projects.collections.opContains" },
+  { value: "greater_than", labelKey: "projects.collections.opGreaterThan" },
+  { value: "less_than", labelKey: "projects.collections.opLessThan" },
+  { value: "in", labelKey: "projects.collections.opIn" },
 ];
+
+const PERMISSION_KEYS: Record<string, MessageKey> = {
+  view: "projects.collections.permissionView",
+  comment: "projects.collections.permissionComment",
+  approve: "projects.collections.permissionApprove",
+};
 
 function buildFilterJson(rules: FilterRule[]): Record<string, unknown> {
   if (rules.length === 0) return {};
@@ -75,11 +83,12 @@ function FilterRuleRow({
   onChange: (patch: Partial<FilterRule>) => void;
   onRemove: () => void;
 }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-2">
       <input
         type="text"
-        placeholder="field name"
+        placeholder={t("projects.collections.fieldNamePlaceholder")}
         value={rule.field}
         onChange={(e) => onChange({ field: e.target.value })}
         className="flex h-8 w-28 rounded-md border border-border bg-bg-secondary px-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-border-focus"
@@ -93,13 +102,13 @@ function FilterRuleRow({
       >
         {OPERATORS.map((op) => (
           <option key={op.value} value={op.value}>
-            {op.label}
+            {t(op.labelKey)}
           </option>
         ))}
       </select>
       <input
         type="text"
-        placeholder="value"
+        placeholder={t("projects.collections.valuePlaceholder")}
         value={rule.value}
         onChange={(e) => onChange({ value: e.target.value })}
         className="flex h-8 flex-1 rounded-md border border-border bg-bg-secondary px-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-border-focus"
@@ -108,7 +117,7 @@ function FilterRuleRow({
         type="button"
         onClick={onRemove}
         className="text-text-tertiary hover:text-status-error transition-colors"
-        aria-label="Remove rule"
+        aria-label={t("projects.collections.removeRule")}
       >
         <Trash2 className="h-4 w-4" />
       </button>
@@ -129,6 +138,8 @@ function CollectionShareDialog({
   open,
   onOpenChange,
 }: CollectionShareDialogProps) {
+  const t = useT();
+  const intlLocale = useIntlLocale();
   const [permission, setPermission] = React.useState<SharePermission>("view");
   const [expiresAt, setExpiresAt] = React.useState("");
   const [generating, setGenerating] = React.useState(false);
@@ -167,7 +178,7 @@ function CollectionShareDialog({
       setGeneratedUrl(url);
       setShares((prev) => [...prev, newShare]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate link");
+      setError(err instanceof Error ? err.message : t("projects.collections.generateFailed"));
     } finally {
       setGenerating(false);
     }
@@ -189,17 +200,17 @@ function CollectionShareDialog({
           </Dialog.Close>
 
           <Dialog.Title className="text-sm font-semibold text-text-primary">
-            Share collection
+            {t("projects.collections.shareTitle")}
           </Dialog.Title>
           <Dialog.Description className="mt-0.5 text-xs text-text-tertiary">
-            Generate a public link to share &quot;{collection.name}&quot;.
+            {t("projects.collections.shareDescription", { name: collection.name })}
           </Dialog.Description>
 
           <div className="mt-4 space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-text-secondary">
-                  Permission
+                  {t("projects.collections.permission")}
                 </label>
                 <select
                   value={permission}
@@ -208,14 +219,14 @@ function CollectionShareDialog({
                   }
                   className="flex h-9 rounded-md border border-border bg-bg-tertiary px-3 text-sm text-text-primary focus:outline-none focus:border-border-focus"
                 >
-                  <option value="view">View</option>
-                  <option value="comment">Comment</option>
-                  <option value="approve">Approve</option>
+                  <option value="view">{t("projects.collections.permissionViewLabel")}</option>
+                  <option value="comment">{t("projects.collections.permissionCommentLabel")}</option>
+                  <option value="approve">{t("projects.collections.permissionApproveLabel")}</option>
                 </select>
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-text-secondary">
-                  Expiry (optional)
+                  {t("projects.collections.expiryOptional")}
                 </label>
                 <input
                   type="datetime-local"
@@ -235,7 +246,7 @@ function CollectionShareDialog({
               className="w-full"
             >
               <Share2 className="h-4 w-4" />
-              Generate link
+              {t("projects.collections.generateLink")}
             </Button>
 
             {generatedUrl && (
@@ -252,7 +263,7 @@ function CollectionShareDialog({
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copied ? "Copied!" : "Copy"}
+                  {copied ? t("projects.collections.copiedExclaim") : t("common.copy")}
                 </button>
               </div>
             )}
@@ -261,12 +272,12 @@ function CollectionShareDialog({
             {(loadingShares || shares.length > 0) && (
               <div className="space-y-2 pt-1">
                 <p className="text-xs font-medium text-text-secondary">
-                  Existing links
+                  {t("projects.collections.existingLinks")}
                 </p>
                 {loadingShares ? (
                   <div className="flex items-center gap-2 py-2">
                     <Loader2 className="h-4 w-4 animate-spin text-text-tertiary" />
-                    <span className="text-xs text-text-tertiary">Loading…</span>
+                    <span className="text-xs text-text-tertiary">{t("common.loading")}</span>
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-36 overflow-y-auto">
@@ -279,21 +290,22 @@ function CollectionShareDialog({
                         >
                           <div className="flex-1 min-w-0">
                             <span className="font-medium text-text-primary capitalize">
-                              {share.permission}
+                              {PERMISSION_KEYS[share.permission] ? t(PERMISSION_KEYS[share.permission]) : share.permission}
                             </span>
                             {share.expires_at && (
                               <span className="ml-2 text-text-tertiary">
-                                expires{" "}
-                                {new Date(
-                                  share.expires_at,
-                                ).toLocaleDateString()}
+                                {t("projects.collections.expires", {
+                                  date: new Date(
+                                    share.expires_at,
+                                  ).toLocaleDateString(intlLocale),
+                                })}
                               </span>
                             )}
                           </div>
                           <button
                             onClick={() => handleCopy(url)}
                             className="text-text-tertiary hover:text-text-primary transition-colors shrink-0"
-                            title="Copy link"
+                            title={t("projects.collections.copyLink")}
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </button>
@@ -314,6 +326,7 @@ function CollectionShareDialog({
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function CollectionsPage() {
+  const t = useT();
   const params = useParams();
   const projectId = params.id as string;
 
@@ -365,7 +378,7 @@ export default function CollectionsPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setFormError("Collection name is required.");
+      setFormError(t("projects.collections.nameRequired"));
       return;
     }
 
@@ -383,7 +396,7 @@ export default function CollectionsPage() {
       resetForm();
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : "Failed to create collection",
+        err instanceof Error ? err.message : t("projects.collections.createFailed"),
       );
     } finally {
       setIsCreating(false);
@@ -398,7 +411,7 @@ export default function CollectionsPage() {
           href="/projects"
           className="hover:text-text-primary transition-colors"
         >
-          Projects
+          {t("projects.title")}
         </Link>
         <ChevronRight className="h-3 w-3" />
         <Link
@@ -408,19 +421,18 @@ export default function CollectionsPage() {
           {project?.name ?? "..."}
         </Link>
         <ChevronRight className="h-3 w-3" />
-        <span className="text-text-secondary">Collections</span>
+        <span className="text-text-secondary">{t("projects.collections.title")}</span>
       </nav>
 
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-semibold text-text-primary">
-            Collections
+            {t("projects.collections.title")}
           </h1>
           {collections && (
             <p className="mt-0.5 text-sm text-text-secondary">
-              {collections.length} collection
-              {collections.length !== 1 ? "s" : ""}
+              {t("projects.collections.count", { count: collections.length })}
             </p>
           )}
         </div>
@@ -435,7 +447,7 @@ export default function CollectionsPage() {
           <Dialog.Trigger asChild>
             <Button size="sm">
               <Plus className="h-4 w-4" />
-              New Collection
+              {t("projects.collections.newCollection")}
             </Button>
           </Dialog.Trigger>
 
@@ -447,17 +459,16 @@ export default function CollectionsPage() {
               </Dialog.Close>
 
               <Dialog.Title className="text-base font-semibold text-text-primary">
-                New Collection
+                {t("projects.collections.newCollection")}
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-sm text-text-secondary">
-                Smart collections automatically group assets based on metadata
-                filter rules.
+                {t("projects.collections.createDescription")}
               </Dialog.Description>
 
               <form onSubmit={handleCreate} className="mt-5 space-y-4">
                 <Input
-                  label="Collection name"
-                  placeholder="e.g. Approved Videos"
+                  label={t("projects.collections.nameLabel")}
+                  placeholder={t("projects.collections.namePlaceholder")}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
@@ -465,11 +476,11 @@ export default function CollectionsPage() {
 
                 <div className="flex flex-col gap-1.5">
                   <label className="text-sm font-medium text-text-secondary">
-                    Description
+                    {t("projects.create.descriptionLabel")}
                   </label>
                   <textarea
                     rows={2}
-                    placeholder="Optional description..."
+                    placeholder={t("projects.create.descriptionPlaceholder")}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     className="flex w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary resize-none focus:outline-none focus:border-border-focus focus:ring-1 focus:ring-border-focus"
@@ -480,7 +491,7 @@ export default function CollectionsPage() {
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
                     <label className="text-sm font-medium text-text-secondary">
-                      Filter rules
+                      {t("projects.collections.filterRules")}
                     </label>
                     <button
                       type="button"
@@ -488,13 +499,13 @@ export default function CollectionsPage() {
                       className="flex items-center gap-1 text-xs text-accent hover:text-accent-hover transition-colors"
                     >
                       <Plus className="h-3 w-3" />
-                      Add rule
+                      {t("projects.collections.addRule")}
                     </button>
                   </div>
 
                   {rules.length === 0 ? (
                     <p className="text-xs text-text-tertiary">
-                      No filter rules — collection will include all assets.
+                      {t("projects.collections.noRules")}
                     </p>
                   ) : (
                     <div className="space-y-2">
@@ -517,11 +528,11 @@ export default function CollectionsPage() {
                 <div className="flex justify-end gap-2 pt-2">
                   <Dialog.Close asChild>
                     <Button type="button" variant="secondary" size="sm">
-                      Cancel
+                      {t("common.cancel")}
                     </Button>
                   </Dialog.Close>
                   <Button type="submit" size="sm" loading={isCreating}>
-                    Create collection
+                    {t("projects.collections.submit")}
                   </Button>
                 </div>
               </form>
@@ -544,10 +555,10 @@ export default function CollectionsPage() {
         <div className="rounded-lg border border-border bg-bg-secondary">
           <EmptyState
             icon={Filter}
-            title="No collections yet"
-            description="Create a smart collection to automatically group assets by metadata rules."
+            title={t("projects.collections.emptyTitle")}
+            description={t("projects.collections.emptyDescription")}
             action={{
-              label: "New Collection",
+              label: t("projects.collections.newCollection"),
               onClick: () => setDialogOpen(true),
             }}
           />
@@ -567,7 +578,7 @@ export default function CollectionsPage() {
                   "absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-bg-secondary text-text-tertiary",
                   "opacity-0 group-hover/card:opacity-100 hover:text-text-primary hover:bg-bg-hover transition-all",
                 )}
-                title="Share collection"
+                title={t("projects.collections.shareTitle")}
               >
                 <Share2 className="h-3.5 w-3.5" />
               </button>

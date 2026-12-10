@@ -5,6 +5,7 @@ import useSWR from 'swr'
 import { Folder, Film, Music, Image as ImageIcon, Images, MoreHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
+import { useT } from '@/lib/i18n/use-t'
 import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
 import { useFolderMenu } from './menus/folder-menu'
 import type { Folder as FolderType, AssetResponse } from '@/types'
@@ -124,6 +125,7 @@ export function FolderCard({
   fileDragActive,
   className,
 }: FolderCardProps) {
+  const t = useT()
   const [isDragOver, setIsDragOver] = useState(false)
   const { items: menuItems, dialogs: menuDialogs } = useFolderMenu(folder, {
     onShare,
@@ -267,7 +269,7 @@ export function FolderCard({
             {menuItems && (
               <DotsMenu items={menuItems}>
                 <button
-                  aria-label={`${folder.name} menu`}
+                  aria-label={t('projects.itemMenu', { name: folder.name })}
                   className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 flex items-center justify-center h-6 w-6 rounded hover:bg-bg-hover transition-opacity shrink-0"
                   // Opening the menu is not a click on the folder.
                   onClick={(e) => e.stopPropagation()}
@@ -278,7 +280,7 @@ export function FolderCard({
             )}
           </div>
           <p className="text-xs text-text-tertiary mt-0.5">
-            {folder.item_count} {folder.item_count === 1 ? 'Item' : 'Items'}
+            {t('projects.folderCard.itemCount', { count: folder.item_count })}
           </p>
         </div>
       </div>

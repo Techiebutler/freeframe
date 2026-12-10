@@ -13,6 +13,7 @@ import React, {
 import { api } from "@/lib/api";
 import { readGuestIdentity, shareRequest } from "@/lib/share-request";
 import { useReviewStore } from "@/stores/review-store";
+import { useT } from "@/lib/i18n/use-t";
 import type { AssetResponse, AssetVersion, Comment } from "@/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -77,6 +78,12 @@ export function ReviewProvider({
   const [error, setError] = useState<string | null>(null);
   const pauseHandlerRef = useRef<(() => void) | null>(null);
   const togglePlayHandlerRef = useRef<(() => void) | null>(null);
+  // Read inside the fetch callbacks, so a language switch does not refetch.
+  const translator = useT();
+  const tRef = useRef(translator);
+  useEffect(() => {
+    tRef.current = translator;
+  }, [translator]);
 
   const { setCurrentAsset, setCurrentVersion, setPlayheadTime, currentVersion } =
     useReviewStore();
@@ -122,7 +129,7 @@ export function ReviewProvider({
         // Build pseudo asset from available data
         data = {
           id: assetId,
-          name: streamData?.name || "Asset",
+          name: streamData?.name || tRef.current("review.assetFallbackName"),
           description: null,
           asset_type: streamData?.asset_type || "image",
           status: "in_review",
@@ -216,7 +223,7 @@ export function ReviewProvider({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : "Failed to load asset");
+      setError(err instanceof Error ? err.message : tRef.current("review.failedToLoadAsset"));
     }
   }, [assetId, shareToken, shareSessionParam, setCurrentAsset, setCurrentVersion]);
 
@@ -332,7 +339,7 @@ export function ReviewProvider({
         } catch (err) {
           const failure = err as { status?: unknown; detail?: unknown } | null;
           if (typeof failure?.status === "number" && typeof failure.detail !== "string") {
-            throw Object.assign(new Error("Failed to post comment"), { status: failure.status });
+            throw Object.assign(new Error(tRef.current("review.failedToPostComment")), { status: failure.status });
           }
           throw err;
         }

@@ -7,6 +7,7 @@ import { setTokens } from '@/lib/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useT, type TFunction } from '@/lib/i18n/use-t'
 import type { AuthTokens, OrgRole } from '@/types'
 
 interface InviteDetails {
@@ -27,20 +28,21 @@ interface FormErrors {
   general?: string
 }
 
-function validate(name: string, password: string, confirmPassword: string): FormErrors {
+function validate(name: string, password: string, confirmPassword: string, t: TFunction): FormErrors {
   const errors: FormErrors = {}
-  if (!name.trim()) errors.name = 'Name is required'
+  if (!name.trim()) errors.name = t('auth.nameRequired')
   if (!password) {
-    errors.password = 'Password is required'
+    errors.password = t('auth.passwordRequired')
   } else if (password.length < 8) {
-    errors.password = 'Password must be at least 8 characters'
+    errors.password = t('auth.passwordTooShort')
   }
-  if (password !== confirmPassword) errors.confirmPassword = 'Passwords do not match'
+  if (password !== confirmPassword) errors.confirmPassword = t('auth.passwordsMismatch')
   return errors
 }
 
 export function InviteAccept({ token }: InviteAcceptProps) {
   const router = useRouter()
+  const t = useT()
   const [invite, setInvite] = useState<InviteDetails | null>(null)
   const [inviteError, setInviteError] = useState<string | null>(null)
   const [inviteLoading, setInviteLoading] = useState(true)
@@ -58,20 +60,20 @@ export function InviteAccept({ token }: InviteAcceptProps) {
         setInvite(data)
       } catch (err) {
         if (err instanceof ApiError) {
-          setInviteError(err.status === 404 ? 'This invite link is invalid or has expired.' : err.detail)
+          setInviteError(err.status === 404 ? t('auth.invite.invalidLink') : err.detail)
         } else {
-          setInviteError('Failed to load invite details.')
+          setInviteError(t('auth.invite.loadFailed'))
         }
       } finally {
         setInviteLoading(false)
       }
     }
     fetchInvite()
-  }, [token])
+  }, [token, t])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const validation = validate(name, password, confirmPassword)
+    const validation = validate(name, password, confirmPassword, t)
     if (Object.keys(validation).length > 0) {
       setErrors(validation)
       return
@@ -92,7 +94,7 @@ export function InviteAccept({ token }: InviteAcceptProps) {
       if (err instanceof ApiError) {
         setErrors({ general: err.detail })
       } else {
-        setErrors({ general: 'Something went wrong. Please try again.' })
+        setErrors({ general: t('common.somethingWentWrong') })
       }
     } finally {
       setSubmitting(false)
@@ -115,7 +117,7 @@ export function InviteAccept({ token }: InviteAcceptProps) {
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </div>
-        <h2 className="text-lg font-semibold text-text-primary mb-2">Invalid invite</h2>
+        <h2 className="text-lg font-semibold text-text-primary mb-2">{t('auth.invite.invalidTitle')}</h2>
         <p className="text-sm text-text-secondary">{inviteError}</p>
       </div>
     )
@@ -126,19 +128,21 @@ export function InviteAccept({ token }: InviteAcceptProps) {
       {/* Invite card */}
       {invite && (
         <div className="mb-8 rounded-lg border border-border bg-bg-secondary p-4">
-          <p className="text-xs text-text-tertiary uppercase tracking-wider mb-2">You&apos;ve been invited to</p>
+          <p className="text-xs text-text-tertiary uppercase tracking-wider mb-2">{t('auth.invite.invitedTo')}</p>
           <p className="text-base font-semibold text-text-primary mb-1">{invite.org_name}</p>
           <p className="text-sm text-text-secondary">
-            Invited by <span className="text-text-primary">{invite.inviter_name}</span>{' '}
-            as <span className="capitalize text-text-primary">{invite.role}</span>
+            {t.rich('auth.invite.invitedBy', {
+              inviter: <span key="inviter" className="text-text-primary">{invite.inviter_name}</span>,
+              role: <span key="role" className="capitalize text-text-primary">{t(`auth.invite.role.${invite.role}`)}</span>,
+            })}
           </p>
           <p className="text-sm text-text-tertiary mt-1">{invite.email}</p>
         </div>
       )}
 
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-text-primary mb-1">Accept invite</h1>
-        <p className="text-sm text-text-secondary">Set up your account to get started.</p>
+        <h1 className="text-xl font-semibold text-text-primary mb-1">{t('auth.invite.title')}</h1>
+        <p className="text-sm text-text-secondary">{t('auth.invite.subtitle')}</p>
       </div>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -149,7 +153,7 @@ export function InviteAccept({ token }: InviteAcceptProps) {
         )}
 
         <Input
-          label="Full name"
+          label={t('auth.fullNameLabel')}
           type="text"
           placeholder="Alex Johnson"
           autoComplete="name"
@@ -159,9 +163,9 @@ export function InviteAccept({ token }: InviteAcceptProps) {
         />
 
         <Input
-          label="Password"
+          label={t('auth.passwordLabel')}
           type="password"
-          placeholder="Min. 8 characters"
+          placeholder={t('auth.passwordMinPlaceholder')}
           autoComplete="new-password"
           value={password}
           onChange={(e) => { setPassword(e.target.value); setErrors((p) => ({ ...p, password: undefined })) }}
@@ -169,9 +173,9 @@ export function InviteAccept({ token }: InviteAcceptProps) {
         />
 
         <Input
-          label="Confirm password"
+          label={t('auth.confirmPasswordLabel')}
           type="password"
-          placeholder="Repeat password"
+          placeholder={t('auth.confirmPasswordPlaceholder')}
           autoComplete="new-password"
           value={confirmPassword}
           onChange={(e) => { setConfirmPassword(e.target.value); setErrors((p) => ({ ...p, confirmPassword: undefined })) }}
@@ -179,7 +183,7 @@ export function InviteAccept({ token }: InviteAcceptProps) {
         />
 
         <Button type="submit" size="lg" loading={submitting} className="mt-2 w-full">
-          Create account &amp; join
+          {t('auth.invite.submit')}
         </Button>
       </form>
     </div>

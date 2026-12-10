@@ -24,6 +24,8 @@ import {
 import { cn, formatRelativeTime, formatBytes } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { withBasePath } from "@/lib/base-path";
+import { useT } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import { effectiveProjectRole } from "@/lib/project-role";
 import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/shared/avatar";
@@ -66,7 +68,15 @@ import type {
   ShareLink,
 } from "@/types";
 
+const ASSET_TYPE_KEYS: Record<string, MessageKey> = {
+  video: "projects.assetType.video",
+  audio: "projects.assetType.audio",
+  image: "projects.assetType.image",
+  image_carousel: "projects.assetType.imageCarousel",
+};
+
 export default function ProjectDetailPage() {
+  const t = useT();
   const params = useParams();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -362,7 +372,7 @@ export default function ProjectDetailPage() {
       setShareDialogPreselect({
         type: "folder",
         id: folderIds[0],
-        name: folder?.name || "Shared Folder",
+        name: folder?.name || t("projects.detail.sharedFolder"),
       });
       setShareDialogPreselectedItems([]);
     } else if (assetIds.length === 1 && folderIds.length === 0) {
@@ -370,7 +380,7 @@ export default function ProjectDetailPage() {
       setShareDialogPreselect({
         type: "asset",
         id: assetIds[0],
-        name: asset?.name || "Shared Asset",
+        name: asset?.name || t("projects.detail.sharedAsset"),
       });
       setShareDialogPreselectedItems([]);
     } else if (assetIds.length > 0 || folderIds.length > 0) {
@@ -434,12 +444,12 @@ export default function ProjectDetailPage() {
         { projectId, projectName: project?.name, folderId },
         owner,
       ).then((outcome) => {
-        if (outcome.kind === "signed-out") toast.error("Sign in to upload");
+        if (outcome.kind === "signed-out") toast.error(t("projects.detail.signInToUpload"));
         if (outcome.kind === "account-changed")
-          toast.error("Another account signed in, so nothing was uploaded");
+          toast.error(t("projects.detail.accountChanged"));
       });
     },
-    [projectId, project?.name, toast],
+    [projectId, project?.name, toast, t],
   );
 
   // Drops made while the role is still loading, each with the project it was
@@ -474,11 +484,11 @@ export default function ProjectDetailPage() {
     heldDrops.current = [];
     if (held.length === 0) return;
     if (dropRole === "refuse") {
-      toast.error("You don't have permission to upload to this project");
+      toast.error(t("projects.detail.noUploadPermission"));
       return;
     }
     for (const d of held) queueDrop(d.folderId, d.dropped, d.owner);
-  }, [dropRole, projectId, queueDrop, toast]);
+  }, [dropRole, projectId, queueDrop, toast, t]);
 
   const {
     regionRef: dropRegion,
@@ -526,7 +536,7 @@ export default function ProjectDetailPage() {
         <div className="p-3 space-y-0.5">
           <div className="flex items-center justify-between px-2 mb-1">
             <span className="text-2xs font-semibold text-text-tertiary uppercase tracking-wider">
-              Assets
+              {t("projects.detail.assets")}
             </span>
             {canCreateFolder && (
               <button
@@ -535,7 +545,7 @@ export default function ProjectDetailPage() {
                   setFolderDialogParentId(currentFolderId);
                   setFolderDialogOpen(true);
                 }}
-                title="New folder"
+                title={t("projects.detail.newFolderTitle")}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -545,7 +555,7 @@ export default function ProjectDetailPage() {
           {/* Project folder tree */}
           <FolderTree
             tree={tree}
-            projectName={project?.name || "Project"}
+            projectName={project?.name || t("projects.project")}
             currentFolderId={currentFolderId}
             showTrash={showTrash}
             onSelectFolder={handleSelectFolder}
@@ -567,7 +577,7 @@ export default function ProjectDetailPage() {
               try {
                 await renameFolder(id, name);
               } catch (err) {
-                reportRefusal(err, "Could not rename the folder");
+                reportRefusal(err, t("projects.detail.renameFolderFailed"));
               }
               mutateSubfolders();
             }}
@@ -589,7 +599,7 @@ export default function ProjectDetailPage() {
               try {
                 await bulkMove(assetIds, folderIds, targetFolderId);
               } catch (err) {
-                reportRefusal(err, "Could not move the items");
+                reportRefusal(err, t("projects.detail.moveItemsFailed"));
               }
               mutateAssets();
               mutateSubfolders();
@@ -604,7 +614,7 @@ export default function ProjectDetailPage() {
               className="text-2xs font-semibold text-text-tertiary uppercase tracking-wider cursor-pointer"
               onClick={() => setShareLinksExpanded(!shareLinksExpanded)}
             >
-              Share Links
+              {t("projects.detail.shareLinks")}
             </span>
             <div className="flex items-center gap-1">
               <button
@@ -615,7 +625,7 @@ export default function ProjectDetailPage() {
                   openShareDialog([], []);
                 }}
                 className="text-text-tertiary hover:text-text-primary transition-colors"
-                title="Create share link"
+                title={t("projects.detail.createShareLinkTitle")}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -650,7 +660,7 @@ export default function ProjectDetailPage() {
                 )}
               >
                 <LinkIcon className="h-4 w-4" />
-                <span>All Share Links ({shareLinks.length})</span>
+                <span>{t("projects.detail.allShareLinks", { count: shareLinks.length })}</span>
               </button>
               {shareLinks.map((link) => {
                 const linkMenu = (
@@ -686,7 +696,7 @@ export default function ProjectDetailPage() {
                   </span>
                   <DotsMenu items={linkMenu}>
                     <button
-                      aria-label={`${link.title || link.target_name} menu`}
+                      aria-label={t("projects.itemMenu", { name: link.title || link.target_name })}
                       className="h-5 w-5 flex items-center justify-center rounded text-text-tertiary hover:text-text-primary opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 transition-opacity shrink-0"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -751,10 +761,10 @@ export default function ProjectDetailPage() {
           ) : showTrash ? (
             <div className="flex-1 overflow-y-auto">
               <h2 className="text-sm font-medium text-text-primary mb-3">
-                Recently Deleted
+                {t("projects.recentlyDeleted")}
               </h2>
               {trash.folders.length === 0 && trash.assets.length === 0 ? (
-                <p className="text-xs text-text-tertiary">No deleted items</p>
+                <p className="text-xs text-text-tertiary">{t("projects.detail.noDeletedItems")}</p>
               ) : (
                 <div className="space-y-1">
                   {trash.folders.map((item) => (
@@ -768,7 +778,7 @@ export default function ProjectDetailPage() {
                           {item.name}
                         </span>
                         <span className="text-xs text-text-tertiary">
-                          Folder
+                          {t("projects.detail.folder")}
                         </span>
                       </div>
                       <button
@@ -777,14 +787,14 @@ export default function ProjectDetailPage() {
                           try {
                             await restoreFolder(item.id);
                           } catch (err) {
-                            reportRefusal(err, "Could not restore the folder");
+                            reportRefusal(err, t("projects.detail.restoreFolderFailed"));
                           }
                           mutateTrash();
                           mutateAssets();
                           mutateSubfolders();
                         }}
                       >
-                        Restore
+                        {t("projects.detail.restore")}
                       </button>
                     </div>
                   ))}
@@ -798,7 +808,7 @@ export default function ProjectDetailPage() {
                           {item.name}
                         </span>
                         <span className="text-xs text-text-tertiary capitalize">
-                          {item.type}
+                          {ASSET_TYPE_KEYS[item.type] ? t(ASSET_TYPE_KEYS[item.type]) : item.type}
                         </span>
                       </div>
                       <button
@@ -807,14 +817,14 @@ export default function ProjectDetailPage() {
                           try {
                             await restoreAsset(item.id);
                           } catch (err) {
-                            reportRefusal(err, "Could not restore the asset");
+                            reportRefusal(err, t("projects.detail.restoreAssetFailed"));
                           }
                           mutateTrash();
                           mutateAssets();
                           mutateSubfolders();
                         }}
                       >
-                        Restore
+                        {t("projects.detail.restore")}
                       </button>
                     </div>
                   ))}
@@ -827,7 +837,7 @@ export default function ProjectDetailPage() {
               folders={subfolders ?? []}
               currentFolderId={currentFolderId}
               projectId={projectId}
-              projectName={project?.name ?? 'Project'}
+              projectName={project?.name ?? t("projects.project")}
               folderTree={tree ?? []}
               isLoading={loadingAssets}
               assignees={assigneesMap}
@@ -854,7 +864,7 @@ export default function ProjectDetailPage() {
                 try {
                   await renameFolder(id, name);
                 } catch (err) {
-                  reportRefusal(err, "Could not rename the folder");
+                  reportRefusal(err, t("projects.detail.renameFolderFailed"));
                 }
                 mutateSubfolders();
               }}
@@ -881,7 +891,7 @@ export default function ProjectDetailPage() {
                 try {
                   await bulkMove(assetIds, folderIds, targetFolderId);
                 } catch (err) {
-                  reportRefusal(err, "Could not move the items");
+                  reportRefusal(err, t("projects.detail.moveItemsFailed"));
                 }
                 mutateAssets();
                 mutateSubfolders();
@@ -911,7 +921,7 @@ export default function ProjectDetailPage() {
                 try {
                   await bulkMove(assetIds, folderIds, targetFolderId);
                 } catch (err) {
-                  reportRefusal(err, "Could not move the items");
+                  reportRefusal(err, t("projects.detail.moveItemsFailed"));
                 }
                 mutateAssets();
                 mutateSubfolders();
@@ -956,8 +966,8 @@ export default function ProjectDetailPage() {
                       <Button variant="secondary" size="sm" asChild>
                         <Link
                           href={`/settings/projects/${projectId}?tab=people`}
-                          aria-label="Members"
-                          title="Members"
+                          aria-label={t("projects.detail.members")}
+                          title={t("projects.detail.members")}
                         >
                           <Users className="h-4 w-4" />
                         </Link>
@@ -965,8 +975,8 @@ export default function ProjectDetailPage() {
                       <Button variant="secondary" size="sm" asChild>
                         <Link
                           href={`/settings/projects/${projectId}`}
-                          aria-label="Project settings"
-                          title="Project settings"
+                          aria-label={t("projects.detail.projectSettings")}
+                          title={t("projects.detail.projectSettings")}
                         >
                           <Settings className="h-4 w-4" />
                         </Link>
@@ -980,7 +990,7 @@ export default function ProjectDetailPage() {
                       onClick={() => openShareDialog([], [])}
                     >
                       <Share2 className="h-4 w-4" />
-                      Share
+                      {t("projects.share")}
                     </Button>
                   )}
                   {canCreateFolder && (
@@ -992,7 +1002,7 @@ export default function ProjectDetailPage() {
                       }}
                     >
                       <FolderPlus className="h-4 w-4" />
-                      New Folder
+                      {t("projects.detail.newFolder")}
                     </button>
                   )}
                   {canUpload && (
@@ -1003,7 +1013,7 @@ export default function ProjectDetailPage() {
                       trigger={
                         <Button size="sm">
                           <Upload className="h-4 w-4" />
-                          Upload
+                          {t("common.upload")}
                           <ChevronDown className="h-3.5 w-3.5" />
                         </Button>
                       }
@@ -1021,7 +1031,7 @@ export default function ProjectDetailPage() {
         // marking would stick and the drop would never arrive.
         <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-accent bg-accent/10">
           <span className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground shadow-lg">
-            Drop to upload
+            {t("projects.detail.dropToUpload")}
           </span>
         </div>
       )}
@@ -1058,7 +1068,7 @@ export default function ProjectDetailPage() {
                   )}
                 >
                   <MessageSquare className="h-4 w-4" />
-                  Comments
+                  {t("projects.detail.comments")}
                 </button>
                 <button
                   onClick={() => setRightTab("fields")}
@@ -1069,7 +1079,7 @@ export default function ProjectDetailPage() {
                       : "border-transparent text-text-tertiary hover:text-text-secondary",
                   )}
                 >
-                  Fields
+                  {t("projects.detail.fields")}
                 </button>
                 {selectedAsset && (
                   <button
@@ -1118,11 +1128,10 @@ export default function ProjectDetailPage() {
                             <MessageSquare className="h-6 w-6 text-text-tertiary/50" />
                           </div>
                           <p className="text-sm text-text-secondary">
-                            No comments yet
+                            {t("projects.detail.noComments")}
                           </p>
                           <p className="text-xs text-text-tertiary mt-1">
-                            Double-click the asset to open the viewer and leave
-                            comments.
+                            {t("projects.detail.noCommentsHint")}
                           </p>
                         </div>
                       </div>
@@ -1133,7 +1142,7 @@ export default function ProjectDetailPage() {
                         href={`/projects/${projectId}/assets/${selectedAsset.id}`}
                       >
                         <div className="rounded-lg border border-border bg-bg-tertiary px-3 py-2 text-sm text-text-tertiary cursor-pointer hover:border-border-focus transition-colors text-center">
-                          Open in viewer to comment
+                          {t("projects.detail.openInViewerToComment")}
                         </div>
                       </Link>
                     </div>
@@ -1163,23 +1172,23 @@ export default function ProjectDetailPage() {
 
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-text-tertiary">Type</span>
+                        <span className="text-xs text-text-tertiary">{t("projects.sort.type")}</span>
                         <span className="text-xs text-text-primary capitalize">
-                          {selectedAsset.asset_type.replace("_", " ")}
+                          {ASSET_TYPE_KEYS[selectedAsset.asset_type] ? t(ASSET_TYPE_KEYS[selectedAsset.asset_type]) : selectedAsset.asset_type.replace("_", " ")}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-text-tertiary">
-                          Uploaded
+                          {t("projects.detail.uploaded")}
                         </span>
                         <span className="text-xs text-text-primary">
-                          {formatRelativeTime(selectedAsset.created_at)}
+                          {formatRelativeTime(selectedAsset.created_at, t.locale)}
                         </span>
                       </div>
                       {authorNames[selectedAsset.created_by] && (
                         <div className="flex items-center justify-between">
                           <span className="text-xs text-text-tertiary">
-                            Uploaded by
+                            {t("projects.detail.uploadedBy")}
                           </span>
                           <span className="text-xs text-text-primary">
                             {authorNames[selectedAsset.created_by]}
@@ -1189,7 +1198,7 @@ export default function ProjectDetailPage() {
                       {fileSizes[selectedAsset.id] != null && (
                         <div className="flex items-center justify-between">
                           <span className="text-xs text-text-tertiary">
-                            File size
+                            {t("projects.detail.fileSize")}
                           </span>
                           <span className="text-xs text-text-primary">
                             {formatBytes(fileSizes[selectedAsset.id])}
@@ -1199,7 +1208,7 @@ export default function ProjectDetailPage() {
                       {selectedAsset.latest_version && (
                         <div className="flex items-center justify-between">
                           <span className="text-xs text-text-tertiary">
-                            Version
+                            {t("projects.detail.version")}
                           </span>
                           <span className="text-xs text-text-primary">
                             v{selectedAsset.latest_version.version_number}
@@ -1210,7 +1219,7 @@ export default function ProjectDetailPage() {
                         assigneesMap[selectedAsset.assignee_id] && (
                           <div className="flex items-center justify-between">
                             <span className="text-xs text-text-tertiary">
-                              Assignee
+                              {t("projects.metadata.assignee")}
                             </span>
                             <div className="flex items-center gap-1.5">
                               <Avatar
@@ -1233,7 +1242,7 @@ export default function ProjectDetailPage() {
                         <Link
                           href={`/projects/${projectId}/assets/${selectedAsset.id}`}
                         >
-                          Open in Player
+                          {t("projects.detail.openInPlayer")}
                         </Link>
                       </Button>
                       <Button
@@ -1249,7 +1258,7 @@ export default function ProjectDetailPage() {
                           setShareDialogOpen(true);
                         }}
                       >
-                        <LinkIcon className="h-3.5 w-3.5" /> Share
+                        <LinkIcon className="h-3.5 w-3.5" /> {t("projects.share")}
                       </Button>
                       <DownloadMenu
                         load={() => fetchAssetDownloadOptions(selectedAsset.id)}
@@ -1262,7 +1271,7 @@ export default function ProjectDetailPage() {
                         }}
                       >
                         <Button variant="secondary" size="sm" className="gap-1">
-                          <Download className="h-3.5 w-3.5" /> Download
+                          <Download className="h-3.5 w-3.5" /> {t("common.download")}
                           <ChevronDown className="h-3 w-3 opacity-60" />
                         </Button>
                       </DownloadMenu>
@@ -1277,7 +1286,7 @@ export default function ProjectDetailPage() {
                       <MessageSquare className="h-8 w-8 text-text-tertiary/50" />
                     </div>
                     <p className="text-sm text-text-secondary">
-                      Select an asset to view comments
+                      {t("projects.detail.selectAssetForComments")}
                     </p>
                   </div>
                 </div>
@@ -1291,14 +1300,14 @@ export default function ProjectDetailPage() {
       <NameDialog
         open={folderDialogOpen}
         onOpenChange={setFolderDialogOpen}
-        title="New Folder"
-        placeholder="Folder name"
-        submitLabel="Create"
+        title={t("projects.detail.newFolder")}
+        placeholder={t("projects.folderName")}
+        submitLabel={t("common.create")}
         onSubmit={async (name) => {
           try {
             await createFolder(name, folderDialogParentId);
           } catch (err) {
-            reportRefusal(err, "Could not create the folder");
+            reportRefusal(err, t("projects.detail.createFolderFailed"));
           }
           mutateAssets();
           mutateSubfolders();
@@ -1337,9 +1346,9 @@ export default function ProjectDetailPage() {
         onOpenChange={(open) => {
           if (!open) setPendingBulkDelete(null);
         }}
-        title={`Delete ${(pendingBulkDelete?.assetIds.length ?? 0) + (pendingBulkDelete?.folderIds.length ?? 0)} item${(pendingBulkDelete?.assetIds.length ?? 0) + (pendingBulkDelete?.folderIds.length ?? 0) !== 1 ? "s" : ""}?`}
-        description="This will move the selected items to the trash. You can restore them later from Recently Deleted."
-        confirmLabel="Delete"
+        title={t("projects.detail.bulkDeleteTitle", { count: (pendingBulkDelete?.assetIds.length ?? 0) + (pendingBulkDelete?.folderIds.length ?? 0) })}
+        description={t("projects.detail.bulkDeleteDescription")}
+        confirmLabel={t("common.delete")}
         variant="danger"
         onConfirm={async () => {
           if (!pendingBulkDelete) return;
@@ -1357,10 +1366,10 @@ export default function ProjectDetailPage() {
       <NameDialog
         open={assetToRename !== null}
         onOpenChange={(open) => { if (!open) setAssetToRename(null); }}
-        title="Rename asset"
+        title={t("projects.detail.renameAsset")}
         defaultValue={assetToRename?.name ?? ""}
-        placeholder="Asset name..."
-        submitLabel="Rename"
+        placeholder={t("projects.detail.assetNamePlaceholder")}
+        submitLabel={t("common.rename")}
         onSubmit={async (name) => {
           if (!assetToRename) return;
           try {
@@ -1375,9 +1384,9 @@ export default function ProjectDetailPage() {
       <ConfirmDialog
         open={assetToDelete !== null}
         onOpenChange={(open) => { if (!open) setAssetToDelete(null); }}
-        title={`Delete "${assetToDelete?.name}"?`}
-        description="This will move the asset to the trash. You can restore it later from Recently Deleted."
-        confirmLabel="Delete"
+        title={t("projects.menu.deleteFolderTitle", { name: assetToDelete?.name ?? "" })}
+        description={t("projects.detail.deleteAssetDescription")}
+        confirmLabel={t("common.delete")}
         variant="danger"
         onConfirm={async () => {
           if (!assetToDelete) return;

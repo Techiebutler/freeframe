@@ -5,6 +5,7 @@ import { FolderPlus, Pencil, Share2, Trash2 } from 'lucide-react'
 import { MenuAction, MenuSeparator } from '@/components/shared/item-menu'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { NameDialog } from '../name-dialog'
+import { useT } from '@/lib/i18n/use-t'
 import type { Folder } from '@/types'
 
 export interface FolderMenuHandlers {
@@ -24,29 +25,30 @@ function hasAny(handlers: { [K in keyof FolderMenuHandlers]?: unknown }) {
  * when its action is, so share mode can leave them all out. Null when none is.
  */
 export function FolderMenuItems(handlers: FolderMenuHandlers) {
+  const t = useT()
   const { onShare, onNewSubfolder, onRename, onDelete } = handlers
   if (!hasAny(handlers)) return null
   return (
     <>
       {onShare && (
         <MenuAction icon={Share2} onSelect={onShare}>
-          Create Share Link
+          {t('projects.createShareLink')}
         </MenuAction>
       )}
       {onNewSubfolder && (
         <MenuAction icon={FolderPlus} onSelect={onNewSubfolder}>
-          New Subfolder
+          {t('projects.menu.newSubfolder')}
         </MenuAction>
       )}
       {(onShare || onNewSubfolder) && (onRename || onDelete) && <MenuSeparator />}
       {onRename && (
         <MenuAction icon={Pencil} onSelect={onRename}>
-          Rename
+          {t('common.rename')}
         </MenuAction>
       )}
       {onDelete && (
         <MenuAction icon={Trash2} onSelect={onDelete} danger>
-          Delete
+          {t('common.delete')}
         </MenuAction>
       )}
     </>
@@ -67,6 +69,7 @@ export function useFolderMenu(
     onDelete?: (folderId: string) => Promise<void> | void
   },
 ) {
+  const t = useT()
   const [renameOpen, setRenameOpen] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
   const { onShare, onNewSubfolder, onRename, onDelete } = actions
@@ -87,10 +90,10 @@ export function useFolderMenu(
         <NameDialog
           open={renameOpen}
           onOpenChange={setRenameOpen}
-          title="Rename Folder"
-          placeholder="Folder name"
+          title={t('projects.menu.renameFolder')}
+          placeholder={t('projects.folderName')}
           defaultValue={folder.name}
-          submitLabel="Rename"
+          submitLabel={t('common.rename')}
           onSubmit={async (name) => { await onRename(folder.id, name) }}
         />
       )}
@@ -98,9 +101,9 @@ export function useFolderMenu(
         <ConfirmDialog
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
-          title={`Delete "${folder.name}"?`}
-          description="This folder and all its contents will be moved to trash. You can restore them later."
-          confirmLabel="Delete"
+          title={t('projects.menu.deleteFolderTitle', { name: folder.name })}
+          description={t('projects.menu.deleteFolderDescription')}
+          confirmLabel={t('common.delete')}
           variant="danger"
           onConfirm={() => onDelete(folder.id)}
         />

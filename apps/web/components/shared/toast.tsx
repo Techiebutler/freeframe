@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { CheckCircle, XCircle, AlertCircle, Info, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -123,12 +124,13 @@ interface ToastContainerProps {
 }
 
 function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
+  const t = useT()
   if (toasts.length === 0) return null
 
   return (
     <div
       aria-live="polite"
-      aria-label="Notifications"
+      aria-label={t('workspace.notifications.title')}
       className="pointer-events-none fixed bottom-4 right-4 z-[9999] flex flex-col-reverse gap-2"
     >
       {toasts.map((t) => (
@@ -146,6 +148,7 @@ interface ToastTileProps {
 }
 
 function ToastTile({ toast, onDismiss }: ToastTileProps) {
+  const t = useT()
   const config = TOAST_CONFIG[toast.type]
   const Icon = config.icon
 
@@ -163,7 +166,7 @@ function ToastTile({ toast, onDismiss }: ToastTileProps) {
       <button
         onClick={() => onDismiss(toast.id)}
         className="mt-0.5 shrink-0 rounded p-0.5 text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text-primary"
-        aria-label="Dismiss notification"
+        aria-label={t('workspace.toast.dismiss')}
       >
         <X className="h-3.5 w-3.5" />
       </button>

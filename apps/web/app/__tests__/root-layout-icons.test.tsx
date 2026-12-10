@@ -18,6 +18,14 @@ vi.mock('@/lib/branding-server', () => ({
 vi.mock('next/font/google', () => ({
   DM_Sans: () => ({ variable: 'font-dm-sans', className: 'font-dm-sans' }),
 }))
+const requestCookies = new Map<string, string>()
+const requestHeaders = new Map<string, string>()
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => (requestCookies.has(name) ? { name, value: requestCookies.get(name) } : undefined),
+  }),
+  headers: async () => ({ get: (name: string) => requestHeaders.get(name) ?? null }),
+}))
 
 import RootLayout, { dynamic } from '../layout'
 
@@ -36,6 +44,8 @@ async function iconHrefs() {
 
 beforeEach(() => {
   getServerBranding.mockReset()
+  requestCookies.clear()
+  requestHeaders.clear()
 })
 
 afterEach(() => {
@@ -80,5 +90,24 @@ describe('root layout runtime config', () => {
     const doc = new DOMParser().parseFromString(html, 'text/html')
 
     expect(doc.documentElement.getAttribute('data-ff-upload-concurrency')).toBe('4')
+  })
+})
+
+describe('root layout language', () => {
+  async function htmlLang() {
+    getServerBranding.mockResolvedValue(null)
+    const html = renderToStaticMarkup(await RootLayout({ children: null }))
+    return new DOMParser().parseFromString(html, 'text/html').documentElement.getAttribute('lang')
+  }
+
+  it("renders in the browser's language before a choice is saved", async () => {
+    requestHeaders.set('accept-language', 'fr-FR,fr;q=0.9,en;q=0.8')
+    expect(await htmlLang()).toBe('fr')
+  })
+
+  it('renders in the language saved in the cookie, over the browser one', async () => {
+    requestHeaders.set('accept-language', 'fr-FR')
+    requestCookies.set('ff-locale', 'en')
+    expect(await htmlLang()).toBe('en')
   })
 })

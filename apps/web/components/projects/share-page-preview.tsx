@@ -5,6 +5,7 @@ import { Download } from 'lucide-react'
 import { accentVars } from '@/lib/accent'
 import { cn } from '@/lib/utils'
 import { ShareBrandMark } from '@/components/share/share-brand-mark'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * A share page drawn small: its header, whatever the caller puts in the body,
@@ -44,6 +45,7 @@ export function SharePagePreviewFrame({
   className?: string
   children: React.ReactNode
 }) {
+  const t = useT()
   const accentStyle = (accentVars(accent) ?? undefined) as React.CSSProperties | undefined
   return (
     <div
@@ -63,7 +65,7 @@ export function SharePagePreviewFrame({
         {allowDownload && (
           <span className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11px] font-medium text-accent-foreground">
             <Download className="h-3 w-3" />
-            Download All
+            {t('share.downloadAll')}
           </span>
         )}
       </div>

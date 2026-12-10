@@ -9,29 +9,36 @@ import { api, ApiError } from '@/lib/api'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { menuContentClass, menuDangerItemClass, menuItemClass, useAfterClose } from '@/components/shared/item-menu'
 import { useReviewStore } from '@/stores/review-store'
+import { useT } from '@/lib/i18n/use-t'
+import { DEFAULT_LOCALE } from '@/lib/i18n/locales'
+import { translate, type MessageKey, type TranslateParams } from '@/lib/i18n/translate'
 import type { AssetVersion, AssetVersionStatus, DeletedAssetVersion } from '@/types'
+
+type Translate = (key: MessageKey, params?: TranslateParams) => string
+
+const translateDefault: Translate = (key, params) => translate(DEFAULT_LOCALE, key, params)
 
 export const versionStatusConfig: Record<
   AssetVersionStatus,
-  { label: string; className: string; icon: React.ReactNode }
+  { labelKey: MessageKey; className: string; icon: React.ReactNode }
 > = {
   uploading: {
-    label: 'Uploading',
+    labelKey: 'review.versionStatus.uploading',
     className: 'text-status-info',
     icon: <Loader2 className="h-2.5 w-2.5 animate-spin" />,
   },
   processing: {
-    label: 'Processing',
+    labelKey: 'review.versionStatus.processing',
     className: 'text-status-warning',
     icon: <Loader2 className="h-2.5 w-2.5 animate-spin" />,
   },
   ready: {
-    label: 'Ready',
+    labelKey: 'review.versionStatus.ready',
     className: 'text-status-success',
     icon: <CheckCircle2 className="h-2.5 w-2.5" />,
   },
   failed: {
-    label: 'Failed',
+    labelKey: 'review.versionStatus.failed',
     className: 'text-status-error',
     icon: <AlertCircle className="h-2.5 w-2.5" />,
   },
@@ -49,11 +56,15 @@ const DAY_MS = 24 * 60 * 60 * 1000
  * weeks: `restorable_until` is when the retention purge may take it, and once
  * that has passed it is gone at the purge's next run (03:00 UTC).
  */
-export function restorableFor(version: DeletedAssetVersion, now: number = Date.now()): string | null {
+export function restorableFor(
+  version: DeletedAssetVersion,
+  now: number = Date.now(),
+  t: Translate = translateDefault,
+): string | null {
   if (!version.restorable_until) return null
   const days = Math.ceil((new Date(version.restorable_until).getTime() - now) / DAY_MS)
-  if (days <= 0) return 'removed at the next cleanup'
-  return days === 1 ? 'restorable for 1 more day' : `restorable for ${days} days`
+  if (days <= 0) return t('review.removedAtNextCleanup')
+  return t('review.restorableForDays', { count: days })
 }
 
 /**
@@ -63,18 +74,22 @@ export function restorableFor(version: DeletedAssetVersion, now: number = Date.n
  * version that is ready. An upload or a failed version can be reclaimed, and
  * the asset with it; a processing one does not play yet and can still fail.
  */
-export function deleteVersionBlocker(version: AssetVersion, versions: AssetVersion[]): string | null {
+export function deleteVersionBlocker(
+  version: AssetVersion,
+  versions: AssetVersion[],
+  t: Translate = translateDefault,
+): string | null {
   if (version.processing_status === 'uploading') {
-    return 'Still uploading. Discard it in the uploads panel.'
+    return t('review.blocker.stillUploading')
   }
   const others = versions.filter((v) => v.id !== version.id)
   if (others.some((v) => v.processing_status === 'ready')) return null
   if (others.some((v) => v.processing_status === 'processing')) {
-    return 'Wait until another version has finished processing.'
+    return t('review.blocker.waitProcessing')
   }
   // Something else is there, but nothing that plays: a failed version or an
   // upload in flight, either of which the reaper can take with the asset.
-  return others.length > 0 ? 'Asset needs at least 1 playable version.' : 'Asset needs at least 1 version.'
+  return others.length > 0 ? t('review.blocker.needsPlayable') : t('review.blocker.needsVersion')
 }
 
 interface VersionSwitcherProps {
@@ -104,6 +119,7 @@ const rowItemClass =
 export function VersionSwitcher({
   versions, className, canDelete = false, onVersionsChanged, onShownVersionDeleted,
 }: VersionSwitcherProps) {
+  const t = useT()
   const currentVersion = useReviewStore((s) => s.currentVersion)
   const setCurrentVersion = useReviewStore((s) => s.setCurrentVersion)
   const [pendingDelete, setPendingDelete] = React.useState<AssetVersion | null>(null)
@@ -150,7 +166,7 @@ export function VersionSwitcher({
       )
       latest = res?.latest_version ?? null
     } catch (err) {
-      setDeleteError(err instanceof ApiError ? err.detail : 'Could not delete this version.')
+      setDeleteError(err instanceof ApiError ? err.detail : t('review.couldNotDeleteVersion'))
       throw err
     }
     // The deleted version cannot stay on screen. Move to the newest one left
@@ -177,7 +193,7 @@ export function VersionSwitcher({
       latest = res?.latest_version ?? null
     } catch (err) {
       setRestoreError(
-        `v${target.version_number}: ${err instanceof ApiError ? err.detail : 'Could not restore this version.'}`,
+        `v${target.version_number}: ${err instanceof ApiError ? err.detail : t('review.couldNotRestoreVersion')}`,
       )
       refreshDeleted()
       return
@@ -207,7 +223,7 @@ export function VersionSwitcher({
 
   return (
     <div className={cn('flex items-center gap-1.5', className)}>
-      <span className="text-xs text-text-tertiary shrink-0">Version:</span>
+      <span className="text-xs text-text-tertiary shrink-0">{t('review.versionLabel')}</span>
       <DropdownMenu.Root
         open={menuOpen}
         onOpenChange={(open) => {
@@ -222,10 +238,10 @@ export function VersionSwitcher({
               <span
                 data-testid="version-status-indicator"
                 className="inline-flex items-center gap-1 text-[11px] text-accent-foreground opacity-90"
-                title={`v${latest.version_number} — ${inFlightCfg.label}`}
+                title={`v${latest.version_number} — ${t(inFlightCfg.labelKey)}`}
               >
                 {inFlightCfg.icon}
-                {inFlightCfg.label}
+                {t(inFlightCfg.labelKey)}
               </span>
             )}
             {hasMenu && <ChevronDown className="h-3 w-3 opacity-70" />}
@@ -242,7 +258,7 @@ export function VersionSwitcher({
               {rows.map((row) => {
                 const version = row.version
                 if (row.kind === 'deleted') {
-                  const until = restorableFor(row.version)
+                  const until = restorableFor(row.version, undefined, t)
                   return (
                     <div key={version.id} data-testid={`version-row-v${version.version_number}`} className="flex items-center gap-0.5 mx-1">
                       {/* Listed to be restored, not to be watched: never selectable. */}
@@ -254,9 +270,9 @@ export function VersionSwitcher({
                           <span className="line-through">v{version.version_number}</span>
                           {until && <span className="text-[10px] no-underline">{until}</span>}
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[11px]" title={until ?? 'Deleted'}>
+                        <span className="inline-flex items-center gap-1 text-[11px]" title={until ?? t('review.deleted')}>
                           <Trash2 className="h-2.5 w-2.5" />
-                          Deleted
+                          {t('review.deleted')}
                         </span>
                       </DropdownMenu.Item>
                       <VersionActions version={version.version_number}>
@@ -268,7 +284,7 @@ export function VersionSwitcher({
                           }}
                         >
                           <RotateCcw className="h-3.5 w-3.5 text-text-tertiary" />
-                          Restore version
+                          {t('review.restoreVersion')}
                         </DropdownMenu.Item>
                       </VersionActions>
                     </div>
@@ -279,7 +295,7 @@ export function VersionSwitcher({
                 const isDisabled =
                   version.processing_status === 'uploading' ||
                   version.processing_status === 'processing'
-                const blocker = canDelete ? deleteVersionBlocker(version, sorted) : null
+                const blocker = canDelete ? deleteVersionBlocker(version, sorted, t) : null
                 return (
                   <div key={version.id} data-testid={`version-row-v${version.version_number}`} className="flex items-center gap-0.5 mx-1">
                     <DropdownMenu.Item
@@ -296,10 +312,10 @@ export function VersionSwitcher({
                       <span>v{version.version_number}</span>
                       <span
                         className={cn('inline-flex items-center gap-1 text-[11px]', statusCfg.className)}
-                        title={statusCfg.label}
+                        title={t(statusCfg.labelKey)}
                       >
                         {statusCfg.icon}
-                        {statusCfg.label}
+                        {t(statusCfg.labelKey)}
                       </span>
                     </DropdownMenu.Item>
                     {canDelete && (
@@ -312,7 +328,7 @@ export function VersionSwitcher({
                           })}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Delete version
+                          {t('review.deleteVersion')}
                         </DropdownMenu.Item>
                       </VersionActions>
                     )}
@@ -337,9 +353,9 @@ export function VersionSwitcher({
               setDeleteError(null)
             }
           }}
-          title={`Delete v${pendingDelete?.version_number ?? ''}?`}
-          description={deleteDescription(pendingDelete, sorted)}
-          confirmLabel="Delete version"
+          title={t('review.deleteVersionTitle', { version: pendingDelete?.version_number ?? '' })}
+          description={deleteDescription(pendingDelete, sorted, t)}
+          confirmLabel={t('review.deleteVersion')}
           variant="danger"
           error={deleteError}
           onConfirm={confirmDelete}
@@ -374,13 +390,14 @@ const actionsTriggerClass =
 function VersionActions({
   version, unavailable = null, children,
 }: { version: number; unavailable?: string | null; children: React.ReactNode }) {
+  const t = useT()
   if (unavailable) {
     return (
       <Tooltip.Provider delayDuration={200}>
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
             <DropdownMenu.Item
-              aria-label={`Actions for v${version}`}
+              aria-label={t('review.versionActions', { version })}
               aria-disabled="true"
               data-unavailable=""
               // Keeps the menu open: there is nothing to pick.
@@ -407,11 +424,12 @@ function VersionActions({
 }
 
 function ActionsSubmenu({ version, children }: { version: number; children: React.ReactNode }) {
+  const t = useT()
   const [open, setOpen] = React.useState(false)
   return (
     <DropdownMenu.Sub open={open} onOpenChange={setOpen}>
       <DropdownMenu.SubTrigger
-        aria-label={`Actions for v${version}`}
+        aria-label={t('review.versionActions', { version })}
         className={cn(actionsTriggerClass, 'hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-hover')}
         // Radix opens a submenu when the mouse rests on its trigger and moves
         // the focus there. Both are its hover handling, skipped here; leaving
@@ -437,11 +455,11 @@ function ActionsSubmenu({ version, children }: { version: number; children: Reac
   )
 }
 
-function deleteDescription(target: AssetVersion | null, sorted: AssetVersion[]): string {
+function deleteDescription(target: AssetVersion | null, sorted: AssetVersion[], t: Translate): string {
   if (!target) return ''
   const base = target.processing_status === 'failed'
-    ? `This moves v${target.version_number} to the trash, with its comments and approvals. A version that failed can be restored only while its upload is still in storage; if it is not, this cannot be undone. Its number is not used again.`
-    : `This moves v${target.version_number} to the trash, with its comments and approvals. It stays in this list, where you can restore it, until it is removed for good, at the end of the retention period or earlier by an admin. Its number is not used again.`
+    ? t('review.deleteVersionFailedDescription', { version: target.version_number })
+    : t('review.deleteVersionDescription', { version: target.version_number })
   // Share links that show the latest follow the newest *ready* version, so they
   // move only when the target is that version and another ready one is left.
   // The app's latest also counts a processing version (`_display_version`), so
@@ -454,6 +472,6 @@ function deleteDescription(target: AssetVersion | null, sorted: AssetVersion[]):
   if (!nextShared) return base
   const nextLatest = newestFirst.find((v) => v.id !== target.id && isShowable(v))
   return nextLatest?.id === nextShared.id
-    ? `${base} v${nextShared.version_number} becomes the latest version, also on share links that show the latest.`
-    : `${base} Share links that show the latest version move to v${nextShared.version_number}.`
+    ? `${base} ${t('review.deleteVersionBecomesLatest', { version: nextShared.version_number })}`
+    : `${base} ${t('review.deleteVersionShareLinksMove', { version: nextShared.version_number })}`
 }

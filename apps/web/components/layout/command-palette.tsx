@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { useT } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import { Film, Music, Image as ImageIcon } from "lucide-react";
 import type { Project, AssetResponse } from "@/types";
 
@@ -37,6 +39,7 @@ interface CommandItem {
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const router = useRouter();
+  const t = useT();
   const [query, setQuery] = React.useState("");
 
   const [debouncedQuery, setDebouncedQuery] = React.useState("");
@@ -93,7 +96,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const staticItems: CommandItem[] = [
     {
       id: "home",
-      label: "Home",
+      label: t("workspace.palette.home"),
       icon: LayoutDashboard,
       href: "/",
       group: "navigation",
@@ -101,7 +104,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     },
     {
       id: "projects",
-      label: "Projects",
+      label: t("workspace.palette.projects"),
       icon: Layers,
       href: "/projects",
       group: "navigation",
@@ -109,21 +112,21 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     },
     {
       id: "notifications",
-      label: "Notifications",
+      label: t("workspace.palette.notifications"),
       icon: Bell,
       href: "/notifications",
       group: "navigation",
     },
     {
       id: "settings",
-      label: "Settings",
+      label: t("workspace.palette.settings"),
       icon: Settings,
       href: "/settings",
       group: "navigation",
     },
     {
       id: "new-project",
-      label: "New Project",
+      label: t("workspace.palette.newProject"),
       icon: FolderPlus,
       href: "/projects/new",
       group: "actions",
@@ -131,7 +134,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     },
     {
       id: "upload-asset",
-      label: "Upload Asset",
+      label: t("workspace.palette.uploadAsset"),
       icon: Upload,
       href: "/assets/upload",
       group: "actions",
@@ -184,7 +187,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-200" />
         <Dialog.Content className="fixed left-1/2 top-[20%] z-50 w-full max-w-lg -translate-x-1/2 -translate-y-0 data-[state=open]:slide-in-from-left-1/2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:duration-200">
-          <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
+          <Dialog.Title className="sr-only">{t("workspace.palette.title")}</Dialog.Title>
           <Command
             className="overflow-hidden rounded-xl border border-border bg-bg-elevated shadow-2xl"
             loop
@@ -193,7 +196,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             <div className="flex items-center border-b border-border px-3 gap-2">
               <Search className="h-4 w-4 text-text-tertiary shrink-0" />
               <Command.Input
-                placeholder="Search projects, assets, or jump to..."
+                placeholder={t("workspace.palette.placeholder")}
                 value={query}
                 onValueChange={setQuery}
                 className="h-12 w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none"
@@ -201,13 +204,13 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             </div>
             <Command.List className="max-h-80 overflow-y-auto p-1.5">
               <Command.Empty className="py-8 text-center text-sm text-text-tertiary">
-                No results found
+                {t("workspace.palette.noResults")}
               </Command.Empty>
 
               {/* Projects — show when searching */}
               {hasQuery && projects && projects.length > 0 && (
                 <Command.Group
-                  heading="Projects"
+                  heading={t("workspace.palette.projects")}
                   className="[&>[cmdk-group-heading]]:px-2 [&>[cmdk-group-heading]]:py-1.5 [&>[cmdk-group-heading]]:text-2xs [&>[cmdk-group-heading]]:font-medium [&>[cmdk-group-heading]]:text-text-tertiary [&>[cmdk-group-heading]]:uppercase [&>[cmdk-group-heading]]:tracking-wider"
                 >
                   {projects.map((project) => (
@@ -233,7 +236,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                         )}
                       </div>
                       <span className="text-2xs text-text-tertiary shrink-0">
-                        {project.asset_count ?? 0} items
+                        {t("workspace.palette.itemCount", { count: project.asset_count ?? 0 })}
                       </span>
                     </Command.Item>
                   ))}
@@ -243,7 +246,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               {/* Folders — show when searching (2+ chars) */}
               {hasQuery && folders && folders.length > 0 && (
                 <Command.Group
-                  heading="Folders"
+                  heading={t("workspace.palette.folders")}
                   className="[&>[cmdk-group-heading]]:px-2 [&>[cmdk-group-heading]]:py-1.5 [&>[cmdk-group-heading]]:text-2xs [&>[cmdk-group-heading]]:font-medium [&>[cmdk-group-heading]]:text-text-tertiary [&>[cmdk-group-heading]]:uppercase [&>[cmdk-group-heading]]:tracking-wider"
                 >
                   {folders.map((folder) => (
@@ -264,7 +267,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                         <span className="block truncate">{folder.name}</span>
                         {folder.project_name && (
                           <span className="block text-2xs text-text-tertiary truncate">
-                            in {folder.project_name}
+                            {t("workspace.palette.inProject", { project: folder.project_name })}
                           </span>
                         )}
                       </div>
@@ -276,7 +279,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               {/* Assets — show when searching (2+ chars) */}
               {hasQuery && assets && assets.length > 0 && (
                 <Command.Group
-                  heading="Assets"
+                  heading={t("workspace.palette.assets")}
                   className="[&>[cmdk-group-heading]]:px-2 [&>[cmdk-group-heading]]:py-1.5 [&>[cmdk-group-heading]]:text-2xs [&>[cmdk-group-heading]]:font-medium [&>[cmdk-group-heading]]:text-text-tertiary [&>[cmdk-group-heading]]:uppercase [&>[cmdk-group-heading]]:tracking-wider"
                 >
                   {assets.map((asset) => {
@@ -308,7 +311,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                           <span className="block truncate">{asset.name}</span>
                         </div>
                         <span className="text-2xs text-text-tertiary shrink-0 capitalize">
-                          {asset.asset_type.replace("_", " ")}
+                          {t(`workspace.assetType.${asset.asset_type}` as MessageKey)}
                         </span>
                       </Command.Item>
                     );
@@ -318,7 +321,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
               {/* Navigation */}
               <Command.Group
-                heading="Navigation"
+                heading={t("workspace.palette.navigation")}
                 className="[&>[cmdk-group-heading]]:px-2 [&>[cmdk-group-heading]]:py-1.5 [&>[cmdk-group-heading]]:text-2xs [&>[cmdk-group-heading]]:font-medium [&>[cmdk-group-heading]]:text-text-tertiary [&>[cmdk-group-heading]]:uppercase [&>[cmdk-group-heading]]:tracking-wider"
               >
                 {navItems.map((item) => (
@@ -333,7 +336,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <Command.Separator className="my-1 h-px bg-border-secondary" />
 
               <Command.Group
-                heading="Actions"
+                heading={t("workspace.palette.actions")}
                 className="[&>[cmdk-group-heading]]:px-2 [&>[cmdk-group-heading]]:py-1.5 [&>[cmdk-group-heading]]:text-2xs [&>[cmdk-group-heading]]:font-medium [&>[cmdk-group-heading]]:text-text-tertiary [&>[cmdk-group-heading]]:uppercase [&>[cmdk-group-heading]]:tracking-wider"
               >
                 {actionItems.map((item) => (
@@ -351,15 +354,15 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                 <kbd className="rounded border border-border px-1 py-0.5 font-mono text-2xs">
                   ↑↓
                 </kbd>{" "}
-                navigate{" "}
+                {t("workspace.palette.navigate")}{" "}
                 <kbd className="rounded border border-border px-1 py-0.5 font-mono text-2xs">
                   ↵
                 </kbd>{" "}
-                select{" "}
+                {t("workspace.palette.select")}{" "}
                 <kbd className="rounded border border-border px-1 py-0.5 font-mono text-2xs">
                   esc
                 </kbd>{" "}
-                close
+                {t("workspace.palette.close")}
               </p>
             </div>
           </Command>

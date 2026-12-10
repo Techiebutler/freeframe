@@ -4,20 +4,22 @@ import * as React from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Check, Pencil, X, type LucideIcon } from 'lucide-react'
 import { cn, formatRelativeTime } from '@/lib/utils'
+import { useIntlLocale, useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import {
   verdictCountToneLabel,
   verdictTone,
-  VERDICT_LABEL,
+  VERDICT_LABEL_KEY,
   VERDICT_TONE_TEXT_CLASS,
   VERDICT_VALUE_TONE,
   type VerdictTone,
 } from '@/lib/verdicts'
 import type { Verdict } from '@/types'
 
-const TONE_VIEW: Record<VerdictTone, { Icon: LucideIcon; label: string }> = {
-  approved: { Icon: Check, label: VERDICT_LABEL.approved },
-  changes: { Icon: Pencil, label: VERDICT_LABEL.changes_requested },
-  rejected: { Icon: X, label: VERDICT_LABEL.rejected },
+const TONE_VIEW: Record<VerdictTone, { Icon: LucideIcon; labelKey: MessageKey }> = {
+  approved: { Icon: Check, labelKey: VERDICT_LABEL_KEY.approved },
+  changes: { Icon: Pencil, labelKey: VERDICT_LABEL_KEY.changes_requested },
+  rejected: { Icon: X, labelKey: VERDICT_LABEL_KEY.rejected },
 }
 
 /** How long the pointer may be away before a hover-opened popover closes. It
@@ -56,6 +58,7 @@ function VerdictPopover({
   onRemove,
   tone,
 }: VerdictIndicatorProps & { tone: VerdictTone }) {
+  const t = useT()
   const [open, setOpen] = React.useState(false)
   const [confirmingId, setConfirmingIdState] = React.useState<string | null>(null)
   // What the timer and handlers need to read without going stale.
@@ -137,7 +140,7 @@ function VerdictPopover({
       <Popover.Trigger asChild>
         <button
           type="button"
-          aria-label={verdictCountToneLabel(verdicts.length, tone)}
+          aria-label={verdictCountToneLabel(verdicts.length, tone, t)}
           data-tone={tone}
           onClick={handleTriggerClick}
           onPointerEnter={handleTriggerEnter}
@@ -210,8 +213,11 @@ function VerdictRow({
   onCancelRemove: () => void
   onConfirmRemove: () => void
 }) {
+  const t = useT()
+  const intlLocale = useIntlLocale()
   const tone = VERDICT_VALUE_TONE[verdict.status]
-  const { Icon, label } = TONE_VIEW[tone]
+  const { Icon, labelKey } = TONE_VIEW[tone]
+  const label = t(labelKey)
   const outsider = verdict.who.is_guest || verdict.who.kind === 'external'
 
   return (
@@ -222,15 +228,15 @@ function VerdictRow({
           <span className="truncate text-sm font-medium text-text-primary">{verdict.who.name}</span>
           {outsider && (
             <span className="rounded bg-bg-hover px-1.5 py-px text-2xs font-medium text-text-secondary">
-              Guest
+              {t('comments.guest')}
             </span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-x-1.5 text-2xs text-text-tertiary">
           <span className={VERDICT_TONE_TEXT_CLASS[tone]}>{label}</span>
-          {verdict.via_link_title && <span>{`via ${verdict.via_link_title}`}</span>}
-          <time dateTime={verdict.updated_at} title={new Date(verdict.updated_at).toLocaleString()}>
-            {formatRelativeTime(verdict.updated_at)}
+          {verdict.via_link_title && <span>{t('comments.viaLink', { title: verdict.via_link_title })}</span>}
+          <time dateTime={verdict.updated_at} title={new Date(verdict.updated_at).toLocaleString(intlLocale)}>
+            {formatRelativeTime(verdict.updated_at, t.locale)}
           </time>
         </div>
         {verdict.note && (
@@ -238,21 +244,21 @@ function VerdictRow({
         )}
         {canRemove &&
           (confirming ? (
-            <div role="group" aria-label={`Remove ${verdict.who.name}'s verdict`} className="mt-1.5 flex items-center gap-2 text-xs">
-              <span className="text-text-secondary">Remove this verdict?</span>
+            <div role="group" aria-label={t('comments.removeVerdictOf', { name: verdict.who.name })} className="mt-1.5 flex items-center gap-2 text-xs">
+              <span className="text-text-secondary">{t('comments.removeVerdictConfirm')}</span>
               <button
                 type="button"
                 onClick={onConfirmRemove}
                 className="font-medium text-status-error hover:underline"
               >
-                Remove
+                {t('common.remove')}
               </button>
               <button
                 type="button"
                 onClick={onCancelRemove}
                 className="text-text-tertiary hover:text-text-primary hover:underline"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
             </div>
           ) : (
@@ -261,7 +267,7 @@ function VerdictRow({
               onClick={onAskRemove}
               className="mt-1.5 text-xs text-text-tertiary hover:text-status-error hover:underline"
             >
-              Remove
+              {t('common.remove')}
             </button>
           ))}
       </div>

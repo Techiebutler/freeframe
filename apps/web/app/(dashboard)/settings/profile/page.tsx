@@ -8,9 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ProfileAvatarEditor } from '@/components/settings/profile-avatar-editor'
 import { setTokens } from '@/lib/auth'
+import { useT } from '@/lib/i18n/use-t'
 
 export default function ProfilePage() {
   const { user, fetchUser } = useAuthStore()
+  const t = useT()
 
   const [name, setName] = React.useState(user?.name ?? '')
   const [isSavingProfile, setIsSavingProfile] = React.useState(false)
@@ -34,7 +36,7 @@ export default function ProfilePage() {
     setProfileError('')
     setProfileSuccess(false)
     if (!name.trim()) {
-      setProfileError('Name is required')
+      setProfileError(t('profile.nameRequired'))
       return
     }
     setIsSavingProfile(true)
@@ -44,7 +46,7 @@ export default function ProfilePage() {
       setProfileSuccess(true)
       setTimeout(() => setProfileSuccess(false), 3000)
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to save profile'
+      const message = err instanceof Error ? err.message : t('profile.saveFailed')
       setProfileError(message)
     } finally {
       setIsSavingProfile(false)
@@ -57,15 +59,15 @@ export default function ProfilePage() {
     setPasswordSuccess(false)
 
     if (!currentPassword || !newPassword || !confirmPassword) {
-      setPasswordError('All fields are required')
+      setPasswordError(t('profile.allFieldsRequired'))
       return
     }
     if (newPassword.length < 8) {
-      setPasswordError('Password must be at least 8 characters')
+      setPasswordError(t('profile.passwordTooShort'))
       return
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('Passwords do not match')
+      setPasswordError(t('profile.passwordMismatch'))
       return
     }
 
@@ -83,7 +85,7 @@ export default function ProfilePage() {
       setPasswordSuccess(true)
       setTimeout(() => setPasswordSuccess(false), 3000)
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to change password'
+      const message = err instanceof Error ? err.message : t('profile.passwordChangeFailed')
       setPasswordError(message)
     } finally {
       setIsSavingPassword(false)
@@ -97,9 +99,9 @@ export default function ProfilePage() {
           <User className="h-5 w-5 text-text-primary" />
         </div>
         <div>
-          <h2 className="text-lg font-semibold text-text-primary">Profile</h2>
+          <h2 className="text-lg font-semibold text-text-primary">{t('profile.title')}</h2>
           <p className="text-sm text-text-secondary">
-            Manage your profile and account settings
+            {t('profile.subtitle')}
           </p>
         </div>
       </div>
@@ -107,7 +109,7 @@ export default function ProfilePage() {
       {/* Profile section */}
       <section className="space-y-4">
         <h3 className="text-sm font-semibold text-text-primary border-b border-border pb-2">
-          Profile
+          {t('profile.section')}
         </h3>
 
         <ProfileAvatarEditor />
@@ -115,19 +117,19 @@ export default function ProfilePage() {
         <form onSubmit={handleProfileSave} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="name" className="text-xs font-medium text-text-secondary">
-              Full Name
+              {t('profile.fullName')}
             </label>
             <Input
               id="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Your name"
+              placeholder={t('profile.namePlaceholder')}
             />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="email" className="text-xs font-medium text-text-secondary">
-              Email
+              {t('profile.email')}
             </label>
             <Input
               id="email"
@@ -136,7 +138,7 @@ export default function ProfilePage() {
               className="opacity-60 cursor-not-allowed"
             />
             <p className="text-2xs text-text-tertiary">
-              Email cannot be changed. Contact your admin for help.
+              {t('profile.emailLocked')}
             </p>
           </div>
 
@@ -144,11 +146,11 @@ export default function ProfilePage() {
             <p className="text-xs text-status-error">{profileError}</p>
           )}
           {profileSuccess && (
-            <p className="text-xs text-status-success">Profile saved successfully.</p>
+            <p className="text-xs text-status-success">{t('profile.saved')}</p>
           )}
 
           <Button type="submit" variant="primary" size="sm" loading={isSavingProfile}>
-            Save Profile
+            {t('profile.save')}
           </Button>
         </form>
       </section>
@@ -156,46 +158,46 @@ export default function ProfilePage() {
       {/* Password section */}
       <section className="space-y-4">
         <h3 className="text-sm font-semibold text-text-primary border-b border-border pb-2">
-          Change Password
+          {t('profile.changePassword')}
         </h3>
 
         <form onSubmit={handlePasswordSave} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="currentPassword" className="text-xs font-medium text-text-secondary">
-              Current Password
+              {t('profile.currentPassword')}
             </label>
             <Input
               id="currentPassword"
               type="password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Enter current password"
+              placeholder={t('profile.currentPasswordPlaceholder')}
             />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="newPassword" className="text-xs font-medium text-text-secondary">
-              New Password
+              {t('profile.newPassword')}
             </label>
             <Input
               id="newPassword"
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Min 8 characters"
+              placeholder={t('profile.newPasswordPlaceholder')}
             />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="confirmPassword" className="text-xs font-medium text-text-secondary">
-              Confirm New Password
+              {t('profile.confirmPassword')}
             </label>
             <Input
               id="confirmPassword"
               type="password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Repeat new password"
+              placeholder={t('profile.confirmPasswordPlaceholder')}
             />
           </div>
 
@@ -203,7 +205,7 @@ export default function ProfilePage() {
             <p className="text-xs text-status-error">{passwordError}</p>
           )}
           {passwordSuccess && (
-            <p className="text-xs text-status-success">Password changed successfully.</p>
+            <p className="text-xs text-status-success">{t('profile.passwordChanged')}</p>
           )}
 
           <Button
@@ -212,7 +214,7 @@ export default function ProfilePage() {
             size="sm"
             loading={isSavingPassword}
           >
-            Change Password
+            {t('profile.changePassword')}
           </Button>
         </form>
       </section>

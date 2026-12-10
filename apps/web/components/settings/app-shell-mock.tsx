@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Layers, Upload, Search, Bell, ChevronsLeft } from 'lucide-react'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
 import { ThemedDefaultLogo } from '@/components/shared/themed-default-logo'
+import { useT } from '@/lib/i18n/use-t'
 
 /** Authored at a literal desktop size and scaled by the caller, so the internal
  *  proportions are the real app's by construction rather than by hand-matching. */
@@ -31,6 +32,7 @@ interface MockProps {
  * which is the whole reason to look before saving.
  */
 export function AppShellMock({ orgName, logoUrl, onLogoError }: MockProps) {
+  const t = useT()
   return (
     <div
       className="relative flex bg-bg-primary text-text-primary"
@@ -61,11 +63,11 @@ export function AppShellMock({ orgName, logoUrl, onLogoError }: MockProps) {
         <nav className="flex-1 space-y-0.5 px-2 py-2">
           <div className="flex h-9 items-center gap-2.5 rounded-md bg-bg-hover px-2.5 text-text-primary">
             <Layers className="h-[18px] w-[18px] shrink-0" strokeWidth={2} />
-            <span className="text-[13px] font-medium">Projects</span>
+            <span className="text-[13px] font-medium">{t('shell.projects')}</span>
           </div>
           <div className="flex h-9 items-center gap-2.5 rounded-md px-2.5 text-text-secondary">
             <Upload className="h-[18px] w-[18px] shrink-0" strokeWidth={1.5} />
-            <span className="text-[13px]">Uploads</span>
+            <span className="text-[13px]">{t('shell.uploads')}</span>
           </div>
         </nav>
 
@@ -82,7 +84,7 @@ export function AppShellMock({ orgName, logoUrl, onLogoError }: MockProps) {
           </div>
           <div className="flex items-center gap-2 pt-1 text-text-tertiary">
             <ChevronsLeft className="h-4 w-4" />
-            <span className="text-xs">Collapse</span>
+            <span className="text-xs">{t('shell.collapse')}</span>
           </div>
         </div>
       </aside>
@@ -98,7 +100,7 @@ export function AppShellMock({ orgName, logoUrl, onLogoError }: MockProps) {
                 surface it actually paints. */}
             <div className="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5">
               <Upload className="h-3.5 w-3.5 text-text-inverse" strokeWidth={2} />
-              <span className="text-xs font-medium text-text-inverse">Upload</span>
+              <span className="text-xs font-medium text-text-inverse">{t('shell.upload')}</span>
             </div>
             <Bell className="h-4 w-4 text-text-tertiary" strokeWidth={1.5} />
             <div className="h-6 w-6 rounded-full bg-bg-tertiary" />
@@ -198,6 +200,7 @@ export function EmailMock({ orgName, logoUrl, onLogoError }: MockProps) {
  * signed in actually see, and it uses the dedicated login logo when one is set.
  */
 export function LoginScreenMock({ orgName, logoUrl, onLogoError }: MockProps) {
+  const t = useT()
   return (
     <div
       className="relative flex flex-col items-center justify-center bg-bg-primary px-4"
@@ -240,7 +243,7 @@ export function LoginScreenMock({ orgName, logoUrl, onLogoError }: MockProps) {
       </div>
 
       <p className="relative mt-8 text-2xs text-text-tertiary">
-        Collaborative media review &amp; approval
+        {t('admin.branding.mockTagline')}
       </p>
     </div>
   )

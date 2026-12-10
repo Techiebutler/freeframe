@@ -13,6 +13,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Avatar } from "@/components/shared/avatar";
 import { EmptyState } from "@/components/shared/empty-state";
 import { useAuthStore } from "@/stores/auth-store";
+import { useIntlLocale, useT, type TFunction } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import { useParams, useRouter } from "next/navigation";
 import {
   INSTANCE_ITEMS,
@@ -36,6 +38,7 @@ function parseInvites(text: string) {
 }
 
 function BulkInviteDialog() {
+  const t = useT();
   const [open, setOpen] = React.useState(false);
   const [emails, setEmails] = React.useState("");
   const [loading, setLoading] = React.useState(false);
@@ -71,12 +74,12 @@ function BulkInviteDialog() {
         }
       }
       const parts: string[] = [];
-      if (sent > 0) parts.push(`${sent} invite(s) sent`);
+      if (sent > 0) parts.push(t("admin.invitesSent", { count: sent }));
       if (skipped.length > 0)
-        parts.push(`${skipped.length} already registered`);
+        parts.push(t("admin.invitesAlreadyRegistered", { count: skipped.length }));
       if (deleted.length > 0)
-        parts.push(`${deleted.length} belonged to a deleted user`);
-      if (failed.length > 0) parts.push(`${failed.length} failed`);
+        parts.push(t("admin.invitesDeletedUser", { count: deleted.length }));
+      if (failed.length > 0) parts.push(t("admin.invitesFailed", { count: failed.length }));
       if (sent > 0 || skipped.length > 0) {
         setSuccess(parts.join(", "));
         if (failed.length === 0 && deleted.length === 0) {
@@ -87,12 +90,12 @@ function BulkInviteDialog() {
       const errors: string[] = [];
       if (deleted.length > 0)
         errors.push(
-          `Can't invite ${deleted.join(", ")}: the email belonged to a deleted user`,
+          t("admin.cantInviteDeleted", { emails: deleted.join(", ") }),
         );
-      if (failed.length > 0) errors.push(`Failed to invite: ${failed.join(", ")}`);
+      if (failed.length > 0) errors.push(t("admin.failedToInvite", { emails: failed.join(", ") }));
       if (errors.length > 0) setError(errors.join(". "));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to send invites");
+      setError(err instanceof Error ? err.message : t("admin.failedToSendInvites"));
     } finally {
       setLoading(false);
     }
@@ -103,7 +106,7 @@ function BulkInviteDialog() {
       <Dialog.Trigger asChild>
         <Button variant="secondary" size="sm">
           <Users className="h-4 w-4" />
-          Bulk Invite
+          {t("admin.bulkInvite")}
         </Button>
       </Dialog.Trigger>
 
@@ -115,16 +118,16 @@ function BulkInviteDialog() {
           </Dialog.Close>
 
           <Dialog.Title className="text-base font-semibold text-text-primary">
-            Bulk Invite Users
+            {t("admin.bulkInviteTitle")}
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-text-secondary">
-            Enter email addresses separated by commas or newlines.
+            {t("admin.bulkInviteDescription")}
           </Dialog.Description>
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium text-text-secondary">
-                Email addresses
+                {t("admin.emailAddresses")}
               </label>
               <textarea
                 value={emails}
@@ -137,11 +140,10 @@ function BulkInviteDialog() {
             {invites.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <p className="text-xs text-text-tertiary">
-                  Each person sets their own name when they accept the invite.
-                  Until then they show as:
+                  {t("admin.invitePreviewHint")}
                 </p>
                 <ul
-                  aria-label="Invite preview"
+                  aria-label={t("admin.invitePreview")}
                   className="max-h-32 overflow-y-auto rounded-md border border-border divide-y divide-border"
                 >
                   {invites.map(({ email, name }, i) => (
@@ -169,10 +171,10 @@ function BulkInviteDialog() {
                 size="sm"
                 onClick={() => setOpen(false)}
               >
-                Close
+                {t("common.close")}
               </Button>
               <Button type="submit" size="sm" loading={loading}>
-                Send Invites
+                {t("admin.sendInvites")}
               </Button>
             </div>
           </form>
@@ -182,22 +184,22 @@ function BulkInviteDialog() {
   );
 }
 
-function userStatusBadge(status: UserStatus) {
+function userStatusBadge(status: UserStatus, t: TFunction) {
   const map: Record<UserStatus, { label: string; className: string }> = {
     active: {
-      label: "Active",
+      label: t("admin.status.active"),
       className: "bg-status-success/15 text-status-success",
     },
     deactivated: {
-      label: "Deactivated",
+      label: t("admin.status.deactivated"),
       className: "bg-status-error/15 text-status-error",
     },
     pending_invite: {
-      label: "Pending",
+      label: t("admin.status.pending"),
       className: "bg-status-warning/15 text-status-warning",
     },
     pending_verification: {
-      label: "Unverified",
+      label: t("admin.status.unverified"),
       className: "bg-bg-tertiary text-text-secondary",
     },
   };
@@ -215,14 +217,16 @@ function userStatusBadge(status: UserStatus) {
 }
 
 /** What the header says under the title, one line per page. */
-const SUBTITLE: Record<InstanceSection, string> = {
-  users: "Manage platform users",
-  storage: "See what takes up space, and clear it out",
-  settings: "Configure this instance",
-  branding: "Make this instance look like yours",
+const SUBTITLE: Record<InstanceSection, MessageKey> = {
+  users: "admin.subtitle.users",
+  storage: "admin.subtitle.storage",
+  settings: "admin.subtitle.settings",
+  branding: "admin.subtitle.branding",
 };
 
 export default function InstancePage() {
+  const t = useT();
+  const intlLocale = useIntlLocale();
   const { user, isSuperAdmin } = useAuthStore();
   const router = useRouter();
   const { section } = useParams<{ section: string }>();
@@ -250,7 +254,7 @@ export default function InstancePage() {
       mutate("/admin/users");
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : "Failed to deactivate user";
+        err instanceof Error ? err.message : t("admin.failedToDeactivateUser");
       alert(message);
     }
   };
@@ -261,7 +265,7 @@ export default function InstancePage() {
       mutate("/admin/users");
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : "Failed to reactivate user";
+        err instanceof Error ? err.message : t("admin.failedToReactivateUser");
       alert(message);
     }
   };
@@ -281,7 +285,7 @@ export default function InstancePage() {
       // Rethrow so ConfirmDialog stays open and shows the message instead of
       // closing as if the delete had worked.
       setDeleteError(
-        err instanceof Error ? err.message : "Failed to delete user",
+        err instanceof Error ? err.message : t("admin.failedToDeleteUser"),
       );
       throw err;
     }
@@ -314,7 +318,7 @@ export default function InstancePage() {
       setTimeout(() => setResentId(null), 2000);
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : "Failed to resend invite";
+        err instanceof Error ? err.message : t("admin.failedToResendInvite");
       alert(message);
     } finally {
       setResendingId(null);
@@ -332,7 +336,7 @@ export default function InstancePage() {
       mutate("/admin/users");
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : "Failed to update user role";
+        err instanceof Error ? err.message : t("admin.failedToUpdateUserRole");
       alert(message);
     }
   };
@@ -354,9 +358,12 @@ export default function InstancePage() {
         </div>
         <div>
           <h2 className="text-xl font-semibold text-text-primary">
-            {INSTANCE_ITEMS.find((item) => item.key === tab)?.label}
+            {(() => {
+              const item = INSTANCE_ITEMS.find((i) => i.key === tab);
+              return item ? t(item.labelKey) : null;
+            })()}
           </h2>
-          <p className="text-sm text-text-secondary">{SUBTITLE[tab]}</p>
+          <p className="text-sm text-text-secondary">{t(SUBTITLE[tab])}</p>
         </div>
       </div>
 
@@ -369,7 +376,7 @@ export default function InstancePage() {
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-text-primary">
-            Platform Users
+            {t("admin.platformUsers")}
           </h3>
           <BulkInviteDialog />
         </div>
@@ -387,8 +394,8 @@ export default function InstancePage() {
           <div className="rounded-lg border border-border bg-bg-secondary">
             <EmptyState
               icon={Users}
-              title="No users"
-              description="Users will appear here once they register or are invited."
+              title={t("admin.noUsers")}
+              description={t("admin.noUsersDescription")}
             />
           </div>
         ) : (
@@ -399,19 +406,19 @@ export default function InstancePage() {
               <thead>
                 <tr className="border-b border-border bg-bg-tertiary">
                   <th className="px-4 py-2.5 text-left text-xs font-medium text-text-tertiary">
-                    User
+                    {t("common.user")}
                   </th>
                   <th className="px-4 py-2.5 text-left text-xs font-medium text-text-tertiary">
-                    Role
+                    {t("admin.role")}
                   </th>
                   <th className="px-4 py-2.5 text-left text-xs font-medium text-text-tertiary">
-                    Status
+                    {t("admin.statusHeader")}
                   </th>
                   <th className="px-4 py-2.5 text-left text-xs font-medium text-text-tertiary">
-                    Joined
+                    {t("admin.joined")}
                   </th>
                   <th className="px-4 py-2.5 text-right text-xs font-medium text-text-tertiary">
-                    Actions
+                    {t("admin.actions")}
                   </th>
                 </tr>
               </thead>
@@ -438,16 +445,16 @@ export default function InstancePage() {
                       {u.is_superadmin ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
                           <Shield className="h-3 w-3" />
-                          Admin
+                          {t("admin.adminBadge")}
                         </span>
                       ) : (
-                        <span className="text-xs text-text-tertiary">User</span>
+                        <span className="text-xs text-text-tertiary">{t("common.user")}</span>
                       )}
                     </td>
-                    <td className="px-4 py-3">{userStatusBadge(u.status)}</td>
+                    <td className="px-4 py-3">{userStatusBadge(u.status, t)}</td>
                     <td className="px-4 py-3 text-xs text-text-tertiary">
                       {u.created_at
-                        ? new Date(u.created_at).toLocaleDateString()
+                        ? new Date(u.created_at).toLocaleDateString(intlLocale)
                         : "—"}
                     </td>
                     <td className="px-4 py-3">
@@ -462,12 +469,11 @@ export default function InstancePage() {
                             {copiedId === u.id ? (
                               <>
                                 <Check className="h-3.5 w-3.5 text-status-success" />{" "}
-                                Copied
+                                {t("common.copied")}
                               </>
                             ) : (
                               <>
-                                <Link2 className="h-3.5 w-3.5" /> Copy Invite
-                                Link
+                                <Link2 className="h-3.5 w-3.5" /> {t("admin.copyInviteLink")}
                               </>
                             )}
                           </Button>
@@ -485,11 +491,11 @@ export default function InstancePage() {
                               {resentId === u.id ? (
                                 <>
                                   <Check className="h-3.5 w-3.5 text-status-success" />{" "}
-                                  Sent
+                                  {t("admin.sent")}
                                 </>
                               ) : (
                                 <>
-                                  <Send className="h-3.5 w-3.5" /> Resend Invite
+                                  <Send className="h-3.5 w-3.5" /> {t("admin.resendInvite")}
                                 </>
                               )}
                             </Button>
@@ -502,7 +508,7 @@ export default function InstancePage() {
                               handleToggleAdmin(u.id, u.is_superadmin)
                             }
                           >
-                            {u.is_superadmin ? "Remove Admin" : "Make Admin"}
+                            {u.is_superadmin ? t("admin.removeAdmin") : t("admin.makeAdmin")}
                           </Button>
                         )}
                         {/* A pending row with a verified email is an invitee who
@@ -517,7 +523,7 @@ export default function InstancePage() {
                             onClick={() => handleDeactivate(u.id)}
                             className="text-status-error hover:text-status-error"
                           >
-                            Deactivate
+                            {t("admin.deactivate")}
                           </Button>
                         ) : u.id !== user?.id && u.status === "deactivated" ? (
                           <>
@@ -526,7 +532,7 @@ export default function InstancePage() {
                               size="sm"
                               onClick={() => handleReactivate(u.id)}
                             >
-                              Reactivate
+                              {t("admin.reactivate")}
                             </Button>
                             <Button
                               variant="ghost"
@@ -537,7 +543,7 @@ export default function InstancePage() {
                               }}
                               className="text-status-error hover:text-status-error"
                             >
-                              Delete
+                              {t("common.delete")}
                             </Button>
                           </>
                         ) : u.id !== user?.id && u.status === "pending_invite" ? (
@@ -550,11 +556,11 @@ export default function InstancePage() {
                             }}
                             className="text-status-error hover:text-status-error"
                           >
-                            Revoke Invite
+                            {t("admin.revokeInvite")}
                           </Button>
                         ) : u.id === user?.id ? (
                           <span className="text-xs text-text-tertiary italic">
-                            You
+                            {t("admin.you")}
                           </span>
                         ) : null}
                       </div>
@@ -575,15 +581,15 @@ export default function InstancePage() {
         }}
         title={
           revokingInvite
-            ? `Revoke the invite for ${deleteTarget?.email}?`
-            : `Delete ${deleteTarget?.name ?? "user"}?`
+            ? t("admin.revokeInviteTitle", { email: String(deleteTarget?.email) })
+            : t("admin.deleteUserTitle", { name: deleteTarget?.name ?? t("admin.userFallback") })
         }
         description={
           revokingInvite
-            ? "Their invite link stops working, they can't sign in, and they're removed from the user list. This email can't be invited again."
-            : "They'll be removed from the user list and can't sign in. Their comments and activity stay. Give any projects they solely own a new owner first, or nobody will be able to manage them. This email can't be invited again."
+            ? t("admin.revokeInviteDescription")
+            : t("admin.deleteUserDescription")
         }
-        confirmLabel={revokingInvite ? "Revoke Invite" : "Delete"}
+        confirmLabel={revokingInvite ? t("admin.revokeInvite") : t("common.delete")}
         variant="danger"
         error={deleteError}
         onConfirm={handleDelete}

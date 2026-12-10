@@ -5,6 +5,8 @@ import useSWR from 'swr'
 import { FolderOpen, Film, Image as ImageIcon, Music, Clock, Users, AtSign, UserCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import { AssetGrid } from '@/components/projects/asset-grid'
 import type { Asset } from '@/types'
 
@@ -12,18 +14,18 @@ type AssetFilter = 'all' | 'owned' | 'shared' | 'mentioned' | 'assigned' | 'due_
 
 interface FilterOption {
   value: AssetFilter
-  label: string
+  labelKey: MessageKey
   icon: React.ElementType
   apiParam: string | null
 }
 
 const FILTERS: FilterOption[] = [
-  { value: 'all', label: 'All Assets', icon: FolderOpen, apiParam: null },
-  { value: 'owned', label: 'Owned', icon: UserCheck, apiParam: 'owned' },
-  { value: 'shared', label: 'Shared with me', icon: Users, apiParam: 'shared' },
-  { value: 'mentioned', label: 'Mentioned', icon: AtSign, apiParam: 'mentioned' },
-  { value: 'assigned', label: 'Assigned', icon: UserCheck, apiParam: 'assigned' },
-  { value: 'due_soon', label: 'Due soon', icon: Clock, apiParam: 'due_soon' },
+  { value: 'all', labelKey: 'projects.assets.filterAll', icon: FolderOpen, apiParam: null },
+  { value: 'owned', labelKey: 'projects.assets.filterOwned', icon: UserCheck, apiParam: 'owned' },
+  { value: 'shared', labelKey: 'projects.assets.filterShared', icon: Users, apiParam: 'shared' },
+  { value: 'mentioned', labelKey: 'projects.assets.filterMentioned', icon: AtSign, apiParam: 'mentioned' },
+  { value: 'assigned', labelKey: 'projects.assets.filterAssigned', icon: UserCheck, apiParam: 'assigned' },
+  { value: 'due_soon', labelKey: 'projects.assets.filterDueSoon', icon: Clock, apiParam: 'due_soon' },
 ]
 
 function buildKey(filter: AssetFilter): string {
@@ -32,6 +34,7 @@ function buildKey(filter: AssetFilter): string {
 }
 
 export default function AssetsPage() {
+  const t = useT()
   const [activeFilter, setActiveFilter] = React.useState<AssetFilter>('all')
 
   const swrKey = buildKey(activeFilter)
@@ -47,7 +50,7 @@ export default function AssetsPage() {
       {/* Left filter sidebar */}
       <div className="w-[200px] shrink-0 border-r border-border p-3 space-y-1">
         <p className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-text-tertiary">
-          Filters
+          {t('projects.assets.filters')}
         </p>
         {FILTERS.map((f) => {
           const Icon = f.icon
@@ -64,7 +67,7 @@ export default function AssetsPage() {
               )}
             >
               <Icon className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-              <span className="truncate">{f.label}</span>
+              <span className="truncate">{t(f.labelKey)}</span>
             </button>
           )
         })}
@@ -75,18 +78,18 @@ export default function AssetsPage() {
         {/* Header row */}
         <div className="mb-5">
           <h1 className="text-base font-semibold text-text-primary">
-            {FILTERS.find((f) => f.value === activeFilter)?.label ?? 'My Assets'}
+            {t(FILTERS.find((f) => f.value === activeFilter)?.labelKey ?? 'projects.assets.myAssets')}
           </h1>
           <p className="mt-0.5 text-[13px] text-text-tertiary">
             {activeFilter === 'all'
-              ? 'All assets accessible to you across projects.'
+              ? t('projects.assets.descriptionAll')
               : activeFilter === 'owned'
-                ? 'Assets you created.'
+                ? t('projects.assets.descriptionOwned')
                 : activeFilter === 'shared'
-                  ? 'Assets shared with you by others.'
+                  ? t('projects.assets.descriptionShared')
                   : activeFilter === 'due_soon'
-                    ? 'Assets due within the next 7 days.'
-                    : 'Filtered assets.'}
+                    ? t('projects.assets.descriptionDueSoon')
+                    : t('projects.assets.descriptionFiltered')}
           </p>
         </div>
 
@@ -104,11 +107,11 @@ export default function AssetsPage() {
               <FolderOpen className="h-7 w-7 text-text-tertiary" strokeWidth={1.5} />
             </div>
             <div className="text-center space-y-1">
-              <p className="text-sm font-medium text-text-primary">No assets found</p>
+              <p className="text-sm font-medium text-text-primary">{t('projects.assets.noAssetsFound')}</p>
               <p className="text-[13px] text-text-tertiary max-w-[280px]">
                 {activeFilter === 'all'
-                  ? 'Assets from your projects will appear here once uploaded.'
-                  : 'No assets match the current filter.'}
+                  ? t('projects.assets.emptyAll')
+                  : t('projects.assets.emptyFiltered')}
               </p>
             </div>
           </div>

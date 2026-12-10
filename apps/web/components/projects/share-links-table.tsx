@@ -8,6 +8,7 @@ import { withBasePath } from '@/lib/base-path'
 import { ContextMenuArea } from '@/components/shared/item-menu'
 import { ShareLinkMenuItems } from './menus/share-link-menu'
 import type { ShareLinkListItem } from '@/types'
+import { useT } from '@/lib/i18n/use-t'
 
 interface ShareLinksTableProps {
   shareLinks: ShareLinkListItem[]
@@ -27,6 +28,7 @@ export function ShareLinksTable({
   onViewActivity,
   frontendUrl,
 }: ShareLinksTableProps) {
+  const t = useT()
   const [search, setSearch] = React.useState('')
   const [copiedToken, setCopiedToken] = React.useState<string | null>(null)
 
@@ -58,7 +60,7 @@ export function ShareLinksTable({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search for Shares"
+          placeholder={t('share.searchShares')}
           className="w-full h-9 pl-9 pr-3 rounded-lg border border-border bg-bg-tertiary text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-border-focus transition-colors"
         />
       </div>
@@ -68,8 +70,8 @@ export function ShareLinksTable({
         <div className="flex-1 flex items-center justify-center py-16 text-center">
           <p className="text-sm text-text-tertiary">
             {shareLinks.length === 0
-              ? 'No share links yet. Create one by sharing an asset or folder.'
-              : 'No share links match your search.'}
+              ? t('share.tableEmpty')
+              : t('share.tableNoMatch')}
           </p>
         </div>
       ) : (
@@ -78,25 +80,25 @@ export function ShareLinksTable({
             <thead>
               <tr className="border-b border-border bg-bg-secondary">
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Title
+                  {t('share.columnTitle')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Link
+                  {t('share.columnLink')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Visibility
+                  {t('share.columnVisibility')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Access Type
+                  {t('share.columnAccessType')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Last Viewed
+                  {t('share.columnLastViewed')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Views
+                  {t('share.columnViews')}
                 </th>
                 <th className="px-4 py-2.5 text-left text-xs font-semibold text-text-tertiary uppercase tracking-wider">
-                  Activity
+                  {t('share.columnActivity')}
                 </th>
               </tr>
             </thead>
@@ -149,7 +151,7 @@ export function ShareLinksTable({
                         <button
                           onClick={(e) => handleCopy(link, e)}
                           className="flex items-center justify-center h-6 w-6 rounded border border-border bg-bg-tertiary hover:bg-bg-hover text-text-tertiary hover:text-text-primary transition-colors shrink-0"
-                          title="Copy link"
+                          title={t('share.copyLink')}
                         >
                           {isCopied ? (
                             <Check className="h-3 w-3 text-green-400" />
@@ -182,14 +184,14 @@ export function ShareLinksTable({
                     {/* Access Type */}
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center rounded-full border border-border bg-bg-tertiary px-2 py-0.5 text-xs text-text-secondary">
-                        Public
+                        {t('share.accessPublic')}
                       </span>
                     </td>
 
                     {/* Last Viewed */}
                     <td className="px-4 py-3">
                       <span className="text-xs text-text-tertiary">
-                        {link.last_viewed_at ? formatRelativeTime(link.last_viewed_at) : '—'}
+                        {link.last_viewed_at ? formatRelativeTime(link.last_viewed_at, t.locale) : '—'}
                       </span>
                     </td>
 
@@ -207,7 +209,7 @@ export function ShareLinksTable({
                         className="flex items-center gap-1.5 text-xs text-text-tertiary hover:text-text-primary transition-colors"
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        View Activity
+                        {t('share.viewActivity')}
                       </button>
                     </td>
                   </tr>
@@ -222,7 +224,7 @@ export function ShareLinksTable({
       {/* Footer count */}
       <div className="mt-3 shrink-0">
         <span className="text-xs text-text-tertiary">
-          {shareLinks.length} {shareLinks.length === 1 ? 'Share' : 'Shares'}
+          {t('share.shareCount', { count: shareLinks.length })}
         </span>
       </div>
     </div>
