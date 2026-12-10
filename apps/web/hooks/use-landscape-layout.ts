@@ -24,15 +24,15 @@ function isTextEntryFocused(): boolean {
  * `(orientation: landscape)`, except that a flip made while a text field has
  * focus and the viewport width is unchanged is ignored. Chrome on iOS shrinks
  * the layout viewport when the keyboard opens, so a portrait phone can briefly
- * match `landscape`; a real rotation always changes the width, so it still
- * applies. Without this, the comment sheet unmounts with its focused textarea
- * and the keyboard closes.
+ * match `landscape`; a real rotation changes the width, so it still applies.
+ * Without this, the comment sheet unmounts with its focused textarea and the
+ * keyboard closes.
  *
  * Limits of the width test:
- * - A held flip is re-checked on resize, not on blur. Leaving the field does
- *   not re-run the check, so a held flip keeps its old answer until the next
- *   resize.
- * - The width compared is the one from the previous resize. A rotation whose
+ * - A held flip is re-checked on the next resize or orientation change, not
+ *   on blur. Leaving the field does not re-run the check, so a held flip keeps
+ *   its old answer until one of those happens.
+ * - The width compared is the one from the previous check. A rotation whose
  *   first resize reports the final width while still portrait (852x852, then
  *   852x393) changes no width at the flip, so it is held too.
  */
@@ -41,7 +41,7 @@ export function useLandscapeLayout(): boolean {
   // reads the live query and width, so it never acts on a stale render.
   const raw = useMediaQuery(LANDSCAPE)
   const [stable, setStable] = useState(raw)
-  // Width at the previous check. Updated on every resize, so a later flip is
+  // Width at the previous check. Updated on every check, so a later flip is
   // compared against the width the page actually had.
   const widthRef = useRef<number | null>(null)
 
