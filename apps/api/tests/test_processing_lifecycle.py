@@ -228,7 +228,7 @@ def test_a_version_whose_output_already_exists_is_marked_ready_not_re_transcoded
     would redo hours of work to produce the same bytes."""
     from apps.api.tasks import cleanup_tasks
 
-    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(), version_number=2, deleted_at=None,
                             processing_status=ProcessingStatus.processing)
     db = _stuck_db(stuck, output=SimpleNamespace(s3_key_processed="processed/p/a/v"))
 
@@ -394,7 +394,7 @@ def test_the_ready_branch_is_kept_and_does_not_consume_the_cap():
     """
     from apps.api.tasks import cleanup_tasks
 
-    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(),
+    stuck = SimpleNamespace(id=uuid.uuid4(), asset_id=uuid.uuid4(), version_number=2, deleted_at=None,
                             processing_status=ProcessingStatus.processing)
     db = _stuck_db(stuck, output=SimpleNamespace(s3_key_processed="processed/p/a/v"))
     redis = _fake_redis()

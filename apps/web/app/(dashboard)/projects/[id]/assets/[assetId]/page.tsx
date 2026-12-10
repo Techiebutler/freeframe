@@ -8,6 +8,7 @@ import { VideoPlayer } from '@/components/review/video-player'
 import { AudioPlayer } from '@/components/review/audio-player'
 import { MobileCommentSheet, PEEK_PX, type SheetState } from '@/components/review/mobile-comment-sheet'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useLandscapeLayout } from '@/hooks/use-landscape-layout'
 import { useMediaTransport } from '@/hooks/use-media-transport'
 import { ImageViewer } from '@/components/review/image-viewer'
 import { AnnotationCanvas } from '@/components/review/annotation-canvas'
@@ -85,7 +86,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // column instead (#338): there the room is horizontal, and a sheet would eat
   // the little height there is.
   const isWide = useMediaQuery('(min-width: 768px)')
-  const isLandscape = useMediaQuery('(orientation: landscape)')
+  const isLandscape = useLandscapeLayout()
   const useSheet = !isWide && !isLandscape
   // Where the verdict controls go. The top bar is the first thing to run out of
   // room (see the credit's comment below): at 744px it was already full, and
@@ -720,9 +721,13 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             versions={versions}
             canDelete={canDeleteVersion}
             onVersionsChanged={() => {
-              // Deleting or restoring a version produces no event, so nothing else refetches.
+              // Deleting, restoring or setting the current version produces no
+              // event, so nothing else refetches.
               refetchVersions()
               refetchComments()
+            }}
+            onCurrentVersionSet={(version) => {
+              toast.info(`v${version.version_number} is now the current version`)
             }}
             onShownVersionDeleted={(deleted, now) => {
               toast.info(now

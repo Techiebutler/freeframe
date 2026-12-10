@@ -53,6 +53,7 @@ from ..services import s3_service
 from ..services import comment_export
 from ..services.branding_service import DEFAULT_ORG_NAME
 from ..services.guests import resolve_guest
+from ..services.versions import current_version
 from ..services.permissions import (
     require_asset_access, can_access_asset, can_access_asset_audited,
     validate_share_link_with_session, validate_asset_in_share,
@@ -1018,11 +1019,7 @@ def export_comments(
             AssetVersion.deleted_at.is_(None),
         ).first()
     else:
-        version = db.query(AssetVersion).filter(
-            AssetVersion.asset_id == asset.id,
-            AssetVersion.processing_status == ProcessingStatus.ready,
-            AssetVersion.deleted_at.is_(None),
-        ).order_by(AssetVersion.version_number.desc()).first()
+        version = current_version(db, asset.id, AssetVersion.processing_status == ProcessingStatus.ready)
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
 
@@ -1085,8 +1082,9 @@ def export_comments(
 
     # A version's comments are the threads that begin on it, picked as the
     # listing picks them: by the root's version, with every reply below it by
-    # `parent_id`, whatever version the reply carries (rows from before replies
-    # took their parent's version can differ). One recursive query down from the
+    # `parent_id`, to any depth (the listing stops at COMMENT_TREE_MAX_DEPTH),
+    # whatever version the reply carries (rows from before replies took their
+    # parent's version can differ). One recursive query down from the
     # roots, through live comments on this asset only: a deleted comment takes
     # its subtree with it, and a row filed under another asset (written before
     # guest comments validated version_id and parent_id) is not this version's.
@@ -1213,14 +1211,11 @@ def list_share_comments(
     validate_asset_in_share(db, link, asset)
     asset_id = asset.id
 
-    # The folder/grid preview has no version switcher, so it scopes to the latest ready version.
+    # The folder/grid preview has no version switcher, so it scopes to the current
+    # ready version: the one set as current, else the newest.
     if latest_only and not version_id:
         from ..models.asset import AssetVersion, ProcessingStatus
-        latest = db.query(AssetVersion).filter(
-            AssetVersion.asset_id == asset_id,
-            AssetVersion.deleted_at.is_(None),
-            AssetVersion.processing_status == ProcessingStatus.ready,
-        ).order_by(AssetVersion.version_number.desc()).first()
+        latest = current_version(db, asset_id, AssetVersion.processing_status == ProcessingStatus.ready)
         version_id = latest.id if latest else version_id
 
     # Get top-level comments — reuse same format as authenticated endpoint. Internal-visibility
@@ -1309,9 +1304,9 @@ def guest_comment(
 
     version_id = body.version_id
     # A supplied version has to belong to the asset the link resolved, not merely
-    # exist. Without the check the id was written straight through, and the export
-    # starts a version's threads from the comments filed under its id, so a
-    # comment filed here could surface in another asset's export.
+    # exist. Without the check the id was written straight through, filing the
+    # comment under another asset's version, where neither asset's listing or
+    # export shows it.
     if version_id:
         owned = db.query(AssetVersion).filter(
             AssetVersion.id == version_id, AssetVersion.asset_id == asset.id,
@@ -1320,15 +1315,11 @@ def guest_comment(
         if not owned:
             raise HTTPException(status_code=400, detail="version_id does not belong to this asset")
 
-    # Resolve version_id: the parent's for a reply, else provided, else the latest ready version
+    # Resolve version_id: the parent's for a reply, else provided, else the current ready version
     if parent:
         version_id = parent.version_id
     elif not version_id:
-        latest = db.query(AssetVersion).filter(
-            AssetVersion.asset_id == asset.id,
-            AssetVersion.deleted_at.is_(None),
-            AssetVersion.processing_status == ProcessingStatus.ready,
-        ).order_by(AssetVersion.version_number.desc()).first()
+        latest = current_version(db, asset.id, AssetVersion.processing_status == ProcessingStatus.ready)
         if latest:
             version_id = latest.id
         else:

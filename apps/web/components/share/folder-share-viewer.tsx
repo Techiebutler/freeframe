@@ -35,6 +35,7 @@ import { ShareBrandMark } from './share-brand-mark'
 import { usePageTitle } from '@/hooks/use-page-title'
 import { SHARE_ASSETS_PAGE_SIZE } from '@/lib/share-page'
 import { Avatar } from '@/components/shared/avatar'
+import { CommentBody } from '@/lib/linkify'
 import type {
   SharePermission,
   ShareLinkAppearance,
@@ -487,7 +488,7 @@ export function ShareCommentList({ comments, loading, canComment, onReply }: Sha
                   <span className="text-2xs text-text-tertiary">{formatShortDate(comment.created_at)}</span>
                   <span className="ml-auto text-2xs text-text-tertiary">#{i + 1}</span>
                 </div>
-                <p className="text-sm text-text-secondary mt-1 leading-relaxed">{comment.body}</p>
+                <p className="text-sm text-text-secondary mt-1 leading-relaxed"><CommentBody body={comment.body} /></p>
                 {comment.timecode_start != null && (
                   <span className="inline-flex items-center gap-1 mt-1 text-[10px] text-accent font-mono bg-accent/10 px-1.5 py-0.5 rounded">
                     {Math.floor(comment.timecode_start / 60)}:{String(Math.floor(comment.timecode_start % 60)).padStart(2, '0')}
@@ -521,7 +522,7 @@ export function ShareCommentList({ comments, loading, canComment, onReply }: Sha
                           <span className="text-xs font-medium text-text-primary">{rName}</span>
                           <span className="text-2xs text-text-tertiary">{formatShortDate(r.created_at)}</span>
                         </div>
-                        <p className="text-xs text-text-secondary mt-0.5">{r.body}</p>
+                        <p className="text-xs text-text-secondary mt-0.5"><CommentBody body={r.body} /></p>
                       </div>
                     </div>
                   )
