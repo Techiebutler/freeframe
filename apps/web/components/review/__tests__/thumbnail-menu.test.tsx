@@ -95,4 +95,12 @@ describe('ThumbnailMenu', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('There is no frame at that time'))
     expect(onChanged).not.toHaveBeenCalled()
   })
+
+  it('fits the transport bar as an icon button with the same menu', async () => {
+    renderMenu({ variant: 'icon' })
+    const trigger = screen.getByRole('button', { name: 'Thumbnail' })
+    expect(trigger.textContent).toBe('')
+    await user().click(trigger)
+    expect(await screen.findByRole('menuitem', { name: /use current frame/i })).toBeTruthy()
+  })
 })

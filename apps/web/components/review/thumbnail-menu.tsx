@@ -4,7 +4,7 @@ import * as React from 'react'
 import { Camera, ImageIcon, ImageUp, Loader2, RotateCcw } from 'lucide-react'
 
 import { api } from '@/lib/api'
-import { formatTimecode } from '@/lib/utils'
+import { cn, formatTimecode } from '@/lib/utils'
 import { DotsMenu, MenuAction, MenuSeparator } from '@/components/shared/item-menu'
 import { useToast } from '@/components/shared/toast'
 
@@ -30,6 +30,8 @@ export function ThumbnailMenu({
   currentTime,
   hasCustom,
   onChanged,
+  variant = 'button',
+  compact = false,
 }: {
   assetId: string
   versionId: string
@@ -38,6 +40,13 @@ export function ThumbnailMenu({
   hasCustom: boolean
   /** Refetch whatever shows the thumbnail. */
   onChanged: () => void
+  /**
+   * `icon` is a transport-bar button beside the player's other controls;
+   * `button` the labelled top-bar button.
+   */
+  variant?: 'icon' | 'button'
+  /** The player's touch size: its compact row uses 44px targets. */
+  compact?: boolean
 }) {
   const toast = useToast()
   const [busy, setBusy] = React.useState(false)
@@ -105,15 +114,30 @@ export function ThumbnailMenu({
           </>
         }
       >
-        <button
-          type="button"
-          disabled={busy}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium border border-border text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60"
-          title="Set the thumbnail"
-        >
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}
-          Thumbnail
-        </button>
+        {variant === 'icon' ? (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label="Thumbnail"
+            title="Set the thumbnail"
+            className={cn(
+              'flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60',
+              compact ? 'h-11 w-11' : 'h-7 w-7',
+            )}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium border border-border text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60"
+            title="Set the thumbnail"
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}
+            Thumbnail
+          </button>
+        )}
       </DotsMenu>
     </>
   )
