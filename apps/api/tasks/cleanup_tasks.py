@@ -23,6 +23,7 @@ from ..models.instance_branding import InstanceBranding
 from ..models.user import User
 from ..models.activity import Mention, ActivityLog, Notification
 from ..services.owned_keys import is_project_logo_key
+from ..services.asset_locks import lock_assets
 from ..services.versions import newer_version_ready
 from ..services.s3_service import (
     list_stale_multipart_uploads, abort_multipart_upload, delete_object, delete_prefix, list_keys,
@@ -713,9 +714,7 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
     # the Storage page does, deadlocks with a delete or restore, which take the
     # asset first. Held until the caller commits, one pass of short queries.
     if stuck:
-        db.query(Asset.id).filter(
-            Asset.id.in_({v.asset_id for v, _, _ in stuck})
-        ).order_by(Asset.id).with_for_update(key_share=True).all()
+        lock_assets(db, Asset.id.in_({v.asset_id for v, _, _ in stuck}))
 
     requeued = 0
     capped = []

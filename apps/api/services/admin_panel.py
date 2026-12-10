@@ -21,6 +21,7 @@ from ..models.asset import Asset, AssetVersion, MediaFile, ProcessingStatus
 from ..models.project import Project
 from ..models.user import User
 from . import storage as storage_service
+from .asset_locks import lock_assets
 from .versions import UNVIEWABLE_STATUSES, end_current_version
 from .activity_service import log_activity
 from .restore_rules import restore_asset_row, restore_version_row
@@ -437,23 +438,25 @@ def check_gate(db: Session, targets: dict, confirm_count: int, confirm_text: str
             "Reload the list and select again.",
         )
 
+    chosen_assets = {a["id"] for a in targets["assets"]}
+    # The lock an editor's delete or restore of a version takes
+    # (`_lock_live_asset`), so the two take turns on an asset and neither can
+    # take the version the other leaves. Taken before the version's own row,
+    # as there; the log entry naming the asset used to come after it, which
+    # could deadlock. Whole assets in the selection are in it too, all in id
+    # order, also when no version is selected: the delete alone takes them in
+    # the order its plan meets them, which deadlocks with another admin delete
+    # and with the stuck-processing sweep. See `services/asset_locks`.
+    locked = chosen_assets | {v["asset_id"] for v in versions}
+    if locked:
+        lock_assets(db, Asset.id.in_(locked))
+
     if versions:
-        chosen_assets = {a["id"] for a in targets["assets"]}
         chosen_projects = {p["id"] for p in targets["projects"]}
         at_risk = [
             v for v in versions
             if v["asset_id"] not in chosen_assets and v["project_id"] not in chosen_projects
         ]
-        # The lock an editor's delete or restore of a version takes
-        # (`_lock_live_asset`), so the two take turns on an asset and neither can
-        # take the version the other leaves. Taken before the version's own row,
-        # as there; the log entry naming the asset used to come after it, which
-        # could deadlock. Whole assets in the selection are in it too, all in one
-        # order, so two admin deletes cannot wait on each other. `key_share`
-        # leaves comments alone.
-        db.query(Asset.id).filter(
-            Asset.id.in_(chosen_assets | {v["asset_id"] for v in versions})
-        ).order_by(Asset.id).with_for_update(key_share=True).all()
         # An editor may have deleted one of them while this waited.
         still_live = db.query(AssetVersion.id).filter(
             AssetVersion.id.in_([v["id"] for v in versions]), AssetVersion.deleted_at.is_(None),
@@ -777,6 +780,11 @@ def restore(
             Project.id.in_(restored_project_ids),
         ).update({"deleted_at": None}, synchronize_session="fetch")
         db.flush()
+
+    # Each asset is written on its own below, in the order the request named
+    # them, so take them all in id order first. See `services/asset_locks`.
+    if asset_ids:
+        lock_assets(db, Asset.id.in_(asset_ids), Asset.deleted_at.isnot(None))
 
     blocked: list = []
 
