@@ -159,6 +159,8 @@ def test_comments_in_a_cycle_have_no_root_and_are_not_exported(client, db, w):
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["both-live", "v2-deleted"])
 def test_the_export_holds_what_the_listing_shows(client, db, w, deleted):
+    """The comparison holds within the listing's depth cap
+    (COMMENT_TREE_MAX_DEPTH); below it the export goes deeper by design."""
     from datetime import datetime, timezone
 
     v1_root, v2_root = _top_comment(db, w.v1), _top_comment(db, w.v2)

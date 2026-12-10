@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Links in comments are clickable.** A comment written `[label](https://…)` shows the label as a link, and a bare `http://` or `https://` address is linked as it stands, in the review panel and on folder share links, replies included. Links open in a new tab, and clicking one does not jump the player to the comment's timecode. Only http and https addresses are linked; anything else, `javascript:` included, stays plain text. Editing shows the text as written, and the comment export keeps it as written too. (#701 by @Lennart-Pingpong)
 - **`GET /me/assets?filter=uploaded` lists what you uploaded.** Every asset you have a live version of, a new version of a colleague's asset included, newest upload first, each with the version it is listed for as `uploaded_version`, which need not be the asset's latest. A version deleted on its own, a discarded upload included, no longer counts. `filter=owned` keeps its meaning, the assets you created, and `uploaded_version` is null on every other listing. (#399, #690 by @NopeCharon)
 
 ### Changed
