@@ -1,7 +1,7 @@
 """allow non-media uploads: instance setting and the `file` asset type
 
 Revision ID: d4a8e1c6b372
-Revises: f236700f0707
+Revises: 81b2943c7712
 Create Date: 2026-12-07
 
 Adds `instance_settings.allow_non_media_uploads` (off by default, so an upgrade
@@ -32,7 +32,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'd4a8e1c6b372'
-down_revision: Union[str, Sequence[str], None] = 'f236700f0707'
+down_revision: Union[str, Sequence[str], None] = '81b2943c7712'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
