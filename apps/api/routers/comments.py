@@ -1082,8 +1082,9 @@ def export_comments(
 
     # A version's comments are the threads that begin on it, picked as the
     # listing picks them: by the root's version, with every reply below it by
-    # `parent_id`, whatever version the reply carries (rows from before replies
-    # took their parent's version can differ). One recursive query down from the
+    # `parent_id`, to any depth (the listing stops at COMMENT_TREE_MAX_DEPTH),
+    # whatever version the reply carries (rows from before replies took their
+    # parent's version can differ). One recursive query down from the
     # roots, through live comments on this asset only: a deleted comment takes
     # its subtree with it, and a row filed under another asset (written before
     # guest comments validated version_id and parent_id) is not this version's.
@@ -1303,9 +1304,9 @@ def guest_comment(
 
     version_id = body.version_id
     # A supplied version has to belong to the asset the link resolved, not merely
-    # exist. Without the check the id was written straight through, and the export
-    # starts a version's threads from the comments filed under its id, so a
-    # comment filed here could surface in another asset's export.
+    # exist. Without the check the id was written straight through, filing the
+    # comment under another asset's version, where neither asset's listing or
+    # export shows it.
     if version_id:
         owned = db.query(AssetVersion).filter(
             AssetVersion.id == version_id, AssetVersion.asset_id == asset.id,
