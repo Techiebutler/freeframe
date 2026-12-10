@@ -18,7 +18,7 @@ import { CommentInput } from '@/components/review/comment-input'
 import { VersionSwitcher } from '@/components/review/version-switcher'
 import { VERDICT_ROW_CLASS, VerdictControls } from '@/components/review/verdict-controls'
 import { ShareDialog } from '@/components/review/share-dialog'
-import { ThumbnailMenu } from '@/components/review/thumbnail-menu'
+import { ThumbnailMenu, withThumbnailChoice } from '@/components/review/thumbnail-menu'
 import { CompareOverlay } from '@/components/review/compare/compare-overlay'
 import { useReviewStore } from '@/stores/review-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -65,7 +65,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const { asset, versions, isLoading, refetchComments, refetchVersions, togglePlayback } = useReview()
-  const { currentVersion, isDrawingMode, focusedCommentId, playheadTime, seekTo, setFocusedCommentId, setActiveAnnotation } = useReviewStore()
+  const { currentVersion, isDrawingMode, focusedCommentId, playheadTime, seekTo, setFocusedCommentId, setActiveAnnotation, setCurrentVersion } = useReviewStore()
   const { user, isSuperAdmin } = useAuthStore()
   const startVersionUpload = useUploadStore((s) => s.startVersionUpload)
   const toast = useToast()
@@ -459,13 +459,18 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
               canDeleteVersion && currentVersion && versionReady
                 ? ({ compact }) => (
                     <ThumbnailMenu
-                      variant="icon"
                       compact={compact}
                       assetId={asset.id}
                       versionId={currentVersion.id}
                       currentTime={playheadTime}
                       hasCustom={currentVersion.files?.[0]?.has_custom_thumbnail === true}
-                      onChanged={() => {
+                      onChanged={(result) => {
+                        // refetchVersions() refreshes the list but not the
+                        // version on screen, which the reset entry reads.
+                        const shown = useReviewStore.getState().currentVersion
+                        if (shown?.id === currentVersion.id) {
+                          setCurrentVersion(withThumbnailChoice(shown, result.custom))
+                        }
                         refetchVersions()
                         // The grid's thumbnails come from the folder listing.
                         void globalMutate(

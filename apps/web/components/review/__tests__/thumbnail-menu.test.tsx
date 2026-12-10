@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -18,7 +19,8 @@ vi.mock('@/lib/api', () => ({
 const toast = { success: vi.fn(), error: vi.fn() }
 vi.mock('@/components/shared/toast', () => ({ useToast: () => toast }))
 
-import { ThumbnailMenu } from '../thumbnail-menu'
+import { ThumbnailMenu, withThumbnailChoice } from '../thumbnail-menu'
+import type { AssetVersion } from '@/types'
 
 const user = () => userEvent.setup({ pointerEventsCheck: 0 })
 
@@ -38,7 +40,7 @@ function renderMenu(props: Partial<React.ComponentProps<typeof ThumbnailMenu>> =
 }
 
 async function openMenu() {
-  await user().click(screen.getByRole('button', { name: /thumbnail/i }))
+  await user().click(screen.getByRole('button', { name: 'Thumbnail' }))
 }
 
 describe('ThumbnailMenu', () => {
@@ -55,7 +57,8 @@ describe('ThumbnailMenu', () => {
     await openMenu()
     await user().click(await screen.findByRole('menuitem', { name: /use current frame/i }))
     await waitFor(() => expect(put).toHaveBeenCalledWith('/assets/a1/versions/v1/thumbnail', { time_seconds: 42.5 }))
-    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    // The server's answer goes to the page, which marks the version on screen.
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith({ thumbnail_url: 'u', custom: true }))
     expect(toast.success).toHaveBeenCalled()
   })
 
@@ -71,7 +74,7 @@ describe('ThumbnailMenu', () => {
     await openMenu()
     await user().click(await screen.findByRole('menuitem', { name: /reset to automatic/i }))
     await waitFor(() => expect(del).toHaveBeenCalledWith('/assets/a1/versions/v1/thumbnail'))
-    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith({ thumbnail_url: 'u', custom: false }))
   })
 
   it('uploads a chosen image', async () => {
@@ -96,11 +99,56 @@ describe('ThumbnailMenu', () => {
     expect(onChanged).not.toHaveBeenCalled()
   })
 
-  it('fits the transport bar as an icon button with the same menu', async () => {
-    renderMenu({ variant: 'icon' })
+  it('is an icon button, with the touch size the compact transport row uses', () => {
+    renderMenu({ compact: true })
     const trigger = screen.getByRole('button', { name: 'Thumbnail' })
     expect(trigger.textContent).toBe('')
-    await user().click(trigger)
-    expect(await screen.findByRole('menuitem', { name: /use current frame/i })).toBeTruthy()
+    expect(trigger.className).toContain('h-11')
+  })
+
+  it('follows a change without a reload: the reset entry comes and goes', async () => {
+    // What the page does with onChanged: put the answer on the version shown.
+    function Page() {
+      const [version, setVersion] = React.useState<AssetVersion>({
+        id: 'v1',
+        files: [{ id: 'f1', has_custom_thumbnail: false }],
+      } as unknown as AssetVersion)
+      return (
+        <ThumbnailMenu
+          assetId="a1"
+          versionId="v1"
+          currentTime={1}
+          hasCustom={version.files?.[0]?.has_custom_thumbnail === true}
+          onChanged={(r) => setVersion((v) => withThumbnailChoice(v, r.custom))}
+        />
+      )
+    }
+    render(<Page />)
+    await openMenu()
+    await user().click(await screen.findByRole('menuitem', { name: /use current frame/i }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Thumbnail' })).not.toHaveProperty('disabled', true))
+    await openMenu()
+    await user().click(await screen.findByRole('menuitem', { name: /reset to automatic/i }))
+    await waitFor(() => expect(del).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Thumbnail' })).not.toHaveProperty('disabled', true))
+    await openMenu()
+    await screen.findByRole('menuitem', { name: /use current frame/i })
+    expect(screen.queryByRole('menuitem', { name: /reset to automatic/i })).toBeNull()
+  })
+})
+
+describe('withThumbnailChoice', () => {
+  it('marks the first file and leaves the rest alone', () => {
+    const v = { id: 'v1', files: [{ id: 'a' }, { id: 'b' }] } as unknown as AssetVersion
+    const marked = withThumbnailChoice(v, true)
+    expect(marked.files?.[0]).toMatchObject({ id: 'a', has_custom_thumbnail: true })
+    expect(marked.files?.[1]).toEqual({ id: 'b' })
+    expect(v.files?.[0]).toEqual({ id: 'a' })
+  })
+
+  it('leaves a version without files as it is', () => {
+    const v = { id: 'v1', files: [] } as unknown as AssetVersion
+    expect(withThumbnailChoice(v, true)).toBe(v)
   })
 })

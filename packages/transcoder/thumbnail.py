@@ -8,6 +8,8 @@ frame from the original rather than in the browser means the thumbnail never
 depends on which rung the player happened to be streaming.
 """
 import json
+import logging
+import math
 import subprocess
 from pathlib import Path
 
@@ -20,16 +22,38 @@ from .ffmpeg_transcoder import (
 )
 from .redact import redact_presigned_urls
 
+log = logging.getLogger(__name__)
+
 # A seek and one decoded frame: seconds even on a large original, since ffmpeg
 # seeks the presigned URL with range requests rather than reading up to it.
 _FRAME_TIMEOUT_SECONDS = 120
+# An output-side seek decodes everything up to the frame, so it gets longer.
+_DECODE_TO_FRAME_TIMEOUT_SECONDS = 300
+_IMAGE_TIMEOUT_SECONDS = 60
+# Refuses a small file that declares a huge picture before it is decoded:
+# a 746 KB PNG can declare 16000x16000 and take a gigabyte to decode.
+MAX_IMAGE_PIXELS = 50_000_000
+# Containers without a seek index. An input seek there can land anywhere: it
+# returns a frame from elsewhere in the file, or none at all before EOF.
+_UNINDEXED_FORMATS = {"mpegts"}
+# A time read off a frame boundary as 12.999999 frames still means frame 13.
+_FRAME_EPSILON = 1e-6
 
 
 class ThumbnailError(RuntimeError):
-    """ffmpeg could not make the picture. The message is safe to show."""
+    """ffmpeg could not make the picture.
+
+    `str(e)` is a fixed message that is safe to show an editor. `detail` is
+    ffmpeg's last stderr line, presigned URLs redacted, for the log only: it
+    can name temp paths and the storage host.
+    """
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
 
 
-def _run(cmd: list[str], timeout: int) -> str:
+def _run(cmd: list[str], timeout: int, failure: str) -> str:
     try:
         done = subprocess.run(
             cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
@@ -37,16 +61,43 @@ def _run(cmd: list[str], timeout: int) -> str:
     except subprocess.TimeoutExpired as e:
         raise ThumbnailError("Making the thumbnail took too long") from e
     if done.returncode != 0:
-        # The command line carries a presigned URL; never let it reach a log or
-        # a response unredacted.
+        # The command line carries a presigned URL; never let it reach a log
+        # unredacted.
         lines = (done.stderr or "").strip().splitlines()
         detail = redact_presigned_urls(lines[-1]) if lines else ""
-        raise ThumbnailError(f"ffmpeg failed: {detail}" if detail else "ffmpeg failed")
+        raise ThumbnailError(failure, detail)
     return done.stdout
 
 
+def _rate(raw: str | None) -> float:
+    num, _, den = (raw or "").partition("/")
+    try:
+        return float(num) / float(den) if float(den) else 0.0
+    except ValueError:
+        return 0.0
+
+
+def frame_start(time_seconds: float, fps: float, duration: float) -> float:
+    """The start of the frame a paused player shows at `time_seconds`.
+
+    A paused browser shows the frame at or before its `currentTime`, which is
+    almost never on a frame boundary, while ffmpeg's seek returns the first
+    frame at or after the time it is given. Snapping down to the frame's start
+    makes the two agree. A time at or past the end (the player stopped at the
+    end) is the last frame. Without a frame rate the time is used as it is.
+    """
+    t = max(0.0, time_seconds)
+    if fps <= 0:
+        return t
+    frame = math.floor(t * fps + _FRAME_EPSILON)
+    if duration > 0:
+        last = max(0, math.ceil(duration * fps - _FRAME_EPSILON) - 1)
+        frame = min(frame, last)
+    return frame / fps
+
+
 def render_frame(input_url: str, time_seconds: float, out_path: str | Path) -> None:
-    """Write the frame at `time_seconds` of the video at `input_url` as a thumbnail JPEG.
+    """Write the frame shown at `time_seconds` of the video at `input_url` as a thumbnail JPEG.
 
     HDR and Dolby Vision profile 5 are mapped to SDR exactly as the automatic
     thumbnail is, so a chosen frame looks like the one it replaces.
@@ -54,48 +105,91 @@ def render_frame(input_url: str, time_seconds: float, out_path: str | Path) -> N
     probe = json.loads(_run(
         [
             "ffprobe", "-v", "error", "-print_format", "json",
-            "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM, input_url,
+            "-show_format", "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
+            input_url,
         ],
         timeout=_FRAME_TIMEOUT_SECONDS,
+        failure="The original could not be read",
     ) or "{}")
     streams = probe.get("streams") or []
     if not streams:
         raise ThumbnailError("The original has no video stream")
     stream = streams[0]
+    fmt = probe.get("format") or {}
+    fps = _rate(stream.get("r_frame_rate")) or _rate(stream.get("avg_frame_rate"))
+    duration = float(stream.get("duration") or fmt.get("duration") or 0)
+    at = f"{frame_start(time_seconds, fps, duration):.6f}"
+
     is_hdr = stream.get("color_transfer") in _HDR_TRANSFERS
     dv_software = _dovi_profile(stream) == 5
     vf = _thumbnail_filter(is_hdr, dv_software, pick=False)
+    out = Path(out_path)
+    tail = [
+        "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
+        "-vf", vf, "-q:v", "2", "-frames:v", "1", str(out),
+    ]
+    # Before -i: an input seek, which jumps through the file instead of
+    # decoding everything up to the frame, and decodes from the keyframe
+    # before it. After -i: decode from the start and drop frames until the
+    # time, slower but right in a file without an index.
+    input_seek = ["ffmpeg", "-y", "-v", "error", "-ss", at, "-i", input_url, *tail]
+    output_seek = ["ffmpeg", "-y", "-v", "error", "-i", input_url, "-ss", at, *tail]
+
+    format_names = set((fmt.get("format_name") or "").split(","))
+    attempts = (
+        [(output_seek, _DECODE_TO_FRAME_TIMEOUT_SECONDS)]
+        if format_names & _UNINDEXED_FORMATS
+        else [
+            (input_seek, _FRAME_TIMEOUT_SECONDS),
+            # An input seek that decoded nothing before EOF: try once more the
+            # slow way before saying there is no frame.
+            (output_seek, _DECODE_TO_FRAME_TIMEOUT_SECONDS),
+        ]
+    )
+    for cmd, timeout in attempts:
+        out.unlink(missing_ok=True)
+        _run(cmd, timeout=timeout, failure="The frame could not be taken from the original")
+        if out.exists() and out.stat().st_size > 0:
+            return
+    raise ThumbnailError("There is no frame at that time")
+
+
+def image_format(head: bytes) -> str | None:
+    """`png` or `jpeg` from a file's first bytes, else None.
+
+    The client's Content-Type is not evidence, and ffmpeg left to itself
+    detects any container it can read: an MKV renamed to .png renders fine.
+    """
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    return None
+
+
+def render_image(in_path: str | Path, out_path: str | Path) -> None:
+    """Fit an uploaded PNG or JPEG into the thumbnail box and write it as JPEG."""
+    src = Path(in_path)
+    with src.open("rb") as f:
+        kind = image_format(f.read(8))
+    if kind is None:
+        raise ThumbnailError("The image must be a JPEG or PNG")
     out = Path(out_path)
     out.unlink(missing_ok=True)
     _run(
         [
             "ffmpeg", "-y", "-v", "error",
-            # Before -i: an input seek, which jumps through the file instead of
-            # decoding everything up to the frame. Accurate to the frame, since
-            # ffmpeg decodes from the keyframe before it and drops the rest.
-            "-ss", f"{max(0.0, time_seconds):.3f}",
-            "-i", input_url,
-            "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
-            "-vf", vf, "-q:v", "2", "-frames:v", "1", str(out),
-        ],
-        timeout=_FRAME_TIMEOUT_SECONDS,
-    )
-    if not out.exists() or out.stat().st_size == 0:
-        # A time at or past the last frame decodes nothing.
-        raise ThumbnailError("There is no frame at that time")
-
-
-def render_image(in_path: str | Path, out_path: str | Path) -> None:
-    """Fit an uploaded picture into the thumbnail box and write it as JPEG."""
-    out = Path(out_path)
-    out.unlink(missing_ok=True)
-    _run(
-        [
-            "ffmpeg", "-y", "-v", "error", "-i", str(in_path),
+            # Only the local file, read by the demuxer its magic bytes name,
+            # which refuses anything but a real PNG or JPEG.
+            "-protocol_whitelist", "file",
+            "-f", f"{kind}_pipe",
+            "-max_pixels", str(MAX_IMAGE_PIXELS),
+            "-i", str(src),
             "-vf", f"{_THUMB_GEOMETRY},format=yuvj420p",
             "-q:v", "2", "-frames:v", "1", str(out),
         ],
-        timeout=60,
+        timeout=_IMAGE_TIMEOUT_SECONDS,
+        failure="The image could not be read",
     )
     if not out.exists() or out.stat().st_size == 0:
         raise ThumbnailError("The image could not be read")

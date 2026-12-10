@@ -7,15 +7,28 @@ import { api } from '@/lib/api'
 import { cn, formatTimecode } from '@/lib/utils'
 import { DotsMenu, MenuAction, MenuSeparator } from '@/components/shared/item-menu'
 import { useToast } from '@/components/shared/toast'
+import type { AssetVersion } from '@/types'
 
-interface ThumbnailResponse {
+/** What each thumbnail endpoint answers: the version's thumbnail now. */
+export interface ThumbnailResponse {
   thumbnail_url: string | null
   custom: boolean
 }
 
 /**
- * A video version's thumbnail, chosen by hand (#703), for the review page's
- * top bar. Editors and owners only; the page decides whether to show it.
+ * `version` with its first file marked as having a chosen thumbnail or not,
+ * for the version on screen after the menu changed it.
+ */
+export function withThumbnailChoice(version: AssetVersion, custom: boolean): AssetVersion {
+  const [first, ...rest] = version.files ?? []
+  if (!first) return version
+  return { ...version, files: [{ ...first, has_custom_thumbnail: custom }, ...rest] }
+}
+
+/**
+ * A video version's thumbnail, chosen by hand (#703): an icon button in the
+ * player's transport bar. Editors and owners only; the page decides whether
+ * to show it.
  *
  * "Use current frame" is the main path: scrub, pause, set. It sends the
  * player's time and the server takes that frame from the original upload, so
@@ -30,7 +43,6 @@ export function ThumbnailMenu({
   currentTime,
   hasCustom,
   onChanged,
-  variant = 'button',
   compact = false,
 }: {
   assetId: string
@@ -38,13 +50,12 @@ export function ThumbnailMenu({
   /** The player's position in seconds, read when the menu entry is picked. */
   currentTime: number
   hasCustom: boolean
-  /** Refetch whatever shows the thumbnail. */
-  onChanged: () => void
   /**
-   * `icon` is a transport-bar button beside the player's other controls;
-   * `button` the labelled top-bar button.
+   * The server's answer after a change. The page puts it on the version it
+   * shows, so the menu's reset entry follows at once, and refetches whatever
+   * else shows the thumbnail.
    */
-  variant?: 'icon' | 'button'
+  onChanged: (result: ThumbnailResponse) => void
   /** The player's touch size: its compact row uses 44px targets. */
   compact?: boolean
 }) {
@@ -56,8 +67,7 @@ export function ThumbnailMenu({
   const run = async (work: () => Promise<ThumbnailResponse>, done: string) => {
     setBusy(true)
     try {
-      await work()
-      onChanged()
+      onChanged(await work())
       toast.success(done)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not change the thumbnail')
@@ -114,30 +124,18 @@ export function ThumbnailMenu({
           </>
         }
       >
-        {variant === 'icon' ? (
-          <button
-            type="button"
-            disabled={busy}
-            aria-label="Thumbnail"
-            title="Set the thumbnail"
-            className={cn(
-              'flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60',
-              compact ? 'h-11 w-11' : 'h-7 w-7',
-            )}
-          >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium border border-border text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60"
-            title="Set the thumbnail"
-          >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}
-            Thumbnail
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={busy}
+          aria-label="Thumbnail"
+          title="Set the thumbnail"
+          className={cn(
+            'flex items-center justify-center rounded text-text-tertiary hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-60',
+            compact ? 'h-11 w-11' : 'h-7 w-7',
+          )}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
+        </button>
       </DotsMenu>
     </>
   )
