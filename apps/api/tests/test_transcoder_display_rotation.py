@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from packages.transcoder.base import TranscodeJob
+from packages.transcoder.input_policy import upload_input_args
 from packages.transcoder.ffmpeg_transcoder import (
     FFmpegTranscoder,
     _plan_attempts,
@@ -97,8 +98,15 @@ def _graph(cmd):
 
 
 def _global_args(cmd):
-    """What comes before -i: the decode the command asks for."""
-    return cmd[2:cmd.index("-i")]
+    """What comes before -i: the decode the command asks for.
+
+    The upload input policy sits just before -i too; it is checked to be
+    there and then left out, so these tests keep asserting only the decode.
+    """
+    before = cmd[2:cmd.index("-i")]
+    policy = upload_input_args()
+    assert before[-len(policy):] == policy, before
+    return before[:-len(policy)]
 
 
 def _boxes(cmd):

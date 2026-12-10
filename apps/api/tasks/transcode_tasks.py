@@ -386,6 +386,7 @@ def backfill_media_metadata(self):
         _PRIMARY_VIDEO_STREAM,
         parse_probe_metadata,
     )
+    from packages.transcoder.input_policy import upload_input_args
     from packages.transcoder.redact import redact_presigned_urls
 
     db = SessionLocal()
@@ -401,7 +402,10 @@ def backfill_media_metadata(self):
                     Params={"Bucket": settings.s3_bucket, "Key": media_file.s3_key_raw},
                     ExpiresIn=3600,
                 )
-                cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format"]
+                cmd = [
+                    "ffprobe", "-v", "error", "-print_format", "json",
+                    *upload_input_args(), "-show_format",
+                ]
                 if asset_type == AssetType.video:
                     cmd += ["-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM]
                 probe = subprocess.run(cmd + [url], capture_output=True, text=True, timeout=300)

@@ -14,6 +14,7 @@ from typing import Optional
 import boto3
 from botocore.config import Config
 from .base import BaseTranscoder, TranscodeJob, TranscodeResult, VideoMetadata
+from .input_policy import upload_input_args
 from .redact import redact_presigned_urls, redacted_timeout
 
 # FFmpeg's uppercase `V` excludes streams flagged with the attached_pic disposition.
@@ -1837,7 +1838,8 @@ class FFmpegTranscoder(BaseTranscoder):
         try:
             probed = self._run(
                 [
-                    "ffprobe", "-v", "error", "-select_streams", _PRIMARY_VIDEO_STREAM,
+                    "ffprobe", "-v", "error", *upload_input_args(),
+                    "-select_streams", _PRIMARY_VIDEO_STREAM,
                     "-read_intervals", interval,
                     "-show_entries", "packet=pts_time,flags",
                     "-print_format", "json", input_url,
@@ -1910,7 +1912,7 @@ class FFmpegTranscoder(BaseTranscoder):
             traced = subprocess.run(
                 [
                     "ffmpeg", "-v", "trace", *seek, "-t", f"{length:g}",
-                    "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}", "-c", "copy",
+                    *upload_input_args(), "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}", "-c", "copy",
                     "-bsf:v", "trace_headers", "-f", "null", "-",
                 ],
                 capture_output=True, text=True, errors="replace", timeout=600,
@@ -2072,7 +2074,7 @@ class FFmpegTranscoder(BaseTranscoder):
         """Get video metadata using streaming (no full download)."""
         input_url = self._get_presigned_url(s3_key)
         cmd = [
-            "ffprobe", "-v", "error", "-print_format", "json",
+            "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
             "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
             "-show_format", input_url,
         ]
@@ -2088,7 +2090,8 @@ class FFmpegTranscoder(BaseTranscoder):
         thumb_dir = tempfile.mkdtemp()
         try:
             cmd = [
-                "ffmpeg", "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
+                "ffmpeg", *upload_input_args(), "-i", input_url,
+                "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
                 "-vf", f"fps=0.1,{_THUMB_GEOMETRY},format=yuvj420p",
                 "-q:v", "2",
                 f"{thumb_dir}/thumb_%04d.jpg",
@@ -2120,7 +2123,7 @@ class FFmpegTranscoder(BaseTranscoder):
             # Note: ffprobe result is used for metadata logging only;
             # _run() already fail-fasts on non-zero exit.
             cmd = [
-                "ffprobe", "-v", "error", "-print_format", "json",
+                "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
                 "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
                 "-show_format", input_url,
             ]
@@ -2158,7 +2161,7 @@ class FFmpegTranscoder(BaseTranscoder):
 
             # 2. Check if input has an audio stream
             audio_cmd = [
-                "ffprobe", "-v", "error", "-print_format", "json",
+                "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
                 "-show_streams", "-select_streams", "a", input_url,
             ]
             audio_result = self._run(audio_cmd, timeout=120, label="ffprobe")
@@ -2303,7 +2306,7 @@ class FFmpegTranscoder(BaseTranscoder):
                 thing being avoided.
                 """
                 cmd = [
-                    "ffmpeg", "-y", "-i", input_url,
+                    "ffmpeg", "-y", *upload_input_args(), "-i", input_url,
                     "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
                 ]
                 if has_audio:
@@ -2471,7 +2474,7 @@ class FFmpegTranscoder(BaseTranscoder):
                     ffmpeg_cmd += cpu_upload["args"]
                 elif not dv_software:
                     ffmpeg_cmd += _BACKEND_HWACCEL.get(backend, [])
-                ffmpeg_cmd += ["-i", input_url]
+                ffmpeg_cmd += [*upload_input_args(), "-i", input_url]
                 ffmpeg_cmd += ["-filter_complex", filter_complex]
                 if cpu_plan is not None:
                     ffmpeg_cmd += ["-filter_complex_threads", str(cpu_plan[1])]
@@ -2789,7 +2792,7 @@ class FFmpegTranscoder(BaseTranscoder):
             thumb_path = work_dir / "thumb_0001.jpg"
             thumb_vf = _thumbnail_filter(is_hdr, dv_software)
             thumb_cmd = [
-                "ffmpeg", "-y", "-i", input_url,
+                "ffmpeg", "-y", *upload_input_args(), "-i", input_url,
                 "-vf", thumb_vf, "-q:v", "2", "-frames:v", "1",
                 str(work_dir / "thumb_%04d.jpg"),
             ]
