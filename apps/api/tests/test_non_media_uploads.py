@@ -7,10 +7,13 @@ accepted. The rules this file pins:
 * Only the allowed media types reach the transcoder. Anything else becomes an
   `AssetType.file` asset whose version is `ready` the moment its upload
   completes, with nothing dispatched.
-* A file that is not media is stored under `application/octet-stream`,
-  whatever type the client declared, and is only ever handed out as a download.
-  The declared type is the uploader's word: served inline, a file declared
-  `text/html` would run as a page on the storage origin.
+* A file that is not media is uploaded under `application/octet-stream`,
+  whatever type the client declared, and is only ever handed out as a download
+  signed to be served as `application/octet-stream`. The declared type is the
+  uploader's word: served inline, a file declared `text/html` would run as a
+  page on the storage origin.
+* The declared type is normalized once, before any check: `Video/MP4` and
+  `video/mp4; codecs=avc1` are `video/mp4`.
 * An asset keeps the kind it was created with. A media file is not a version
   of a file asset, and the other way round.
 
@@ -33,7 +36,8 @@ from apps.api.models.asset import (
 from apps.api.models.instance_settings import InstanceSettings
 from apps.api.schemas.upload import (
     ALLOWED_MIME_TYPES, NON_MEDIA_CONTENT_TYPE, InitiateUploadRequest,
-    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, version_type_error,
+    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, normalize_mime,
+    version_type_error,
 )
 from apps.api.services import storage as storage_service
 
@@ -62,7 +66,8 @@ def test_file_is_an_asset_type_and_a_file_type():
 
 
 def test_the_migration_adds_the_column_and_both_enum_values():
-    """The model change ships with its migration, on the one head."""
+    """The model change ships with its migration. That there is one head is
+    `test_branding_key_guard.py`'s check."""
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -71,7 +76,6 @@ def test_the_migration_adds_the_column_and_both_enum_values():
     cfg.set_main_option("script_location", os.path.join(api_dir, "alembic"))
     scripts = ScriptDirectory.from_config(cfg)
 
-    assert scripts.get_heads() == ["d4a8e1c6b372"]
     with open(scripts.get_revision("d4a8e1c6b372").path) as fh:
         source = fh.read()
     assert "ALTER TYPE assettype ADD VALUE IF NOT EXISTS 'file'" in source
@@ -125,6 +129,27 @@ def test_only_the_allowed_types_are_media():
 def test_the_recorded_type_of_a_file_that_is_not_media(declared, stored):
     assert non_media_mime(declared) == stored
     assert len(non_media_mime(declared)) <= 100
+
+
+@pytest.mark.parametrize("declared, normalized", [
+    ("video/mp4", "video/mp4"),
+    ("Video/MP4", "video/mp4"),
+    ("video/mp4; codecs=avc1", "video/mp4"),
+    ("  IMAGE/PNG ; q=1 ", "image/png"),
+    ("", ""),
+    (None, ""),
+])
+def test_a_declared_type_is_normalized(declared, normalized):
+    assert normalize_mime(declared) == normalized
+
+
+def test_media_outside_the_allowed_types_is_a_file():
+    """Where the instance allows files, these upload as files and are not
+    transcoded."""
+    for mime in ("video/mp2t", "video/3gpp", "application/mxf", "image/avif",
+                 "image/bmp", "audio/opus", "audio/webm"):
+        assert not is_media_mime(mime)
+        assert mime_to_asset_type(mime) == AssetType.file
 
 
 def test_an_asset_keeps_the_kind_it_was_created_with():
@@ -312,6 +337,59 @@ def test_media_uploads_as_before_whatever_the_setting(live_db, seed, started):
         assert media_file.mime_type == "video/quicktime"
         # Media is stored under the type it was declared as, as it always was.
         assert started[-1][1] == "video/quicktime"
+
+
+@pytest.mark.parametrize("declared", ["Video/MP4", "video/mp4; codecs=avc1", " VIDEO/mp4 "])
+def test_a_media_type_is_media_however_it_is_written(live_db, seed, started, declared):
+    """MIME types are case-insensitive and may carry parameters. The setting
+    is on, so a missed match would not be refused: it would become a file."""
+    owner = seed.user()
+    project = seed.project(owner)
+    _set_allowed(live_db, True)
+
+    result = _new_asset(live_db, owner, project, filename="clip.mp4", mime=declared)
+
+    asset = live_db.query(Asset).filter(Asset.id == result.asset_id).one()
+    media_file = live_db.query(MediaFile).filter(MediaFile.version_id == result.version_id).one()
+    assert asset.asset_type == AssetType.video
+    assert media_file.file_type == FileType.video
+    assert media_file.mime_type == "video/mp4"
+    assert started == [(media_file.s3_key_raw, "video/mp4")]
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+@pytest.mark.parametrize("declared", ["Video/MP4", "video/mp4; codecs=avc1"])
+def test_a_media_version_is_media_however_its_type_is_written(
+    live_db, seed, started, handler, declared,
+):
+    owner = seed.user()
+    project = seed.project(owner)
+    _set_allowed(live_db, True)
+    asset = seed.media(project, owner)
+
+    result = _new_version(handler, live_db, owner, project, asset, filename="clip-2.mp4", mime=declared)
+
+    media_file = live_db.query(MediaFile).filter(MediaFile.version_id == result.version_id).one()
+    assert media_file.file_type == FileType.video
+    assert media_file.mime_type == "video/mp4"
+    assert started == [(media_file.s3_key_raw, "video/mp4")]
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+def test_a_differently_written_media_type_is_not_a_version_of_a_file_asset(
+    live_db, seed, started, handler,
+):
+    owner = seed.user()
+    project = seed.project(owner)
+    _set_allowed(live_db, True)
+    asset, _v1, _mf = _file_asset(live_db, owner, project)
+
+    with pytest.raises(HTTPException) as refused:
+        _new_version(handler, live_db, owner, project, asset, filename="clip.mp4",
+                     mime="Video/MP4; codecs=avc1")
+
+    assert refused.value.detail == "This asset is not media. Upload a media file as a new asset."
+    assert started == []
 
 
 def test_a_file_that_is_not_media_uploads_once_the_setting_is_on(live_db, seed, started):
@@ -528,8 +606,10 @@ class _Unclosed:
 
 def test_the_transcode_task_does_not_transcode_a_file_that_is_not_media(live_db, seed, monkeypatch):
     """`/upload/complete` never dispatches one. A task that arrives for one
-    anyway (a requeue, a manual dispatch) finishes it without reading it."""
-    from apps.api.tasks import transcode_tasks
+    anyway (a stray redispatch, a non-discard abort) finishes it without
+    reading it, and leaves it as `/upload/complete` would: no derived bytes,
+    the requeue counter cleared, the event pages refresh on, no webhook."""
+    from apps.api.tasks import cleanup_tasks, transcode_tasks
 
     owner = seed.user()
     project = seed.project(owner)
@@ -540,6 +620,11 @@ def test_the_transcode_task_does_not_transcode_a_file_that_is_not_media(live_db,
     for name in ("_process_video", "_process_audio", "_process_image",
                  "_record_derived_size", "get_s3_client", "_notify_webhook"):
         monkeypatch.setattr(transcode_tasks, name, getattr(untouched, name))
+    published = MagicMock()
+    cleared = MagicMock()
+    monkeypatch.setattr(transcode_tasks, "_publish_event", published)
+    monkeypatch.setattr(cleanup_tasks, "_clear_stuck_requeue_attempts", cleared)
+    assert media_file.derived_size_bytes is None
 
     transcode_tasks.process_asset.run(str(asset.id), str(version.id))
 
@@ -549,6 +634,11 @@ def test_the_transcode_task_does_not_transcode_a_file_that_is_not_media(live_db,
     assert version.processing_status == ProcessingStatus.ready
     assert media_file.s3_key_processed is None
     assert media_file.s3_key_thumbnail is None
+    assert media_file.derived_size_bytes == 0
+    cleared.assert_called_once_with(version.id)
+    published.assert_called_once_with(str(project.id), "transcode_complete", {
+        "asset_id": str(asset.id), "version_id": str(version.id),
+    })
 
 
 # ───────────────────────────────────────────── streams and downloads
@@ -584,6 +674,39 @@ def test_a_file_that_is_not_media_downloads_as_an_attachment(as_user, seed, live
     presign.assert_called_once()
     assert presign.call_args.args == (media_file.s3_key_raw,)
     assert presign.call_args.kwargs["download_filename"] == "brief.zip"
+    # Signed as the type storage answers with: a store that guesses a type
+    # from the key's extension (SeaweedFS) cannot serve it as anything else.
+    assert presign.call_args.kwargs["response_content_type"] == NON_MEDIA_CONTENT_TYPE
+
+
+def test_a_media_download_keeps_the_type_it_is_stored_under(as_user, seed, live_db):
+    owner = seed.user()
+    project = seed.project(owner)
+    asset = seed.media(project, owner)
+
+    with patch.object(assets_module, "generate_presigned_get_url",
+                      return_value="https://s3.example/signed") as presign:
+        r = as_user(owner).get(f"/assets/{asset.id}/stream?download=true")
+
+    assert r.status_code == 200, r.text
+    assert presign.call_args.kwargs["response_content_type"] is None
+
+
+def test_the_presigned_download_signs_the_type_and_the_disposition():
+    """What the two download routes pass reaches the signed URL."""
+    from urllib.parse import parse_qs, urlparse
+    from apps.api.services.s3_service import generate_presigned_get_url
+
+    url = generate_presigned_get_url(
+        "raw/p/a/v/original.html", download_filename="page.html",
+        response_content_type=NON_MEDIA_CONTENT_TYPE,
+    )
+    query = parse_qs(urlparse(url).query)
+    assert query["response-content-type"] == [NON_MEDIA_CONTENT_TYPE]
+    assert query["response-content-disposition"][0].startswith("attachment")
+
+    plain = parse_qs(urlparse(generate_presigned_get_url("raw/p/a/v/original.mp4")).query)
+    assert "response-content-type" not in plain
 
 
 def test_the_download_menu_of_a_file_offers_only_the_original(as_user, seed, live_db):
@@ -727,6 +850,34 @@ def test_viewing_a_shared_file_presigns_nothing(
     mock_presign.assert_not_called()
 
 
+@patch("apps.api.routers.share._log_share_activity")
+@patch("apps.api.routers.share.generate_presigned_get_url")
+@patch("apps.api.routers.share._share_media_file")
+@patch("apps.api.routers.share.validate_asset_in_share")
+@patch("apps.api.routers.share._get_asset")
+@patch("apps.api.routers.share.validate_share_link_with_session")
+def test_a_shared_file_downloads_as_octet_stream(
+    mock_validate, mock_get_asset, _mock_in_share, mock_media_file, mock_presign, _mock_log,
+    client, mock_db,
+):
+    asset_id = uuid.uuid4()
+    mock_validate.return_value = _share_link(asset_id, allow_download=True)
+    asset, media_file = _shared_file(asset_id)
+    mock_get_asset.return_value = asset
+    mock_media_file.return_value = media_file
+    mock_presign.return_value = "https://s3.example/signed"
+
+    with patch("apps.api.routers.share.shown_versions", return_value=[]):
+        response = client.get(f"/share/some-token/stream/{asset_id}?download=true")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["url"] == "https://s3.example/signed"
+    mock_presign.assert_called_once()
+    assert mock_presign.call_args.args == (media_file.s3_key_raw,)
+    assert mock_presign.call_args.kwargs["download_filename"]
+    assert mock_presign.call_args.kwargs["response_content_type"] == NON_MEDIA_CONTENT_TYPE
+
+
 def test_a_guest_gets_the_extension_of_a_file_and_no_more_of_its_name():
     from apps.api.routers.share import _file_extension
 
@@ -738,3 +889,66 @@ def test_a_guest_gets_the_extension_of_a_file_and_no_more_of_its_name():
     # Media has a thumbnail and its own icon; nothing of its file name is sent.
     video = SimpleNamespace(asset_type=AssetType.video)
     assert _file_extension(video, SimpleNamespace(original_filename="clip.mov")) is None
+
+
+def _list_shared(db, link, folder_id=None):
+    from apps.api.routers.share import get_folder_share_assets
+    with patch("apps.api.routers.share.generate_presigned_get_url", return_value="https://s3.example/t"):
+        res = get_folder_share_assets(
+            link.token, folder_id=folder_id, page=1, per_page=50,
+            share_session=None, db=db, current_user=None,
+        )
+    return {a.name: a.file_extension for a in res.assets}
+
+
+def test_a_folder_link_lists_the_extension_of_a_file_and_none_for_media(live_db, seed):
+    """The default listing (a folder link, or a project link without items)."""
+    from apps.api.models.share import ShareLink
+
+    owner = seed.user()
+    project = seed.project(owner)
+    folder = seed.folder(project, owner)
+    archive, _v, _mf = _file_asset(live_db, owner, project, filename="Archive.ZIP")
+    archive.folder_id = folder.id
+    seed.media(project, owner, name="clip", folder=folder)
+    link = ShareLink(token=f"folder-{uuid.uuid4()}", created_by=owner.id, folder_id=folder.id)
+    live_db.add(link)
+    live_db.flush()
+
+    assert _list_shared(live_db, link) == {"Archive": "zip", "clip": None}
+
+
+def test_a_multi_item_link_lists_the_extension_of_a_file_and_none_for_media(live_db, seed):
+    """A project link whose items are assets, listed at its root."""
+    from apps.api.models.share import ShareLink, ShareLinkItem
+
+    owner = seed.user()
+    project = seed.project(owner)
+    archive, _v, _mf = _file_asset(live_db, owner, project, filename="Archive.ZIP")
+    clip = seed.media(project, owner, name="clip")
+    link = ShareLink(token=f"multi-{uuid.uuid4()}", created_by=owner.id, project_id=project.id)
+    live_db.add(link)
+    live_db.flush()
+    live_db.add_all([
+        ShareLinkItem(share_link_id=link.id, asset_id=archive.id),
+        ShareLinkItem(share_link_id=link.id, asset_id=clip.id),
+    ])
+    live_db.flush()
+
+    assert _list_shared(live_db, link) == {"Archive": "zip", "clip": None}
+
+
+# ───────────────────────────────────────────── other routes
+
+def test_a_file_asset_cannot_be_watermarked(as_user, seed, live_db):
+    """The task would run ffmpeg on the raw bytes, fail, and retry."""
+    owner = seed.user()
+    project = seed.project(owner)
+    asset, _version, _mf = _file_asset(live_db, owner, project)
+
+    with patch("apps.api.tasks.celery_app.send_task_safe") as dispatch:
+        r = as_user(owner).post(f"/assets/{asset.id}/apply-watermark")
+
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "This file is not media and cannot be watermarked."
+    dispatch.assert_not_called()

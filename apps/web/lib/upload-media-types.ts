@@ -99,9 +99,10 @@ export const UNKNOWN_FILE_TYPE = 'application/octet-stream'
 
 /** Whether a file sent as this type is media: the server makes an image,
  *  audio or video asset of it and transcodes it. Anything else is stored as
- *  it is, and is ready the moment its upload completes. */
+ *  it is, and is ready the moment its upload completes. The type is compared
+ *  as the server compares it: lower case, without parameters. */
 export function isMediaType(mimeType: string): boolean {
-  return ALLOWED.has(mimeType)
+  return ALLOWED.has((mimeType ?? '').split(';', 1)[0].trim().toLowerCase())
 }
 
 /** The type a file that is not media is sent as: the browser's own, or

@@ -24,8 +24,8 @@ describe('FileViewer', () => {
     expect(screen.getByText('PDF')).toBeInTheDocument()
   })
 
-  it('works from the bare extension a share link sends', () => {
-    const { container } = render(<FileViewer name="Brief" fileName="docx" />)
+  it('works from the extension a share link sends, given with its dot', () => {
+    const { container } = render(<FileViewer name="Brief" fileName=".docx" />)
     expect(screen.getByText('Document · DOCX')).toBeInTheDocument()
     expect(container.querySelector('svg[data-file-kind="document"]')).toBeInTheDocument()
   })

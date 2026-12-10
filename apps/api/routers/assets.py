@@ -26,7 +26,8 @@ from ..services.downloads import (
 from .hls_proxy import create_hls_token
 from ..schemas.upload import (
     InitiateUploadRequest, InitiateUploadResponse,
-    NON_MEDIA_CONTENT_TYPE, file_type_for, is_media_mime, non_media_mime, version_type_error,
+    NON_MEDIA_CONTENT_TYPE, file_type_for, is_media_mime, non_media_mime, normalize_mime,
+    version_type_error,
 )
 from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
 from ..services.restore_rules import RESTORABLE_STATUSES, version_comes_back
@@ -638,6 +639,10 @@ def get_stream_url(
                 asset, media_file, choice,
                 version_in_name(ready_versions(db, asset.id), media_file.version_id),
             ),
+            # Not left to the stored type: see NON_MEDIA_CONTENT_TYPE.
+            response_content_type=(
+                NON_MEDIA_CONTENT_TYPE if asset.asset_type == AssetType.file else None
+            ),
         )
     elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
         # Route through the HLS proxy so the master playlist, variant
@@ -686,13 +691,14 @@ def initiate_new_version(
 
     # See initiate_upload: a type that is not media is accepted only where the
     # instance allows it, and only as a version of an asset that is not media.
-    media = is_media_mime(body.mime_type)
+    declared = normalize_mime(body.mime_type)
+    media = is_media_mime(declared)
     if not media and not get_allow_non_media_uploads(db):
         raise HTTPException(status_code=400, detail="Unsupported file type")
-    type_error = version_type_error(asset.asset_type, body.mime_type)
+    type_error = version_type_error(asset.asset_type, declared)
     if type_error:
         raise HTTPException(status_code=400, detail=type_error)
-    mime_type = body.mime_type if media else non_media_mime(body.mime_type)
+    mime_type = declared if media else non_media_mime(declared)
     guard_error = upload_guard_error(db, body.file_size_bytes)
     if guard_error:
         raise HTTPException(status_code=400, detail=guard_error)

@@ -30,7 +30,7 @@ export type ActivityAction =
   | "approved"
   | "rejected";
 
-export type FileType = "image" | "audio" | "video" | "document";
+export type FileType = "image" | "audio" | "video" | "document" | "file";
 
 export type MetadataFieldType = "text" | "number" | "date" | "select" | "multi_select";
 

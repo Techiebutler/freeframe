@@ -55,10 +55,21 @@ def process_asset(self, asset_id: str, version_id: str):
         if asset.asset_type == AssetType.file:
             # A file that is not media is never transcoded: /upload/complete
             # marks it ready and does not dispatch it. One that arrives here
-            # anyway (a requeue, a manual dispatch) is finished the same way,
-            # without a read of the source and without an output prefix.
+            # anyway (a stray redispatch, or a non-discard /upload/abort after
+            # the object was assembled) is finished the same way, without a
+            # read of the source and without an output prefix: no derived
+            # files, the requeue counter cleared, and the event pages refresh
+            # on. No webhook, as from /upload/complete: nothing was transcoded.
+            if media_file.derived_size_bytes is None:
+                media_file.derived_size_bytes = 0
             version.processing_status = ProcessingStatus.ready
             db.commit()
+            from .cleanup_tasks import _clear_stuck_requeue_attempts
+            _clear_stuck_requeue_attempts(version.id)
+            _publish_event(str(asset.project_id), "transcode_complete", {
+                "asset_id": asset_id,
+                "version_id": version_id,
+            })
             return
 
         # Reset to processing status before each attempt, and mark when the

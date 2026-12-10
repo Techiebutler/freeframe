@@ -28,12 +28,17 @@ ALLOWED_MIME_TYPES = {
     "video/webm", "video/mpeg", "video/x-ms-wmv",
 }
 
-# What a file that is not media is stored as in the bucket, whatever type the
-# client declared. The declared type is the uploader's word and nothing checks
-# it, so it must never become the Content-Type storage answers with: a file
-# declared `text/html` and opened from a presigned URL would run as a page on
-# the storage origin. The declared type is still recorded on the media file
-# row, where the interface reads it to pick an icon.
+# The type a file that is not media is uploaded under, and the type every
+# download of it is signed to be served as, whatever type the client declared.
+# The declared type is the uploader's word and nothing checks it, so it must
+# never become the Content-Type storage answers with: a file declared
+# `text/html` and opened from a presigned URL would run as a page on the
+# storage origin. The upload's type alone does not hold on every store:
+# SeaweedFS reads exactly this value as "no type given" and guesses one from
+# the key's extension. So a download presign also signs this value as the
+# response type (`ResponseContentType`), with an attachment disposition, and
+# that is what keeps the file a download. The declared type is still recorded
+# on the media file row, where the interface reads it to pick an icon.
 NON_MEDIA_CONTENT_TYPE = "application/octet-stream"
 
 # `type/subtype` in the characters RFC 6838 allows, parameters left out.
@@ -42,9 +47,22 @@ _MIME_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A
 _MAX_STORED_MIME_LENGTH = 100
 
 
+def normalize_mime(mime_type: str | None) -> str:
+    """A declared type as the upload routes compare and store it: lower case,
+    parameters and surrounding space removed. MIME types are case-insensitive
+    and an API client may send `Video/MP4` or `video/mp4; codecs=avc1`, which
+    are both `video/mp4`. Both initiate routes call this once, before any
+    other check, so every check and the stored value see the same type."""
+    return (mime_type or "").split(";", 1)[0].strip().lower()
+
+
 def is_media_mime(mime_type: str) -> bool:
     """Whether a file of this type is media: uploaded as an image, audio or
-    video asset and sent to the transcoder. Everything else is a plain file."""
+    video asset and sent to the transcoder. Everything else is a plain file.
+
+    Takes a type from normalize_mime. A media type that is not in
+    ALLOWED_MIME_TYPES (`video/mp2t`, `video/3gpp`, `application/mxf`) is not
+    media here: where the instance allows files, it uploads as one."""
     return mime_type in ALLOWED_MIME_TYPES
 
 
@@ -56,7 +74,7 @@ def non_media_mime(mime_type: str) -> str:
     `application/octet-stream`: a browser reports "" for a file it does not
     know, and that is no reason to refuse the upload.
     """
-    cleaned = (mime_type or "").split(";", 1)[0].strip().lower()
+    cleaned = normalize_mime(mime_type)
     if len(cleaned) > _MAX_STORED_MIME_LENGTH or not _MIME_SHAPE.match(cleaned):
         return NON_MEDIA_CONTENT_TYPE
     return cleaned

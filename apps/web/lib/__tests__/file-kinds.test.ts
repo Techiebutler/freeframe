@@ -16,9 +16,11 @@ describe('fileExtension', () => {
     expect(fileExtension('Q3 Budget (final).xlsx')).toBe('xlsx')
   })
 
-  it('takes a bare extension, which is all a share link sends', () => {
-    expect(fileExtension('zip')).toBe('zip')
+  it('takes an extension on its own only with its dot', () => {
     expect(fileExtension('.zip')).toBe('zip')
+    // Without a dot it is a file's name: README, Makefile, a file called "pdf".
+    expect(fileExtension('zip')).toBe('')
+    expect(fileExtension('README')).toBe('')
   })
 
   it('is empty for a name without one', () => {
@@ -94,6 +96,7 @@ describe('an asset\'s file', () => {
   })
 
   it('is read from the extension in a share listing', () => {
+    expect(assetFileHint({ asset_type: 'file', file_extension: 'pdf' })).toEqual({ name: '.pdf', mimeType: null })
     expect(assetFileKind({ asset_type: 'file', file_extension: 'pdf' })).toBe('pdf')
   })
 
@@ -157,4 +160,18 @@ describe('assetDisplayName', () => {
     expect(assetDisplayName({ name: 'Makefile', asset_type: 'file', file_extension: null })).toBe('Makefile')
     expect(nameWithExtension('Makefile', null)).toBe('Makefile')
   })
+
+  it.each(['README', 'LICENSE', 'Makefile', 'notes', 'pdf'])(
+    'shows a file named %s, with no dot, under its own name and no kind',
+    async (filename) => {
+      const { assetDisplayName } = await import('../file-kinds')
+      const asset = {
+        name: filename,
+        asset_type: 'file',
+        latest_version: { files: [{ original_filename: filename, mime_type: 'application/octet-stream' }] },
+      }
+      expect(assetDisplayName(asset)).toBe(filename)
+      expect(assetFileKind(asset)).toBe('generic')
+    },
+  )
 })

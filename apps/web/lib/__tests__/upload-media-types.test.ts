@@ -196,6 +196,14 @@ describe('isMediaType', () => {
     expect(isMediaType('')).toBe(false)
   })
 
+  it('reads a type as the server does: any case, parameters ignored', () => {
+    expect(isMediaType('Video/MP4')).toBe(true)
+    expect(isMediaType('video/mp4; codecs=avc1')).toBe(true)
+    // Media the server does not transcode is a file there, and here.
+    expect(isMediaType('video/mp2t')).toBe(false)
+    expect(isMediaType('video/3gpp')).toBe(false)
+  })
+
   it('names a type for a file the browser has none for', () => {
     expect(nonMediaMimeFor('')).toBe('application/octet-stream')
     expect(nonMediaMimeFor('application/zip')).toBe('application/zip')

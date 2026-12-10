@@ -18,6 +18,13 @@ value, and on this schema it also proposes unrelated index churn.
 
 The downgrade drops the column and leaves the enum values in place. PostgreSQL
 cannot remove an enum value, and rows may use it.
+
+Before a downgrade, hard-delete or convert every `assets` row with
+`asset_type = 'file'` and every `media_files` row with `file_type = 'file'`.
+The release before this one has no `file` member in `AssetType` or
+`FileType`, and SQLAlchemy raises `LookupError` on such a row: a project
+listing that holds one answers 500 for the whole project. A soft delete is not
+enough, because `media_files` has no `deleted_at` and keeps the value.
 """
 from typing import Sequence, Union
 

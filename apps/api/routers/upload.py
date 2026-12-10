@@ -34,7 +34,8 @@ from ..schemas.upload import (
     CompleteUploadRequest, CompleteUploadResponse, AbortUploadRequest,
     ResumeUploadResponse,
     CHUNK_SIZE_BYTES, NON_MEDIA_CONTENT_TYPE, _format_bytes,
-    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, version_type_error,
+    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, normalize_mime,
+    version_type_error,
 )
 from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
 from ..services.versions import next_version_number
@@ -56,10 +57,13 @@ def initiate_upload(
 ):
     # Validate mime type. A type that is not media is accepted only where the
     # instance allows files that are not media, and never reaches the transcoder.
-    media = is_media_mime(body.mime_type)
+    # Every check below and the stored value read the normalized type, so
+    # `Video/MP4` and `video/mp4; codecs=avc1` are the `video/mp4` they mean.
+    declared = normalize_mime(body.mime_type)
+    media = is_media_mime(declared)
     if not media and not get_allow_non_media_uploads(db):
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {body.mime_type}")
-    mime_type = body.mime_type if media else non_media_mime(body.mime_type)
+    mime_type = declared if media else non_media_mime(declared)
     guard_error = upload_guard_error(db, body.file_size_bytes)
     if guard_error:
         raise HTTPException(status_code=400, detail=guard_error)
@@ -80,7 +84,7 @@ def initiate_upload(
             raise HTTPException(status_code=404, detail="Asset not found")
         if asset.project_id != body.project_id:
             raise HTTPException(status_code=400, detail="Asset does not belong to the specified project")
-        type_error = version_type_error(asset.asset_type, body.mime_type)
+        type_error = version_type_error(asset.asset_type, declared)
         if type_error:
             raise HTTPException(status_code=400, detail=type_error)
     else:
@@ -97,7 +101,7 @@ def initiate_upload(
             if not folder:
                 raise HTTPException(status_code=404, detail="Folder not found")
 
-        asset_type = mime_to_asset_type(body.mime_type)
+        asset_type = mime_to_asset_type(declared)
         asset = Asset(
             project_id=body.project_id,
             name=body.asset_name,

@@ -52,6 +52,7 @@ from ..services.owned_keys import is_project_logo_key, sign_if_owned
 from ..services.avatar_keys import sign_avatar
 from ..services.s3_service import generate_presigned_get_url, build_download_filename
 from ..schemas.asset import DownloadOption
+from ..schemas.upload import NON_MEDIA_CONTENT_TYPE
 from ..services.downloads import (
     describe_choices, download_choices, download_filename, may_download_original,
     original_allowed_for_download, pick_or_refuse, version_in_name,
@@ -1782,6 +1783,10 @@ def get_share_stream_url(
                 # Only the versions the link shows, so a link that hides the
                 # history does not give it away in a file name.
                 version_in_name(shown_versions(db, link, asset), media_file.version_id),
+            ),
+            # Not left to the stored type: see NON_MEDIA_CONTENT_TYPE.
+            response_content_type=(
+                NON_MEDIA_CONTENT_TYPE if asset.asset_type == AssetType.file else None
             ),
         )
     elif asset.asset_type == AssetType.video and media_file.s3_key_processed:

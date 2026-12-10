@@ -10,7 +10,7 @@
  * with a plain textarea, no timecode control and no version concept at all
  * (#117, #123).
  */
-import { assetDisplayName } from '@/lib/file-kinds'
+import { assetDisplayName, extensionAsFileName } from '@/lib/file-kinds'
 import * as React from 'react'
 import { ArrowLeft, ChevronDown, Download, Loader2, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import { useReview, type CreateCommentPayload } from '@/components/review/review-provider'
@@ -470,7 +470,7 @@ function ShareReviewInner({
             // where the link allows one.
             <FileViewer
               name={assetDisplayName(asset)}
-              fileName={(asset as any).file_extension}
+              fileName={extensionAsFileName((asset as any).file_extension)}
               sizeBytes={(asset as any).file_size}
               onDownload={
                 allowDownload

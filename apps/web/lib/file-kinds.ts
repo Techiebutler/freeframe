@@ -75,17 +75,23 @@ const KIND_BY_MIME: Readonly<Record<string, FileKind>> = {
 }
 
 /** `name`'s extension, lower case and without its dot; '' when it has none.
- *  Also takes a bare extension, with or without the dot ("zip", ".zip"). */
+ *  A name without a dot has none: "README" is a file name, not the extension
+ *  "readme". An extension on its own is passed with its dot (".zip"); see
+ *  `assetFileHint`, which turns a share listing's bare `file_extension` into one. */
 export function fileExtension(name: string | null | undefined): string {
   if (!name) return ''
   const dot = name.lastIndexOf('.')
-  // A leading dot and a word is a hidden file's whole name, except when the
-  // caller passed an extension on its own.
-  if (dot < 0) return /^[a-z0-9]{1,8}$/i.test(name) ? name.toLowerCase() : ''
+  if (dot < 0) return ''
   return name.slice(dot + 1).toLowerCase()
 }
 
-/** The kind of a file, from its name (or bare extension) and its MIME type. */
+/** A share listing's bare `file_extension` ("zip") as a name the helpers here
+ *  read (".zip"), or null when there is none. */
+export function extensionAsFileName(extension: string | null | undefined): string | null {
+  return extension ? `.${extension}` : null
+}
+
+/** The kind of a file, from its name (or ".ext") and its MIME type. */
 export function fileKindFor(name?: string | null, mimeType?: string | null): FileKind {
   const byExtension = KIND_BY_EXTENSION[fileExtension(name)]
   if (byExtension) return byExtension
@@ -119,22 +125,23 @@ export interface FileBearing {
   asset_type: string
   /** Team listings: the latest version's file. */
   latest_version?: { files?: Array<{ original_filename?: string | null; mime_type?: string | null }> } | null
-  /** Share listings, which send the extension and nothing else of the name. */
+  /** Share listings, which send the extension (no dot) and nothing else of the name. */
   file_extension?: string | null
 }
 
-/** The name (or bare extension) and MIME type of the file an asset holds. */
+/** The name (or ".ext", from a share listing) and MIME type of the file an
+ *  asset holds. */
 export function assetFileHint(asset: FileBearing): { name: string | null; mimeType: string | null } {
   const file = asset.latest_version?.files?.[0]
   return {
-    name: file?.original_filename ?? asset.file_extension ?? null,
+    name: file?.original_filename ?? extensionAsFileName(asset.file_extension),
     mimeType: file?.mime_type ?? null,
   }
 }
 
 /**
- * `name` with the extension of `fileName` (a file's name, or a bare
- * extension) on its end, unless it is there already or there is none.
+ * `name` with the extension of `fileName` (a file's name, or ".ext") on its
+ * end, unless it is there already or there is none.
  */
 export function nameWithExtension(name: string, fileName: string | null | undefined): string {
   const extension = fileExtension(fileName)

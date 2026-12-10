@@ -34,8 +34,10 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 
 function getFileIcon(fileType: string, fileName?: string) {
   // A file that is not media gets the icon of its kind, whatever family the
-  // browser filed it under (an SVG and a PSD are "image/").
-  if (!isMediaType(fileType) && fileKindFor(fileName, fileType) !== 'generic') {
+  // browser filed it under (an SVG and a PSD are "image/", an .mts is
+  // "video/"), and the generic one when it has no kind: the icon the grid
+  // shows for it once it is uploaded.
+  if (!isMediaType(fileType)) {
     return <FileTypeIcon kind={fileKindFor(fileName, fileType)} className="h-5 w-5" />
   }
   if (fileType.startsWith('video/')) return <Film className="h-5 w-5" />
