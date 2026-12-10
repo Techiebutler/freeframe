@@ -58,7 +58,8 @@ The convention, as the code keeps it:
   a project stamps only the project. Locking the project's assets first
   deadlocked with the reaper (reproduced): the cascade held the asset and
   wanted a version the reaper had written, and the reaper wanted the asset.
-  In the reaper's order the cascade only queues behind it.
+  For one asset, the cascade now queues behind the reaper. With several, the
+  orders still differ (see the third case below).
 
 A purge is not one id order across the whole pass. *Empty trash* locks
 every root before any cascade, so an asset it reaches in a trashed project's
@@ -71,7 +72,7 @@ doors work in live projects only. The sweep takes only assets with a version
 stuck in processing, and *Empty trash* refuses a selection with a version
 still being written (`_still_being_written`), a check made before its locks.
 
-Two cases are not fixed, both as they are on main (each reproduced there):
+Three cases are not fixed, all as they are on main (each reproduced there):
 
 * The retention collector against the stuck-processing sweep, across two
   trashed projects: the collector holds an asset in one project's cascade
@@ -89,6 +90,15 @@ Two cases are not fixed, both as they are on main (each reproduced there):
   with the reaper above. Barely reachable: the Storage page lists the files
   of live projects only, so this takes a page opened before the project was
   trashed, or a direct API call.
+* The upload reaper against a purge that reaches two or more assets with a
+  stale upload each (*Empty trash* or *Delete permanently* on a trashed
+  project or on several trashed files, or the collector). The reaper writes
+  all its versions first, in version id order, and their assets at its
+  commit; the purge goes asset by asset, in asset id order here and in plan
+  order on main, so either can deadlock depending on how the ids fall.
+  Barely reachable: it needs two uploads abandoned past the reaper's window
+  inside the purged set, purged during an hourly reaper pass. In our runs the
+  reaper was the one cancelled, and its pass runs again at the next beat.
 """
 import uuid
 
