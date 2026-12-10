@@ -26,12 +26,13 @@ The convention, as the code keeps it:
   (`admin_panel.check_gate`), the admin trash restore (`admin_panel.restore`)
   and the stuck-processing sweep (`tasks/cleanup_tasks`). The sweep and the
   Storage page then write versions, after the assets.
-* The admin trash restore locks nothing under a trashed parent, which it
-  refuses anyway. Its projects in id order; then its assets whose project is
-  live as the transaction sees it (the projects it just restored included);
-  then, after writing those, its versions whose asset and project are live,
-  in id order, FOR NO KEY UPDATE of the versions alone. The restore rule
-  (`services/restore_rules`) may still leave a locked row in the trash.
+* The admin trash restore locks nothing it refuses (a trashed project, or
+  for a version a trashed asset). Its projects in id order; then its assets
+  whose project is live as the transaction sees it (the projects it just
+  restored included); then, after writing those, its versions whose asset
+  and project are live, in id order, FOR NO KEY UPDATE of the versions
+  alone. The restore rule (`services/restore_rules`) may still leave a
+  locked row in the trash.
 * *Empty trash* and *Delete permanently* (`admin_panel.purge_from_trash`)
   lock their roots one at a time, `FOR UPDATE`: the projects in id order,
   then the assets, then the versions, each in id order, and then cascade.
@@ -39,29 +40,55 @@ The convention, as the code keeps it:
   versions, ...), its scans ordered by id, and cascades each root as soon as
   it has locked it. `FOR UPDATE` conflicts with the lock here as much as
   with itself, so only the order keeps them apart.
-* In a cascade an asset is locked before its versions. A project's cascade
-  locks all of its assets in id order before it touches a version
-  (`_purge_project`); a folder's locks each asset, in id order, before that
-  asset's versions (`_purge_folder`); an asset root is already locked. This
-  matters because the cascade deletes an asset's versions before the asset,
-  and deleting its current version writes the asset's row (`ON DELETE SET
-  NULL`). A version root writes no asset row: a trashed version is not its
-  asset's current version, since only a ready version can be set as current
-  and the doors that trash one clear it (`end_current_version`).
+* A cascade deletes an asset's versions before the asset's row, and
+  deleting its current version writes that row too (`ON DELETE SET NULL`).
+  A folder's cascade locks each asset, in id order, before that asset's
+  versions (`_purge_folder`), and an asset root is already locked. A
+  version root writes no asset row: a trashed version is not its asset's
+  current version, since only a ready version can be set as current and the
+  doors that trash one clear it (`end_current_version`).
+* The exception: a project's cascade takes its assets in id order but does
+  not lock them first (`_purge_project`), so it deletes a version before it
+  writes, or locks, the version's asset row. That is the order of the upload
+  reaper (`_reap_stale_uploads`), which soft-deletes stale versions, flushes,
+  and writes their asset only at its commit, when it strips one left with no
+  live version (`_strip_asset_with_no_versions`). It strips only an asset
+  not itself in the trash, and under a trashed parent that means one in a
+  trashed project: trashing an asset or a folder stamps the asset, trashing
+  a project stamps only the project. Locking the project's assets first
+  deadlocked with the reaper (reproduced): the cascade held the asset and
+  wanted a version the reaper had written, and the reaper wanted the asset.
+  In the reaper's order the cascade only queues behind it.
 
 A purge is not one id order across the whole pass. *Empty trash* locks
 every root before any cascade, so an asset it reaches in a trashed project's
 cascade is locked after its asset roots, whatever the ids; the collector
 cascades each project before it scans the next table. What keeps the other
-doors out of a cycle there: the restore locks nothing under a trashed
-parent, and a project it brings back it locks first, at the project level,
-where the purge waits for it. The folder doors work in live projects only.
-The Storage page can take a live asset in a trashed project, but it takes
-and writes live rows only, none of which is a purge's root, so it holds
-nothing the purge has locked before the cascade. The sweep takes only
-assets with a version stuck in processing, and *Empty trash* refuses a
-selection with a version still being written (`_still_being_written`), a
-check made before its locks.
+doors out of a cycle there: the restore locks nothing it refuses (a trashed
+project, or for a version a trashed asset), and a project it brings back it
+locks first, at the project level, where the purge waits for it. The folder
+doors work in live projects only. The sweep takes only assets with a version
+stuck in processing, and *Empty trash* refuses a selection with a version
+still being written (`_still_being_written`), a check made before its locks.
+
+Two cases are not fixed, both as they are on main (each reproduced there):
+
+* The retention collector against the stuck-processing sweep, across two
+  trashed projects: the collector holds an asset in one project's cascade
+  and reaches the other project's assets later, while the sweep has locked
+  assets of both in id order. Barely reachable: the sweep marks a version
+  stuck under a trashed parent failed within `STUCK_PROCESSING_TIMEOUT_HOURS`
+  (6 by default), after which it no longer takes that asset, and the
+  collector reaches only projects trashed longer than the retention window
+  (30 days by default).
+* The Storage page deleting a version of a live asset in a trashed project
+  while *Empty trash* or the collector cascades that project. The Storage
+  page holds no purge root, but it locks the asset and then writes the
+  version, while the cascade deletes the version and then writes the asset.
+  Locking the project's assets first would close this one and open the cycle
+  with the reaper above. Barely reachable: the Storage page lists the files
+  of live projects only, so this takes a page opened before the project was
+  trashed, or a direct API call.
 """
 import uuid
 

@@ -327,15 +327,9 @@ def _purge_project(db, project_id, counts: PurgeCounts) -> None:
     if p is None:
         return
     # assets first (covers foldered + loose); folder loops below are then empty.
-    # All of them locked up front, in id order, as every door that takes
-    # several assets (`services/asset_locks`), and before any of their
-    # versions: `_purge_asset` deletes the versions first, and deleting an
-    # asset's current version writes the asset's row (ON DELETE SET NULL).
-    asset_ids = [a.id for a in db.query(Asset.id).filter(
-        Asset.project_id == project_id,
-    ).order_by(Asset.id).with_for_update().all()]
-    for aid in asset_ids:
-        _purge_asset(db, aid, counts)
+    # In id order, as every door that takes several assets (`services/asset_locks`).
+    for a in db.query(Asset).filter(Asset.project_id == project_id).order_by(Asset.id).all():
+        _purge_asset(db, a.id, counts)
     for f in db.query(Folder).filter(Folder.project_id == project_id, Folder.parent_id.is_(None)).all():
         _purge_folder(db, f.id, counts)
     # catch orphaned folders (folders.parent_id has no same-project constraint) not reachable from the project's root folders
