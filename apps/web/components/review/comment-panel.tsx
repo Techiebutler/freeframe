@@ -39,6 +39,7 @@ import {
 } from "@/lib/export-comments";
 import { FpsPromptDialog } from "@/components/review/fps-prompt-dialog";
 import { Avatar } from "@/components/shared/avatar";
+import { CommentBody } from "@/lib/linkify";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -633,7 +634,7 @@ function CommentItem({
             </div>
           ) : (
             <p className="mt-1 text-[13px] text-text-secondary leading-relaxed break-words">
-              {comment.body}
+              <CommentBody body={comment.body} />
             </p>
           )}
 
