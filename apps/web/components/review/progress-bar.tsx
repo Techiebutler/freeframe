@@ -7,6 +7,7 @@ import { cn, formatTimecode } from '@/lib/utils'
 import { useReviewStore } from '@/stores/review-store'
 import type { Comment } from '@/types'
 import { Avatar } from '@/components/shared/avatar'
+import { useT } from '@/lib/i18n/use-t'
 
 // ─── Avatar helpers ───────────────────────────────────────────────────────────
 
@@ -274,6 +275,7 @@ export function ProgressBar({
   onSeek,
   className,
 }: ProgressBarProps) {
+  const t = useT()
   const trackRef = useRef<HTMLDivElement>(null)
   const activePointerIdRef = useRef<number | null>(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -472,7 +474,7 @@ export function ProgressBar({
           {pointMarkers.map((c, idx) => {
             if (c.timecode_start === null) return null
             const left = timeToPercent(c.timecode_start)
-            const authorName = c.author?.name ?? c.guest_author?.name ?? 'Unknown'
+            const authorName = c.author?.name ?? c.guest_author?.name ?? t('common.unknown')
             const color = getAvatarColor(authorName)
             const isHovered = hoveredCommentId === c.id
 

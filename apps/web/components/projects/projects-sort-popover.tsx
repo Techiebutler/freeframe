@@ -4,8 +4,8 @@ import { SortPopoverView, dateDirectionLabels, type SortOption } from './sort-po
 import { useProjectsViewStore, type ProjectSortKey } from '@/stores/projects-view-store'
 
 const projectSortOptions: SortOption<ProjectSortKey>[] = [
-  { value: 'date', label: 'Date', directionLabels: dateDirectionLabels },
-  { value: 'name', label: 'Name' },
+  { value: 'date', labelKey: 'projects.sort.date', directionLabels: dateDirectionLabels },
+  { value: 'name', labelKey: 'common.name' },
 ]
 
 /** Sort options for the Projects page — only the ones projects have. */

@@ -15,6 +15,7 @@ import { useShareAppearance } from '@/hooks/use-share-appearance'
 import { useResolvedTheme } from '@/hooks/use-resolved-theme'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
 import { ThemedDefaultLogo } from '@/components/shared/themed-default-logo'
+import { useT } from '@/lib/i18n/use-t'
 
 import type { Asset, SharePermission, ShareBranding, ShareLinkAppearance } from '@/types'
 
@@ -124,6 +125,7 @@ interface PasswordGateProps {
 }
 
 function PasswordGate({ onSubmit, error, loading }: PasswordGateProps) {
+  const t = useT()
   const [password, setPassword] = React.useState('')
 
   function handleSubmit(e: React.FormEvent) {
@@ -156,7 +158,7 @@ function PasswordGate({ onSubmit, error, loading }: PasswordGateProps) {
           )}
           <div className="text-center">
             <h1 className="text-sm font-semibold text-text-primary">{orgName}</h1>
-            <p className="text-xs text-text-tertiary mt-1">Password required to access this link</p>
+            <p className="text-xs text-text-tertiary mt-1">{t('share.passwordRequired')}</p>
           </div>
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -164,13 +166,13 @@ function PasswordGate({ onSubmit, error, loading }: PasswordGateProps) {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Enter password…"
+            placeholder={t('share.enterPassword')}
             autoFocus
             className="flex h-9 w-full rounded-md border border-border bg-bg-tertiary px-3 text-[16px] [@media(hover:hover)]:text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-border-focus"
           />
-          {error && <p className="text-xs text-status-error">{error}</p>}
+          {error && <p className="text-xs text-status-error">{error === 'Incorrect password' ? t('share.incorrectPassword') : error}</p>}
           <Button type="submit" size="sm" className="w-full" loading={loading}>
-            Access link
+            {t('share.accessLink')}
           </Button>
         </form>
         <PoweredByBadge className="mt-6 text-center justify-center" />
@@ -208,6 +210,7 @@ export default function SharePage({
   params: Promise<{ token: string }>
 }) {
   const { token } = React.use(params)
+  const t = useT()
 
   type PageState =
     | { stage: 'loading' }
@@ -295,7 +298,7 @@ export default function SharePage({
           thumbnail_scale: 'fill',
           show_card_info: true,
         }
-        const folderName = data.folder_name ?? data.project_name ?? 'Shared'
+        const folderName = data.folder_name ?? data.project_name ?? t('share.sharedFallbackName')
         setState({
           stage: 'folder_ready',
           folderName,
@@ -371,16 +374,16 @@ export default function SharePage({
             <Lock className="h-6 w-6 text-text-primary" />
           </div>
           <h1 className="text-lg font-semibold text-text-primary">
-            {state.title || 'Secure Share Link'}
+            {state.title || t('share.secureLinkTitle')}
           </h1>
           <p className="mt-2 text-sm text-text-tertiary">
-            This link is private. Please sign in to view the shared content.
+            {t('share.secureLinkBody')}
           </p>
           <a
             href={withBasePath('/login')}
             className="mt-4 inline-flex w-full items-center justify-center rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-text-primary hover:bg-accent/90 transition-colors"
           >
-            Sign in to continue
+            {t('share.signInToContinue')}
           </a>
         </div>
       </div>

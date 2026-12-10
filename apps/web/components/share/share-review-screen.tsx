@@ -28,6 +28,8 @@ import { usesRefreshCookie } from '@/lib/auth-transport'
 import { currentAppPath } from '@/lib/base-path'
 import { continueAsGuest, hasStoredToken, isSignInExpired, readGuestIdentity, unreachable } from '@/lib/share-request'
 import { ShareSignInActions, ShareVerdictControls } from './share-verdict-controls'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 /** Signed in, or a guest who has already given a name and email. */
 async function hasIdentity(): Promise<boolean> {
@@ -111,6 +113,7 @@ function ShareReviewInner({
   token, shareSession, assetName, permission, allowDownload, showVersions, theme, projectLogoUrl, onBack,
   VideoPlayer, ImageViewer, AudioPlayer, CommentPanel, CommentInput, VersionSwitcher,
 }: any) {
+  const t = useT()
   const { asset, versions, isLoading, comments, refetchComments, addComment, togglePlayback } = useReview()
   const { currentVersion, isDrawingMode, focusedCommentId, playheadTime } = useReviewStore()
   // An asset opens on its comments: that pane is the reason an asset link
@@ -301,10 +304,10 @@ function ShareReviewInner({
       setTimeout(() => {
         submitComment(body, timecodeStart, timecodeEnd, annotationData, parentId)
           .then(() => settle?.resolve())
-          .catch((e) => settle?.reject(e instanceof Error ? e : new Error('Failed to post comment')))
+          .catch((e) => settle?.reject(e instanceof Error ? e : new Error(t('share.failedToPostComment'))))
       }, 50)
     }
-  }, [submitComment, settleIdentity])
+  }, [submitComment, settleIdentity, t])
 
   if (isLoading || !asset) {
     return <div className="flex items-center justify-center h-dvh bg-bg-primary"><Loader2 className="h-8 w-8 animate-spin text-text-tertiary" /></div>
@@ -316,10 +319,10 @@ function ShareReviewInner({
     <div className="px-4 pt-3 pb-2 shrink-0">
       <div className="flex items-center bg-bg-tertiary rounded-lg p-0.5">
         <button onClick={() => setActiveTab('comments')} className={`flex-1 py-1.5 text-[13px] font-medium rounded-md transition-all ${activeTab === 'comments' ? 'bg-bg-hover text-text-primary shadow-sm' : 'text-text-tertiary'}`}>
-          Comments
+          {t('share.comments')}
         </button>
         <button onClick={() => setActiveTab('fields')} className={`flex-1 py-1.5 text-[13px] font-medium rounded-md transition-all ${activeTab === 'fields' ? 'bg-bg-hover text-text-primary shadow-sm' : 'text-text-tertiary'}`}>
-          Fields
+          {t('share.fields')}
         </button>
       </div>
     </div>
@@ -400,13 +403,13 @@ function ShareReviewInner({
               load={() => fetchShareDownloadOptions(token, asset.id, shareSession, downloadVersionId)}
               onPick={(rendition) => handleDownload(token, asset.id, shareSession, rendition, downloadVersionId)}
             >
-              <button aria-label="Download" className="flex items-center gap-1.5 h-7 px-2 sm:px-3 rounded-md text-xs font-medium text-text-inverse bg-accent hover:bg-accent-hover transition-colors">
-                <Download className="h-3 w-3" /> <span className="hidden sm:inline">Download</span>
+              <button aria-label={t('common.download')} className="flex items-center gap-1.5 h-7 px-2 sm:px-3 rounded-md text-xs font-medium text-text-inverse bg-accent hover:bg-accent-hover transition-colors">
+                <Download className="h-3 w-3" /> <span className="hidden sm:inline">{t('common.download')}</span>
                 <ChevronDown className="h-3 w-3 opacity-70" />
               </button>
             </DownloadMenu>
           )}
-          <button onClick={() => (useSheet ? setSheetState(st => (st === 'peek' ? 'half' : 'peek')) : setSidebarOpen(v => !v))} title={panelShown ? 'Hide panel' : 'Show panel'} className="flex items-center justify-center h-8 w-8 rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors">
+          <button onClick={() => (useSheet ? setSheetState(st => (st === 'peek' ? 'half' : 'peek')) : setSidebarOpen(v => !v))} title={panelShown ? t('share.hidePanel') : t('share.showPanel')} className="flex items-center justify-center h-8 w-8 rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors">
             {panelShown ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
           </button>
         </div>
@@ -508,8 +511,8 @@ function ShareReviewInner({
 
       {showSignInPrompt && (
         <SharePrompt
-          title="Your sign-in has expired."
-          description="Sign in again or continue as a guest."
+          title={t('share.signInExpiredTitle')}
+          description={t('share.signInExpiredBody')}
         >
           <ShareSignInActions
             from={currentAppPath()}
@@ -541,9 +544,9 @@ function ShareReviewInner({
 // ─── Guest Identity Prompt ───────────────────────────────────────────────────
 
 const PROMPT_COPY = {
-  comment: { title: 'Leave a comment', body: 'Enter your name and email to comment on this shared asset.' },
-  verdict: { title: 'Give your verdict', body: 'Enter your name and email so the team knows who this verdict is from.' },
-} as const
+  comment: { title: 'share.guestCommentTitle', body: 'share.guestCommentBody' },
+  verdict: { title: 'share.guestVerdictTitle', body: 'share.guestVerdictBody' },
+} as const satisfies Record<string, { title: MessageKey; body: MessageKey }>
 
 /** The modal frame the guest prompt has always used, shared with the sign-in prompt. */
 function SharePrompt({ title, description, children }: {
@@ -562,15 +565,16 @@ function SharePrompt({ title, description, children }: {
 }
 
 function GuestIdentityPrompt({ purpose = 'comment', onSave, onCancel }: { purpose?: keyof typeof PROMPT_COPY; onSave: (name: string, email: string) => void; onCancel: () => void }) {
+  const t = useT()
   const [name, setName] = React.useState('')
   const [email, setEmail] = React.useState('')
 
   return (
-    <SharePrompt title={PROMPT_COPY[purpose].title} description={PROMPT_COPY[purpose].body}>
+    <SharePrompt title={t(PROMPT_COPY[purpose].title)} description={t(PROMPT_COPY[purpose].body)}>
       <div className="space-y-3">
         <input
           type="text"
-          placeholder="Your name"
+          placeholder={t('share.yourName')}
           value={name}
           onChange={(e) => setName(e.target.value)}
           className="w-full rounded-md border border-border bg-bg-tertiary px-3 py-2 text-[16px] [@media(hover:hover)]:text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
@@ -578,7 +582,7 @@ function GuestIdentityPrompt({ purpose = 'comment', onSave, onCancel }: { purpos
         />
         <input
           type="email"
-          placeholder="Email address"
+          placeholder={t('share.emailAddress')}
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           className="w-full rounded-md border border-border bg-bg-tertiary px-3 py-2 text-[16px] [@media(hover:hover)]:text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
@@ -586,14 +590,14 @@ function GuestIdentityPrompt({ purpose = 'comment', onSave, onCancel }: { purpos
       </div>
       <div className="flex items-center justify-end gap-2 mt-4">
         <button onClick={onCancel} className="px-3 py-1.5 text-xs text-text-tertiary hover:text-text-primary transition-colors">
-          Cancel
+          {t('common.cancel')}
         </button>
         <button
           disabled={!name.trim() || !email.trim()}
           onClick={() => onSave(name.trim(), email.trim())}
           className="px-4 py-1.5 rounded-md bg-accent text-xs font-medium text-accent-foreground hover:bg-accent/90 disabled:opacity-50 transition-colors"
         >
-          Continue
+          {t('common.continue')}
         </button>
       </div>
     </SharePrompt>

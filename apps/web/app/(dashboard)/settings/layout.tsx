@@ -5,6 +5,8 @@ import Link from 'next/link'
 import { useParams, usePathname } from 'next/navigation'
 import { ChevronLeft } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import { useAuthStore } from '@/stores/auth-store'
 import { SettingsProjectList } from '@/components/settings/project-list'
 import {
@@ -15,10 +17,10 @@ import {
   type SettingsSection,
 } from '@/lib/settings-nav'
 
-const SECTION_LABELS: Record<SettingsSection, string> = {
-  account: 'Account',
-  instance: 'Instance',
-  projects: 'Projects',
+const SECTION_LABELS: Record<SettingsSection, MessageKey> = {
+  account: 'settings.section.account',
+  instance: 'settings.section.instance',
+  projects: 'settings.section.projects',
 }
 
 /**
@@ -35,6 +37,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const pathname = usePathname()
   const params = useParams<{ id?: string }>()
   const isSuperAdmin = useAuthStore((s) => s.isSuperAdmin)
+  const t = useT()
 
   const section = settingsSection(pathname)
   const sections: { key: SettingsSection; href: string }[] = [
@@ -53,9 +56,9 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     rail = <SettingsProjectList selectedId={params.id} />
     railClass = listOnly ? 'min-h-0 flex-1 overflow-y-auto md:flex-none' : 'hidden md:block'
   } else if (section === 'account') {
-    rail = <RailNav label="Account" items={ACCOUNT_ITEMS} pathname={pathname} />
+    rail = <RailNav label={t('settings.section.account')} items={ACCOUNT_ITEMS} pathname={pathname} />
   } else if (isSuperAdmin) {
-    rail = <RailNav label="Instance" items={INSTANCE_ITEMS} pathname={pathname} />
+    rail = <RailNav label={t('settings.section.instance')} items={INSTANCE_ITEMS} pathname={pathname} />
   }
 
   return (
@@ -66,13 +69,13 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           className="inline-flex items-center gap-1 text-xs text-text-tertiary hover:text-text-primary transition-colors"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
-          Back to projects
+          {t('settings.backToProjects')}
         </Link>
-        <h1 className="text-xl font-semibold text-text-primary">Settings</h1>
+        <h1 className="text-xl font-semibold text-text-primary">{t('settings.title')}</h1>
       </div>
 
       <nav
-        aria-label="Settings sections"
+        aria-label={t('settings.sections')}
         className="flex shrink-0 overflow-x-auto border-b border-border px-4 sm:px-6 [scrollbar-width:none]"
       >
         {sections.map(({ key, href }) => (
@@ -87,7 +90,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
             )}
           >
-            {SECTION_LABELS[key]}
+            {t(SECTION_LABELS[key])}
           </Link>
         ))}
       </nav>
@@ -121,6 +124,7 @@ function RailNav({
   items: readonly SettingsNavItem[]
   pathname: string | null
 }) {
+  const t = useT()
   return (
     <nav
       aria-label={label}
@@ -142,7 +146,7 @@ function RailNav({
             )}
           >
             <Icon className="h-4 w-4 shrink-0" />
-            <span>{item.label}</span>
+            <span>{t(item.labelKey)}</span>
           </Link>
         )
       })}

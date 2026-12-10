@@ -10,6 +10,7 @@ import {
   shareRequest, unreachable, type ShareGuest,
 } from '@/lib/share-request'
 import type { Verdict, VerdictValue } from '@/types'
+import { useT } from '@/lib/i18n/use-t'
 
 /** Every share verdict key starts with this, so a write can revalidate them. */
 const SHARE_VERDICTS = 'share-verdicts'
@@ -184,6 +185,7 @@ export function ShareSignInActions({ from = currentAppPath(), onContinueAsGuest,
   onContinueAsGuest: () => void | Promise<void>
   onCancel?: () => void
 }) {
+  const t = useT()
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <a
@@ -196,7 +198,7 @@ export function ShareSignInActions({ from = currentAppPath(), onContinueAsGuest,
         className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-accent-foreground outline-none
           hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
       >
-        Sign in
+        {t('share.signIn')}
       </a>
       <button
         type="button"
@@ -204,11 +206,11 @@ export function ShareSignInActions({ from = currentAppPath(), onContinueAsGuest,
         className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-text-secondary
           outline-none hover:bg-bg-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent"
       >
-        Continue as guest
+        {t('share.continueAsGuest')}
       </button>
       {onCancel && (
         <button type="button" autoFocus onClick={onCancel} className="px-3 py-1.5 text-xs text-text-tertiary hover:text-text-primary transition-colors">
-          Cancel
+          {t('common.cancel')}
         </button>
       )}
     </div>

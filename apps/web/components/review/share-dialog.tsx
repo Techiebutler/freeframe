@@ -17,6 +17,7 @@ import { api } from "@/lib/api";
 import { useShareLinks } from "@/hooks/use-share-links";
 import { ShareCreateDialog } from "@/components/projects/share-create-dialog";
 import type { ShareLinkListItem, AssetResponse } from "@/types";
+import { useT } from "@/lib/i18n/use-t";
 
 // ─── Share Dialog (Dropdown) ─────────────────────────────────────────────────
 
@@ -41,6 +42,7 @@ export function ShareDialog({
   projectId,
   asset,
 }: ShareDialogProps) {
+  const t = useT();
   const [dropdownOpen, setDropdownOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const [addingToToken, setAddingToToken] = React.useState<string | null>(null);
@@ -75,8 +77,8 @@ export function ShareDialog({
     () =>
       asset
         ? { type: "asset" as const, id: asset.id, name: asset.name }
-        : { type: "asset" as const, id: assetId, name: assetName || "Asset" },
-    [asset, assetId, assetName],
+        : { type: "asset" as const, id: assetId, name: assetName || t("share.assetFallbackName") },
+    [asset, assetId, assetName, t],
   );
 
   // Close dropdown on outside click
@@ -155,7 +157,7 @@ export function ShareDialog({
       setAddResult({
         token: link.token,
         kind: "error",
-        message: err instanceof Error ? err.message : "Could not add to this link",
+        message: err instanceof Error ? err.message : t("share.couldNotAddToLink"),
       });
     } finally {
       setAddingToToken(null);
@@ -173,7 +175,7 @@ export function ShareDialog({
     }
     return (
       <p className="text-[10px] text-status-success">
-        {addResult.kind === "added" ? "Added to this link" : "Already in this link"}
+        {addResult.kind === "added" ? t("share.addedToLink") : t("share.alreadyInLink")}
       </p>
     );
   }
@@ -195,7 +197,7 @@ export function ShareDialog({
           )}
         >
           <Share2 className="h-4 w-4" />
-          Share
+          {t("share.share")}
         </Button>
 
         {dropdownOpen && (
@@ -213,7 +215,7 @@ export function ShareDialog({
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground hover:bg-accent/90 transition-colors"
               >
                 <Plus className="h-4 w-4" />
-                New Share Link
+                {t("share.newShareLink")}
               </button>
             </div>
 
@@ -229,7 +231,7 @@ export function ShareDialog({
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder={`Search ${shareLinks.length} Share Links`}
+                        placeholder={t("share.searchShareLinks", { count: shareLinks.length })}
                         className="flex h-8 w-full rounded-md border border-border bg-bg-secondary pl-8 pr-3 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent"
                         autoFocus
                       />
@@ -245,7 +247,7 @@ export function ShareDialog({
                     </div>
                   ) : filteredLinks.length === 0 ? (
                     <p className="py-4 text-center text-xs text-text-tertiary">
-                      {search ? "No matching share links" : "No share links yet"}
+                      {search ? t("share.noMatchingShareLinks") : t("share.noShareLinksYet")}
                     </p>
                   ) : (
                     <>
@@ -255,7 +257,7 @@ export function ShareDialog({
                             id={`${sectionId}-current`}
                             className="px-2 pt-2.5 pb-1.5 text-xs font-medium text-text-tertiary"
                           >
-                            Links to this asset
+                            {t("share.linksToThisAsset")}
                           </p>
                           {currentLinks.map((link) => {
                             const copyState = copied?.token === link.token ? copied : null;
@@ -278,17 +280,17 @@ export function ShareDialog({
                                       link.contains_asset === "indirect") && (
                                       <p className="text-[10px] text-text-tertiary truncate">
                                         {!link.is_enabled
-                                          ? "Access disabled"
+                                          ? t("share.accessDisabled")
                                           : link.is_expired
-                                            ? "Expired"
-                                            : "Through a folder or the whole project"}
+                                            ? t("share.expired")
+                                            : t("share.throughFolderOrProject")}
                                       </p>
                                     ))}
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => handleCopy(link)}
-                                  aria-label={`Copy link ${name}`}
+                                  aria-label={t("share.copyLinkNamed", { name })}
                                   className={cn(
                                     "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
                                     copyState?.ok
@@ -303,7 +305,7 @@ export function ShareDialog({
                                   ) : (
                                     <Copy className="h-3.5 w-3.5" />
                                   )}
-                                  {copyState ? (copyState.ok ? "Copied" : "Copy failed") : "Copy"}
+                                  {copyState ? (copyState.ok ? t("common.copied") : t("share.copyFailed")) : t("common.copy")}
                                 </button>
                               </div>
                             );
@@ -317,7 +319,7 @@ export function ShareDialog({
                             id={`${sectionId}-other`}
                             className="px-2 pt-2.5 pb-1.5 text-xs font-medium text-text-tertiary"
                           >
-                            Add to another share link
+                            {t("share.addToAnotherLink")}
                           </p>
                           {otherLinks.map((link) => {
                             const isAdding = addingToToken === link.token;

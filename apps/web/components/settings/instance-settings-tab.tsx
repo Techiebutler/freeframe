@@ -8,25 +8,27 @@ import { bytesToGb, gbToBytes } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { StorageUsage } from "@/components/shared/storage-usage";
 import { useBrandingStore, type LoginMode } from "@/stores/branding-store";
+import { useT } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import type { InstanceSettings } from "@/types";
 
-const LOGIN_MODE_LABELS: Record<LoginMode, string> = {
-  magic_code: "Magic code",
-  password: "Email & password",
+const LOGIN_MODE_LABELS: Record<LoginMode, MessageKey> = {
+  magic_code: "admin.instance.loginMode.magicCode",
+  password: "admin.instance.loginMode.password",
 };
 
 type PartSizeMode = "auto" | "fixed";
 
-const PART_SIZE_MODE_LABELS: Record<PartSizeMode, string> = {
-  auto: "Automatic",
-  fixed: "Fixed",
+const PART_SIZE_MODE_LABELS: Record<PartSizeMode, MessageKey> = {
+  auto: "admin.instance.partSize.auto",
+  fixed: "admin.instance.partSize.fixed",
 };
 
 type OriginalDownloads = "transcode" | "original";
 
-const ORIGINAL_DOWNLOADS_LABELS: Record<OriginalDownloads, string> = {
-  transcode: "Transcode only",
-  original: "Original or transcode",
+const ORIGINAL_DOWNLOADS_LABELS: Record<OriginalDownloads, MessageKey> = {
+  transcode: "admin.instance.downloads.transcode",
+  original: "admin.instance.downloads.original",
 };
 
 /**
@@ -38,12 +40,12 @@ const ORIGINAL_DOWNLOADS_LABELS: Record<OriginalDownloads, string> = {
  * default position changes nothing.
  */
 const COMPRESSION_LEVELS = [1, 2, 3, 4, 5] as const;
-const COMPRESSION_LABELS: Record<number, string> = {
-  1: "Highest quality",
-  2: "Higher quality",
-  3: "Balanced",
-  4: "Smaller files",
-  5: "Smallest files",
+const COMPRESSION_LABELS: Record<number, MessageKey> = {
+  1: "admin.instance.compression.1",
+  2: "admin.instance.compression.2",
+  3: "admin.instance.compression.3",
+  4: "admin.instance.compression.4",
+  5: "admin.instance.compression.5",
 };
 const DEFAULT_COMPRESSION_LEVEL = 3;
 // How long after the last step of a drag the save goes out. Long enough that
@@ -73,10 +75,11 @@ function useSavedFlash(): [boolean, () => void] {
 }
 
 function SavedMark() {
+  const t = useT();
   return (
     <span className="inline-flex items-center gap-1 text-xs text-status-success">
       <Check className="h-3.5 w-3.5" />
-      Saved
+      {t("common.saved")}
     </span>
   );
 }
@@ -86,6 +89,7 @@ function formatGb(bytes: number): string {
 }
 
 export function InstanceSettingsTab() {
+  const t = useT();
   const { data } = useSWR<InstanceSettings>(
     "/instance/settings",
     () => api.get<InstanceSettings>("/instance/settings"),
@@ -161,7 +165,7 @@ export function InstanceSettingsTab() {
       mutate("/instance/settings", updated, { revalidate: false });
       flashOriginalsSaved();
     } catch (err: unknown) {
-      setOriginalsError(err instanceof Error ? err.message : "Failed to save");
+      setOriginalsError(err instanceof Error ? err.message : t("admin.failedToSave"));
     } finally {
       setPendingOriginals(null);
     }
@@ -250,7 +254,7 @@ export function InstanceSettingsTab() {
         return true;
       } catch (err: unknown) {
         if (seq !== compressionSeq.current) return false;
-        setCompressionError(err instanceof Error ? err.message : "Failed to save");
+        setCompressionError(err instanceof Error ? err.message : t("admin.failedToSave"));
         // Nothing was stored, so the next attempt at this level has to go out
         // again rather than read as "already sent".
         compressionSent.current = undefined;
@@ -260,7 +264,7 @@ export function InstanceSettingsTab() {
         return false;
       }
     },
-    [flashCompressionSaved],
+    [flashCompressionSaved, t],
   );
 
   // Takes whatever step the gesture has arrived at and saves it, or drops the
@@ -326,7 +330,7 @@ export function InstanceSettingsTab() {
       await savePartSize(mode === "auto" ? 0 : DEFAULT_FIXED_PART_BYTES);
       if (mode === "fixed") setPartMb(String(DEFAULT_FIXED_PART_BYTES / MB));
     } catch (err: unknown) {
-      setPartError(err instanceof Error ? err.message : "Failed to save");
+      setPartError(err instanceof Error ? err.message : t("admin.failedToSave"));
     } finally {
       setPendingPartMode(null);
     }
@@ -337,7 +341,7 @@ export function InstanceSettingsTab() {
   const commitPartSize = async (input: HTMLInputElement) => {
     if (!data || partInFlight.current) return;
     const saved = partSizeBytes;
-    const outOfRange = `Enter a whole number of MB from ${MIN_PART_MB} to ${MAX_PART_MB}.`;
+    const outOfRange = t("admin.instance.partSizeOutOfRange", { min: MIN_PART_MB, max: MAX_PART_MB });
     if (input.validity.badInput) {
       setPartError(outOfRange);
       return;
@@ -363,7 +367,7 @@ export function InstanceSettingsTab() {
     try {
       await savePartSize(bytes);
     } catch (err: unknown) {
-      setPartError(err instanceof Error ? err.message : "Failed to save");
+      setPartError(err instanceof Error ? err.message : t("admin.failedToSave"));
     } finally {
       partInFlight.current = false;
       setPartSaving(false);
@@ -379,7 +383,7 @@ export function InstanceSettingsTab() {
       setDefaultLoginMode(mode);
       flashModeSaved();
     } catch (err: unknown) {
-      setModeError(err instanceof Error ? err.message : "Failed to save");
+      setModeError(err instanceof Error ? err.message : t("admin.failedToSave"));
     } finally {
       setPendingMode(null);
     }
@@ -392,7 +396,7 @@ export function InstanceSettingsTab() {
     const saved = data.storage_limit_bytes;
     // A type=number input reports unparseable text such as "1e" as "".
     if (input.validity.badInput) {
-      setLimitError("Enter a number of GB, or 0 for unlimited.");
+      setLimitError(t("admin.instance.enterGb"));
       return;
     }
     const raw = gb.trim();
@@ -405,12 +409,12 @@ export function InstanceSettingsTab() {
     }
     const n = Number(raw);
     if (!Number.isFinite(n) || n < 0) {
-      setLimitError("Enter a number of GB, or 0 for unlimited.");
+      setLimitError(t("admin.instance.enterGb"));
       return;
     }
     const bytes = gbToBytes(n);
     if (n > 0 && bytes === 0) {
-      setLimitError("That's too small to be a limit. Enter 0 for unlimited.");
+      setLimitError(t("admin.instance.tooSmall"));
       return;
     }
     setLimitError("");
@@ -425,7 +429,7 @@ export function InstanceSettingsTab() {
       mutate("/instance/settings", updated, { revalidate: false });
       flashLimitSaved();
     } catch (err: unknown) {
-      setLimitError(err instanceof Error ? err.message : "Failed to save");
+      setLimitError(err instanceof Error ? err.message : t("admin.failedToSave"));
     } finally {
       limitInFlight.current = false;
       setLimitSaving(false);
@@ -435,14 +439,14 @@ export function InstanceSettingsTab() {
   return (
     <div className="space-y-8 max-w-md">
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-text-primary">Instance storage</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t("admin.instance.instanceStorage")}</h3>
         {data && (
           <StorageUsage used={data.storage_used_bytes} limit={data.storage_limit_bytes} variant="panel" />
         )}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="storage-limit-gb" className="text-sm font-medium text-text-secondary">
-              Storage limit (GB)
+              {t("admin.instance.storageLimit")}
             </label>
             {limitSaved && <SavedMark />}
           </div>
@@ -463,17 +467,17 @@ export function InstanceSettingsTab() {
           {limitError ? (
             <p className="text-xs text-status-error">{limitError}</p>
           ) : (
-            <p className="text-xs text-text-tertiary">Enter 0 for unlimited.</p>
+            <p className="text-xs text-text-tertiary">{t("admin.instance.enterZeroUnlimited")}</p>
           )}
         </div>
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-text-primary">Uploads</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t("admin.instance.uploads")}</h3>
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="upload-part-size-mode" className="text-sm font-medium text-text-secondary">
-              Upload part size
+              {t("admin.instance.uploadPartSize")}
             </label>
             {partSaved && <SavedMark />}
           </div>
@@ -488,7 +492,7 @@ export function InstanceSettingsTab() {
             >
               {(Object.keys(PART_SIZE_MODE_LABELS) as PartSizeMode[]).map((mode) => (
                 <option key={mode} value={mode}>
-                  {PART_SIZE_MODE_LABELS[mode]}
+                  {t(PART_SIZE_MODE_LABELS[mode])}
                 </option>
               ))}
             </select>
@@ -499,14 +503,14 @@ export function InstanceSettingsTab() {
               <p className="text-xs text-status-error">{partError}</p>
             ) : (
               <p className="text-xs text-text-tertiary">
-                Sized from each file: 10 MB parts, larger for big files so they finish quickly.
+                {t("admin.instance.partSizeAutoHint")}
               </p>
             ))}
         </div>
         {partMode === "fixed" && (
           <div className="flex flex-col gap-1.5">
             <label htmlFor="upload-part-size-mb" className="text-sm font-medium text-text-secondary">
-              Part size (MB)
+              {t("admin.instance.partSizeMb")}
             </label>
             <Input
               id="upload-part-size-mb"
@@ -525,8 +529,7 @@ export function InstanceSettingsTab() {
               <p className="text-xs text-status-error">{partError}</p>
             ) : (
               <p className="text-xs text-text-tertiary">
-                Between {MIN_PART_MB} and {MAX_PART_MB} MB. Files that would need more than 10,000
-                parts are refused.
+                {t("admin.instance.partSizeFixedHint", { min: MIN_PART_MB, max: MAX_PART_MB })}
               </p>
             )}
           </div>
@@ -534,14 +537,16 @@ export function InstanceSettingsTab() {
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-text-primary">Review streams</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t("admin.instance.reviewStreams")}</h3>
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             {/* Value in the label, which is where this app puts a slider's
                 readout. The label row carries the Saved mark like every other
                 control in this tab. */}
             <label htmlFor="compression-level" className="text-sm font-medium text-text-secondary">
-              Compression: {compressionIsCustom ? "Custom (env)" : COMPRESSION_LABELS[compression]}
+              {t("admin.instance.compressionLabel", {
+                level: compressionIsCustom ? t("admin.instance.customEnv") : t(COMPRESSION_LABELS[compression]),
+              })}
             </label>
             {compressionSaved && <SavedMark />}
           </div>
@@ -557,7 +562,7 @@ export function InstanceSettingsTab() {
                "2", "3", "4" while dragging, and the name only lives in the
                label, which is not re-announced on a value change. */
             aria-valuetext={
-              compressionIsCustom ? "Custom (env)" : COMPRESSION_LABELS[compression]
+              compressionIsCustom ? t("admin.instance.customEnv") : t(COMPRESSION_LABELS[compression])
             }
             onChange={(e) => handleCompressionChange(Number(e.target.value))}
             /* Released, so there is nothing left to interrupt: save now rather
@@ -578,16 +583,12 @@ export function InstanceSettingsTab() {
             <p className="text-xs text-status-error">{compressionError}</p>
           ) : (
             <p className="text-xs text-text-tertiary">
-              How hard video review streams are compressed, from highest quality to
-              smallest files. Less compression means a cleaner picture in dark and
-              graded shots, and larger files. Applies to versions uploaded from now
-              on; videos already transcoded keep the streams they have.
+              {t("admin.instance.compressionHint")}
             </p>
           )}
           {compressionIsCustom && (
             <p className="text-xs text-text-tertiary">
-              Currently set by TRANSCODER_CRF_OFFSET ({data?.compression_crf_offset}), which
-              is not one of the steps. Moving the slider overrides it.
+              {t("admin.instance.compressionCustomHint", { offset: String(data?.compression_crf_offset) })}
             </p>
           )}
           {canResetCompression && (
@@ -600,18 +601,18 @@ export function InstanceSettingsTab() {
               onClick={() => void resetCompression()}
               className="mt-0.5 self-start rounded text-xs font-medium text-text-secondary transition-colors hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-border-focus"
             >
-              Use server default
+              {t("admin.instance.useServerDefault")}
             </button>
           )}
         </div>
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-text-primary">Downloads</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t("admin.instance.downloads")}</h3>
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="original-downloads" className="text-sm font-medium text-text-secondary">
-              Outside a project
+              {t("admin.instance.outsideProject")}
             </label>
             {originalsSaved && <SavedMark />}
           </div>
@@ -626,7 +627,7 @@ export function InstanceSettingsTab() {
             >
               {(Object.keys(ORIGINAL_DOWNLOADS_LABELS) as OriginalDownloads[]).map((value) => (
                 <option key={value} value={value}>
-                  {ORIGINAL_DOWNLOADS_LABELS[value]}
+                  {t(ORIGINAL_DOWNLOADS_LABELS[value])}
                 </option>
               ))}
             </select>
@@ -636,20 +637,18 @@ export function InstanceSettingsTab() {
             <p className="text-xs text-status-error">{originalsError}</p>
           ) : (
             <p className="text-xs text-text-tertiary">
-              What share-link visitors, visitors to a public project and people an asset is
-              shared with directly can download. Project members can always download the
-              original.
+              {t("admin.instance.downloadsHint")}
             </p>
           )}
         </div>
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-text-primary">Sign-in</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t("admin.instance.signIn")}</h3>
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="default-login-mode" className="text-sm font-medium text-text-secondary">
-              Default sign-in method
+              {t("admin.instance.defaultSignInMethod")}
             </label>
             {modeSaved && <SavedMark />}
           </div>
@@ -664,7 +663,7 @@ export function InstanceSettingsTab() {
             >
               {(Object.keys(LOGIN_MODE_LABELS) as LoginMode[]).map((mode) => (
                 <option key={mode} value={mode}>
-                  {LOGIN_MODE_LABELS[mode]}
+                  {t(LOGIN_MODE_LABELS[mode])}
                 </option>
               ))}
             </select>
@@ -674,7 +673,7 @@ export function InstanceSettingsTab() {
             <p className="text-xs text-status-error">{modeError}</p>
           ) : (
             <p className="text-xs text-text-tertiary">
-              What the sign-in page shows first. People can still switch to the other method.
+              {t("admin.instance.defaultSignInHint")}
             </p>
           )}
         </div>

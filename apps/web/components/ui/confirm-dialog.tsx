@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 import { Button } from './button'
 
 interface ConfirmDialogProps {
@@ -31,8 +32,8 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   variant = 'default',
   loading = false,
   error,
@@ -41,6 +42,7 @@ export function ConfirmDialog({
   onConfirm,
   onCloseAutoFocus,
 }: ConfirmDialogProps) {
+  const t = useT()
   const [isLoading, setIsLoading] = React.useState(false)
 
   async function handleConfirm() {
@@ -103,7 +105,7 @@ export function ConfirmDialog({
               onClick={() => onOpenChange(false)}
               disabled={busy}
             >
-              {cancelLabel}
+              {cancelLabel ?? t('common.cancel')}
             </Button>
             <Button
               variant={variant === 'danger' ? 'destructive' : 'primary'}
@@ -112,7 +114,7 @@ export function ConfirmDialog({
               loading={busy}
               disabled={confirmDisabled}
             >
-              {confirmLabel}
+              {confirmLabel ?? t('common.confirm')}
             </Button>
           </div>
         </Dialog.Content>

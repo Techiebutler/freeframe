@@ -5,24 +5,28 @@ import * as Popover from '@radix-ui/react-popover'
 import { ArrowUpDown, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useViewStore, type SortKey, type SortDirection } from '@/stores/view-store'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 
 export interface SortOption<K extends string> {
   value: K
-  label: string
+  /** A label as is; labelKey instead for one in the catalog. */
+  label?: string
+  labelKey?: MessageKey
   /** What each direction is called; alphabetical unless the option says otherwise. */
-  directionLabels?: Record<SortDirection, string>
+  directionLabels?: Record<SortDirection, MessageKey>
 }
 
 /** Date sorts read as time, not as letters. */
-export const dateDirectionLabels: Record<SortDirection, string> = { asc: 'Oldest', desc: 'Newest' }
-const alphabeticalDirectionLabels: Record<SortDirection, string> = { asc: 'A-Z', desc: 'Z-A' }
+export const dateDirectionLabels: Record<SortDirection, MessageKey> = { asc: 'projects.sort.oldest', desc: 'projects.sort.newest' }
+const alphabeticalDirectionLabels: Record<SortDirection, MessageKey> = { asc: 'projects.sort.aToZ', desc: 'projects.sort.zToA' }
 
 const sortOptions: SortOption<SortKey>[] = [
-  { value: 'custom', label: 'Custom' },
-  { value: 'date', label: 'Date', directionLabels: dateDirectionLabels },
-  { value: 'name', label: 'Name' },
-  { value: 'status', label: 'Status' },
-  { value: 'type', label: 'Type' },
+  { value: 'custom', labelKey: 'projects.sort.custom' },
+  { value: 'date', labelKey: 'projects.sort.date', directionLabels: dateDirectionLabels },
+  { value: 'name', labelKey: 'common.name' },
+  { value: 'status', labelKey: 'projects.sort.status' },
+  { value: 'type', labelKey: 'projects.sort.type' },
 ]
 
 export function SortPopover() {
@@ -54,14 +58,16 @@ export function SortPopoverView<K extends string>({
   onSortKeyChange: (key: K) => void
   onToggleDirection: () => void
 }) {
-  const activeLabel = options.find((o) => o.value === sortKey)?.label ?? options[0]?.label
+  const t = useT()
+  const optionLabel = (o: SortOption<K> | undefined) => (o?.labelKey ? t(o.labelKey) : o?.label)
+  const activeLabel = optionLabel(options.find((o) => o.value === sortKey)) ?? optionLabel(options[0])
 
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
         <button className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm text-text-secondary hover:text-text-primary hover:bg-white/5 transition-colors">
           <ArrowUpDown className="h-4 w-4" />
-          <span>Sorted by</span>
+          <span>{t('projects.sort.sortedBy')}</span>
           <span className="text-text-primary font-medium">{activeLabel}</span>
         </button>
       </Popover.Trigger>
@@ -96,10 +102,10 @@ export function SortPopoverView<K extends string>({
               <span className="w-4 shrink-0">
                 {sortKey === opt.value && <Check className="h-3.5 w-3.5" />}
               </span>
-              {opt.label}
+              {optionLabel(opt)}
               {sortKey === opt.value && (
                 <span className="ml-auto text-xs text-text-tertiary">
-                  {(opt.directionLabels ?? alphabeticalDirectionLabels)[sortDirection]}
+                  {t((opt.directionLabels ?? alphabeticalDirectionLabels)[sortDirection])}
                 </span>
               )}
             </button>

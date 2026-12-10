@@ -4,6 +4,7 @@ import * as React from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { versionStatusConfig } from '@/components/review/version-switcher'
+import { useT } from '@/lib/i18n/use-t'
 import type { AssetVersion } from '@/types'
 
 interface CompareVersionSelectProps {
@@ -19,6 +20,7 @@ interface CompareVersionSelectProps {
 
 /** Controlled version dropdown for the compare overlay — never touches the review store. */
 export function CompareVersionSelect({ versions, value, onChange, accentClass, excludeId, testId }: CompareVersionSelectProps) {
+  const t = useT()
   const [open, setOpen] = React.useState(false)
   const rootRef = React.useRef<HTMLDivElement>(null)
   const sorted = React.useMemo(
@@ -68,7 +70,7 @@ export function CompareVersionSelect({ versions, value, onChange, accentClass, e
                 role="option"
                 aria-selected={v.id === value}
                 disabled={blocked}
-                title={onOtherSide ? 'Shown on the other side' : undefined}
+                title={onOtherSide ? t('review.compare.shownOnOtherSide') : undefined}
                 onClick={() => {
                   if (blocked) return
                   // Re-picking the version already shown is a no-op, not a
@@ -90,14 +92,14 @@ export function CompareVersionSelect({ versions, value, onChange, accentClass, e
               >
                 <span>v{v.version_number}</span>
                 {onOtherSide ? (
-                  <span className="text-[11px] text-text-tertiary">in use</span>
+                  <span className="text-[11px] text-text-tertiary">{t('review.compare.inUse')}</span>
                 ) : status && !ready ? (
                   <span
                     className={cn('inline-flex items-center gap-1 text-[11px]', status.className)}
-                    title={status.label}
+                    title={t(status.labelKey)}
                   >
                     {status.icon}
-                    {status.label}
+                    {t(status.labelKey)}
                   </span>
                 ) : null}
               </button>

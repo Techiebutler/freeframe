@@ -18,6 +18,7 @@ import { HexColorField } from '@/components/projects/share-appearance-fields'
 import { SharePagePreviewFrame } from '@/components/projects/share-page-preview'
 import { useUnsavedChangesGuard } from '@/hooks/use-unsaved-changes-guard'
 import type { Project, ProjectBranding } from '@/types'
+import { useT, type TFunction } from '@/lib/i18n/use-t'
 
 /** What POST /projects/{id}/poster accepts. */
 const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
@@ -59,8 +60,8 @@ function brandingFrom(branding: ProjectBranding): BrandingValues {
   }
 }
 
-function errorText(err: unknown): string {
-  return err instanceof Error && err.message ? err.message : 'Something went wrong'
+function errorText(err: unknown, t: TFunction): string {
+  return err instanceof Error && err.message ? err.message : t('admin.general.somethingWentWrong')
 }
 
 /** The URL a picture shows with its unsaved change applied. */
@@ -96,6 +97,7 @@ type SaveStatus = { kind: 'saved' } | { kind: 'failed'; failures: string[] } | n
  * just what is left.
  */
 export function ProjectGeneralTab({ project }: { project: Project }) {
+  const t = useT()
   const projectId = project.id
   const brandingKey = `/projects/${projectId}/branding`
   const {
@@ -160,11 +162,11 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
     e.target.value = ''
     if (!file) return
     if (!COVER_TYPES.includes(file.type)) {
-      setCoverError('Choose a JPG, PNG, WEBP or GIF image')
+      setCoverError(t('admin.general.chooseCoverType'))
       return
     }
     if (file.size > COVER_MAX_BYTES) {
-      setCoverError('Image must be under 10 MB')
+      setCoverError(t('admin.general.imageTooLarge'))
       return
     }
     setCoverError(null)
@@ -176,11 +178,11 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
     e.target.value = ''
     if (!file) return
     if (!(AVATAR_INPUT_TYPES as readonly string[]).includes(file.type)) {
-      setLogoError('Choose a PNG, JPG or WEBP image')
+      setLogoError(t('admin.general.chooseLogoType'))
       return
     }
     if (file.size > AVATAR_MAX_INPUT_BYTES) {
-      setLogoError('Image must be under 10 MB')
+      setLogoError(t('admin.general.imageTooLarge'))
       return
     }
     setLogoError(null)
@@ -216,7 +218,7 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
         setSavedCoverUrl(updated.poster_url ?? null)
         setCover((c) => (c === sentCover ? KEEP : c))
       } catch (err) {
-        failures.push(`Cover image: ${errorText(err)}`)
+        failures.push(t('admin.general.failure.cover', { reason: errorText(err, t) }))
       }
     } else if (sentCover.kind === 'remove') {
       try {
@@ -224,7 +226,7 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
         setSavedCoverUrl(null)
         setCover((c) => (c === sentCover ? KEEP : c))
       } catch (err) {
-        failures.push(`Cover image: ${errorText(err)}`)
+        failures.push(t('admin.general.failure.cover', { reason: errorText(err, t) }))
       }
     }
 
@@ -240,7 +242,7 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
         await api.patch<Project>(`/projects/${projectId}`, patch)
         setSavedDetails(sentDetails)
       } catch (err) {
-        failures.push(`Project details: ${errorText(err)}`)
+        failures.push(t('admin.general.failure.details', { reason: errorText(err, t) }))
       }
     }
 
@@ -254,7 +256,7 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
           body.logo_s3_key = key
         } catch (err) {
           // The picked logo stays in the draft; the other fields still save.
-          failures.push(`Logo: ${errorText(err)}`)
+          failures.push(t('admin.general.failure.logo', { reason: errorText(err, t) }))
         }
       } else if (sentLogo.kind === 'remove') {
         body.logo_s3_key = null
@@ -285,7 +287,7 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
           }
           void mutateBranding(updated, { revalidate: false })
         } catch (err) {
-          failures.push(`Branding: ${errorText(err)}`)
+          failures.push(t('admin.general.failure.branding', { reason: errorText(err, t) }))
         }
       }
     }
@@ -328,18 +330,18 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
         />
 
         <section className="rounded-xl border border-border bg-bg-secondary p-5 space-y-5">
-          <CardHeading icon={Palette} title="Share page branding" />
+          <CardHeading icon={Palette} title={t('admin.general.shareBranding')} />
           {brandingError && !brandingDraft ? (
             <div role="alert" className="rounded-lg border border-border bg-bg-tertiary/50 p-4 space-y-3">
               <p className="text-sm text-text-secondary">
-                Branding could not be loaded: {errorText(brandingError)}
+                {t('admin.general.brandingLoadFailed', { reason: errorText(brandingError, t) })}
               </p>
               <Button type="button" variant="secondary" size="sm" onClick={() => void mutateBranding()}>
-                Retry
+                {t('admin.projects.retry')}
               </Button>
             </div>
           ) : !brandingDraft ? (
-            <div className="space-y-3" aria-label="Loading branding">
+            <div className="space-y-3" aria-label={t('admin.general.loadingBranding')}>
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-16 w-full" />
@@ -362,14 +364,14 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardHeading
             icon={Eye}
-            title="Share page preview"
-            subtitle="A folder or project link, as a signed-out guest sees it"
+            title={t('admin.general.sharePreview')}
+            subtitle={t('admin.general.sharePreviewSubtitle')}
           />
           <Segment<'dark' | 'light'>
-            label="Preview theme"
+            label={t('admin.general.previewTheme')}
             options={[
-              { value: 'dark', icon: <Moon className="h-3.5 w-3.5" />, ariaLabel: 'Dark' },
-              { value: 'light', icon: <Sun className="h-3.5 w-3.5" />, ariaLabel: 'Light' },
+              { value: 'dark', icon: <Moon className="h-3.5 w-3.5" />, ariaLabel: t('admin.general.dark') },
+              { value: 'light', icon: <Sun className="h-3.5 w-3.5" />, ariaLabel: t('admin.general.light') },
             ]}
             value={previewTheme}
             onChange={setPreviewTheme}
@@ -379,17 +381,14 @@ export function ProjectGeneralTab({ project }: { project: Project }) {
           theme={previewTheme}
           accent={previewAccent}
           projectLogoUrl={previewLogo}
-          title={details.name.trim() || 'Untitled project'}
+          title={details.name.trim() || t('admin.general.untitledProject')}
           allowDownload
           footer={footerText}
         >
           <PlaceholderGrid />
         </SharePagePreviewFrame>
         <p className="text-xs text-text-tertiary">
-          The assets are placeholders, and a link&apos;s title replaces the project name. A
-          link with its own accent colour keeps it, and a link&apos;s theme picks dark or light.
-          A single-asset link opens straight into the review screen, which shows the logo and
-          colour but has no footer.
+          {t('admin.general.previewNote')}
         </p>
       </section>
 
@@ -446,24 +445,25 @@ function ProjectCard({
   onRemoveCover: () => void
   coverError: string | null
 }) {
+  const t = useT()
   const fileRef = React.useRef<HTMLInputElement>(null)
   const descriptionId = React.useId()
   return (
     <section className="rounded-xl border border-border bg-bg-secondary p-5 space-y-5">
-      <CardHeading icon={Settings2} title="Project" />
+      <CardHeading icon={Settings2} title={t('admin.general.project')} />
       {/* The cover sits beside the fields from `sm` up and above them on a phone. */}
       <div className="flex flex-col gap-5 sm:flex-row">
         <div className="flex w-40 shrink-0 flex-col gap-2">
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            aria-label={coverUrl ? 'Change cover image' : 'Add cover image'}
+            aria-label={coverUrl ? t('admin.general.changeCover') : t('admin.general.addCover')}
             className="group relative aspect-square w-full overflow-hidden rounded-xl border-2 border-dashed border-border hover:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-colors"
           >
             {coverUrl ? (
               <>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={coverUrl} alt="Project cover" className="h-full w-full object-cover" />
+                <img src={coverUrl} alt={t('admin.general.projectCover')} className="h-full w-full object-cover" />
                 <span className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
                   <ImagePlus className="h-6 w-6 text-white" />
                 </span>
@@ -492,7 +492,7 @@ function ProjectCard({
           {coverUrl && (
             <Button type="button" variant="ghost" size="sm" onClick={onRemoveCover}>
               <X className="h-3.5 w-3.5" />
-              Remove cover
+              {t('admin.general.removeCover')}
             </Button>
           )}
           {coverError && <p className="text-xs text-status-error">{coverError}</p>}
@@ -500,32 +500,32 @@ function ProjectCard({
 
         <div className="min-w-0 flex-1 space-y-4">
           <Input
-            label="Name"
+            label={t('common.name')}
             value={details.name}
             onChange={(e) => onDetailsChange({ name: e.target.value })}
-            error={nameMissing ? 'A project needs a name.' : undefined}
+            error={nameMissing ? t('admin.general.nameRequired') : undefined}
             aria-invalid={nameMissing}
             maxLength={255}
           />
           <div className="flex flex-col gap-1.5">
             <label htmlFor={descriptionId} className="text-sm font-medium text-text-secondary">
-              Description
+              {t('admin.general.description')}
             </label>
             <textarea
               id={descriptionId}
               rows={3}
               value={details.description}
               onChange={(e) => onDetailsChange({ description: e.target.value })}
-              placeholder="Optional"
+              placeholder={t('admin.general.optional')}
               className="w-full resize-none rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
           </div>
           <ToggleRow
-            label="Private"
+            label={t('admin.general.private')}
             description={
               details.isPublic
-                ? 'All users in the system can view this project.'
-                : 'Only invited members can access this project.'
+                ? t('admin.general.publicDescription')
+                : t('admin.general.privateDescription')
             }
             checked={!details.isPublic}
             onCheckedChange={(isPrivate) => onDetailsChange({ isPublic: !isPrivate })}
@@ -553,46 +553,46 @@ function BrandingFields({
   onRemoveLogo: () => void
   logoError: string | null
 }) {
+  const t = useT()
   const fileRef = React.useRef<HTMLInputElement>(null)
   const footerId = React.useId()
   return (
     <div className="space-y-5">
       <div className="space-y-2">
         <ToggleRow
-          label="Use project cover as share logo"
-          description="Share pages show the cover image in their header."
+          label={t('admin.general.useCoverAsLogo')}
+          description={t('admin.general.useCoverAsLogoDescription')}
           checked={draft.useCoverAsLogo}
           onCheckedChange={(useCoverAsLogo) => onChange({ useCoverAsLogo })}
         />
         {draft.useCoverAsLogo && !hasCover && (
           <p className="text-xs text-text-tertiary">
-            This project has no cover image, so share pages show{' '}
-            {logoUrl ? 'its logo' : 'the instance logo'} until one is added.
+            {logoUrl ? t('admin.general.noCoverOwnLogo') : t('admin.general.noCoverInstanceLogo')}
           </p>
         )}
       </div>
 
       {!draft.useCoverAsLogo && (
         <div className="space-y-2">
-          <p className="text-sm font-medium text-text-secondary">Logo</p>
+          <p className="text-sm font-medium text-text-secondary">{t('admin.general.logo')}</p>
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-bg-tertiary">
               {logoUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={logoUrl} alt="Share page logo" className="h-full w-full object-contain p-1" />
+                <img src={logoUrl} alt={t('admin.general.shareLogo')} className="h-full w-full object-contain p-1" />
               ) : (
-                <span className="text-2xs text-text-tertiary">Instance logo</span>
+                <span className="text-2xs text-text-tertiary">{t('admin.general.instanceLogo')}</span>
               )}
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="secondary" size="sm" onClick={() => fileRef.current?.click()}>
                 <Upload className="h-3.5 w-3.5" />
-                {logoUrl ? 'Replace' : 'Upload'}
+                {logoUrl ? t('admin.branding.replace') : t('common.upload')}
               </Button>
               {logoUrl && (
                 <Button type="button" variant="ghost" size="sm" onClick={onRemoveLogo}>
                   <X className="h-3.5 w-3.5" />
-                  Remove
+                  {t('common.remove')}
                 </Button>
               )}
             </div>
@@ -606,7 +606,7 @@ function BrandingFields({
             />
           </div>
           <p className="text-xs text-text-tertiary">
-            PNG, JPG or WEBP. Without one, share pages show the instance logo.
+            {t('admin.general.logoHint')}
           </p>
           {logoError && <p className="text-xs text-status-error">{logoError}</p>}
         </div>
@@ -614,20 +614,19 @@ function BrandingFields({
 
       <div className="space-y-1">
         <HexColorField
-          label="Primary colour"
-          name="primary colour"
+          label={t('admin.general.primaryColour')}
+          name={t('admin.general.primaryColourName')}
           value={draft.primaryColor}
           onChange={(primaryColor) => onChange({ primaryColor })}
         />
         <p className="text-xs text-text-tertiary">
-          Buttons and highlights on share pages. Clear it to use the instance colour; a
-          link&apos;s own accent colour still wins.
+          {t('admin.general.primaryColourHint')}
         </p>
       </div>
 
       <div className="space-y-1.5">
         <label htmlFor={footerId} className="text-sm font-medium text-text-secondary">
-          Footer text
+          {t('admin.general.footerText')}
         </label>
         <textarea
           id={footerId}
@@ -635,7 +634,7 @@ function BrandingFields({
           maxLength={CUSTOM_FOOTER_MAX}
           value={draft.customFooter}
           onChange={(e) => onChange({ customFooter: e.target.value })}
-          placeholder="Shown at the bottom of folder and project share pages"
+          placeholder={t('admin.general.footerPlaceholder')}
           className="w-full resize-none rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
         />
         <p className="text-right text-2xs tabular-nums text-text-tertiary">
@@ -648,9 +647,10 @@ function BrandingFields({
 
 /** Stand-in cards: the preview cannot know which assets a link will hold. */
 function PlaceholderGrid() {
+  const t = useT()
   return (
     <div className="space-y-3">
-      <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">Assets</span>
+      <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">{t('admin.general.assets')}</span>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
           <div
@@ -685,11 +685,12 @@ function SaveBar({
   status: SaveStatus
   onDiscard: () => void
 }) {
+  const t = useT()
   const { poweredByFreeframe } = useBranding()
   return (
     <div
       role="region"
-      aria-label="Save changes"
+      aria-label={t('admin.general.saveChanges')}
       className={cn(
         'sticky bottom-0 z-10 -mx-4 border-t border-border bg-bg-primary/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6',
         // The shell's floating "Powered by FreeFrame" badge sits 1rem from the
@@ -705,7 +706,7 @@ function SaveBar({
         <div aria-live="polite" className="min-w-0 flex-1 text-sm">
           {status?.kind === 'failed' ? (
             <div role="alert" className="text-status-error">
-              <p className="font-medium">Some changes were not saved.</p>
+              <p className="font-medium">{t('admin.general.someNotSaved')}</p>
               <ul className="mt-0.5 space-y-0.5 text-xs">
                 {status.failures.map((f) => (
                   <li key={f}>{f}</li>
@@ -715,22 +716,22 @@ function SaveBar({
           ) : saving ? (
             <span className="inline-flex items-center gap-1.5 text-text-secondary">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Saving…
+              {t('admin.general.saving')}
             </span>
           ) : dirty ? (
-            <span className="text-text-secondary">Unsaved changes</span>
+            <span className="text-text-secondary">{t('admin.general.unsavedChanges')}</span>
           ) : status?.kind === 'saved' ? (
-            <span className="text-text-secondary">Saved.</span>
+            <span className="text-text-secondary">{t('admin.general.saved')}</span>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {dirty && (
             <Button type="button" variant="ghost" size="sm" onClick={onDiscard} disabled={saving}>
-              Discard
+              {t('admin.general.discard')}
             </Button>
           )}
           <Button type="submit" size="sm" loading={saving} disabled={!canSave}>
-            Save
+            {t('common.save')}
           </Button>
         </div>
       </div>

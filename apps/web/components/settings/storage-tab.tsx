@@ -17,6 +17,8 @@ import {
   TD,
   TypedConfirmDialog,
 } from "./admin-list";
+import { useT } from "@/lib/i18n/use-t";
+import type { MessageKey } from "@/lib/i18n/translate";
 import type {
   AdminDeleteResponse,
   AdminPurgeResponse,
@@ -42,10 +44,6 @@ import type {
 /** A percentage of `max`, where a zero or missing maximum means an empty bar. */
 function share(bytes: number, max: number): number {
   return max > 0 ? (bytes / max) * 100 : 0;
-}
-
-function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** Everything currently ticked, across the three levels a selection can span. */
@@ -108,7 +106,7 @@ type TrashEntry = {
   where: string;
   daysLeft: number | null;
   blocked: boolean;
-  holder: string;
+  holder: MessageKey | null;
   bytes: number | null;
   payload: Record<string, string[]>;
 };
@@ -138,13 +136,14 @@ function VersionRows({
   selection: Selection;
   onToggle: (level: keyof Selection, id: string) => void;
 }) {
+  const t = useT();
   const largest = files.assets[0]?.total_bytes ?? 0;
   const [open, setOpen] = React.useState<Set<string>>(new Set());
 
   if (files.assets.length === 0) {
     return (
       <p className="px-4 py-2 text-xs text-text-tertiary">
-        Nothing stored in this project.
+        {t("admin.storage.nothingInProject")}
       </p>
     );
   }
@@ -161,7 +160,7 @@ function VersionRows({
               <Checkbox
                 checked={assetChosen}
                 onChange={() => onToggle("assets", asset.asset_id)}
-                label={`Select ${asset.name}`}
+                label={t("admin.storage.select", { name: asset.name })}
               />
               <button
                 type="button"
@@ -207,21 +206,21 @@ function VersionRows({
                         checked={selection.versions.has(v.version_id) || assetChosen}
                         disabled={locked || assetChosen}
                         onChange={() => onToggle("versions", v.version_id)}
-                        label={`Select version ${v.version_number} of ${asset.name}`}
+                        label={t("admin.storage.selectVersion", { number: v.version_number, name: asset.name })}
                       />
                       <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
-                        Version {v.version_number}
+                        {t("admin.storage.version", { number: v.version_number })}
                         {locked && (
                           <span className="text-text-tertiary">
                             {" "}
-                            · newest, only deletable with the whole file
+                            {t("admin.storage.newestLocked")}
                           </span>
                         )}
                       </span>
                       <span className="w-[22%] shrink-0">
                         <StorageBar
                           pct={share(v.total_bytes, biggestVersion)}
-                          label={`Version ${v.version_number}: ${formatBytes(v.total_bytes)}`}
+                          label={t("admin.storage.versionSize", { number: v.version_number, size: formatBytes(v.total_bytes) })}
                         />
                       </span>
                       <span className="w-24 shrink-0 text-right text-xs tabular-nums text-text-tertiary">
@@ -248,6 +247,7 @@ function ProjectFiles({
   selection: Selection;
   onToggle: (level: keyof Selection, id: string) => void;
 }) {
+  const t = useT();
   const { data, isLoading, error } = useSWR<StorageProjectFiles>(
     `/admin/storage/projects/${projectId}`,
     (key: string) => api.get<StorageProjectFiles>(key),
@@ -259,7 +259,7 @@ function ProjectFiles({
   if (error) {
     return (
       <p className="px-4 py-2 text-xs text-status-error">
-        {reason(error, "Could not load this project")}
+        {reason(error, t("admin.storage.couldNotLoadProject"))}
       </p>
     );
   }
@@ -276,6 +276,7 @@ function TrashList({
   onChanged: () => void;
   onBack: () => void;
 }) {
+  const t = useT();
   const { data, isLoading, error, mutate } = useSWR<TrashOverview>(
     "/admin/trash",
     (key: string) => api.get<TrashOverview>(key),
@@ -296,10 +297,10 @@ function TrashList({
       ...data.projects.map((p) => ({
         key: `p-${p.project_id}`,
         what: p.name,
-        where: "Project",
+        where: t("admin.storage.whereProject"),
         daysLeft: p.days_left,
         blocked: false,
-        holder: "",
+        holder: null,
         bytes: p.total_bytes,
         payload: { project_ids: [p.project_id] },
       })),
@@ -309,25 +310,25 @@ function TrashList({
         where: a.project_name,
         daysLeft: a.days_left,
         blocked: a.blocked_by_project,
-        holder: "project",
+        holder: "admin.storage.restoreProjectFirst" as const,
         bytes: a.total_bytes,
         payload: { asset_ids: [a.asset_id] },
       })),
       ...data.versions.map((v) => ({
         key: `v-${v.version_id}`,
-        what: `${v.asset_name} · version ${v.version_number}`,
+        what: t("admin.storage.assetVersion", { name: v.asset_name, number: v.version_number }),
         where: v.project_name,
         daysLeft: v.days_left,
         blocked: v.blocked_by_parent,
         // Either the file or the project can be the one in the trash, and the
         // response does not say which, so the row names both rather than the
         // wrong one.
-        holder: "file or project",
+        holder: "admin.storage.restoreFileOrProjectFirst" as const,
         bytes: v.total_bytes,
         payload: { version_ids: [v.version_id] },
       })),
     ];
-  }, [data]);
+  }, [data, t]);
 
   const restore = async (payload: Record<string, string[]>) => {
     setFailure(null);
@@ -335,16 +336,16 @@ function TrashList({
       const result = await api.post<{ skipped?: string[]; blocked_by_parent?: string[] }>("/admin/trash/restore", payload);
       const messages = [];
       if (result.skipped?.length) {
-        messages.push(`${count(result.skipped.length, "item")} could not be restored: it may no longer be in the trash, or its upload has no stored master.`);
+        messages.push(t("admin.storage.restoreSkipped", { count: result.skipped.length }));
       }
       if (result.blocked_by_parent?.length) {
-        messages.push(`${count(result.blocked_by_parent.length, "item")} could not be restored: restore its parent file or project first.`);
+        messages.push(t("admin.storage.restoreBlocked", { count: result.blocked_by_parent.length }));
       }
       setFailure(messages.join(" ") || null);
       await mutate();
       onChanged();
     } catch (err: unknown) {
-      setFailure(reason(err, "Could not restore that"));
+      setFailure(reason(err, t("admin.storage.couldNotRestore")));
     }
   };
 
@@ -374,7 +375,7 @@ function TrashList({
         confirm_text: "DELETE",
       });
       if (result.s3_failures > 0) {
-        setFailure(`The rows were deleted, but ${count(result.s3_failures, "object")} could not be removed from storage. Check the object store and cleanup logs.`);
+        setFailure(t("admin.storage.s3Failures", { count: result.s3_failures }));
       }
     } catch (err: unknown) {
       const message = reason(err, fallback);
@@ -405,7 +406,7 @@ function TrashList({
           onClick={onBack}
           className="text-sm text-text-secondary underline-offset-2 hover:text-text-primary hover:underline"
         >
-          ← Back to storage
+          {t("admin.storage.backToStorage")}
         </button>
         {entries.length > 0 && (
           <Button
@@ -421,7 +422,7 @@ function TrashList({
             }}
           >
             <Trash2 className="h-3.5 w-3.5" />
-            Empty trash ({formatBytes(data?.total_bytes ?? 0)})
+            {t("admin.storage.emptyTrash", { size: formatBytes(data?.total_bytes ?? 0) })}
           </Button>
         )}
       </div>
@@ -432,7 +433,7 @@ function TrashList({
           stop working, which is true until the project comes back. */}
       {data && data.projects.length > 0 && (
         <p className="text-xs text-text-tertiary">
-          Restoring a project brings its share links and its public setting back as they were.
+          {t("admin.storage.restoreNote")}
         </p>
       )}
 
@@ -441,8 +442,8 @@ function TrashList({
         error={error}
         isEmpty={entries.length === 0}
         icon={Trash2}
-        title="The trash is empty"
-        description="Deleted projects and files wait here before their storage is reclaimed."
+        title={t("admin.storage.trashEmpty")}
+        description={t("admin.storage.trashEmptyDescription")}
       >
         <ListFrame>
           <colgroup>
@@ -460,22 +461,22 @@ function TrashList({
                   {/* The reason used to live in the Restore button's tooltip,
                       which is nothing on a touch screen and nothing to a
                       glance. It belongs in the row. */}
-                  {e.blocked && !expired(e.daysLeft) && (
+                  {e.blocked && !expired(e.daysLeft) && e.holder && (
                     <span className="block text-2xs text-status-warning">
-                      Restore the {e.holder} above it first
+                      {t(e.holder)}
                     </span>
                   )}
                   {expired(e.daysLeft) && (
                     <span className="block text-2xs text-status-warning">
-                      Past the window: the next cleanup pass removes it
+                      {t("admin.storage.pastWindow")}
                     </span>
                   )}
                 </td>
                 <td className={cn(TD, "truncate text-xs text-text-tertiary")}>{e.where}</td>
                 <td className={cn(TD, "text-xs text-text-tertiary")}>
                   {e.daysLeft === null
-                    ? "kept until deleted"
-                    : `${count(e.daysLeft, "day")} left`}
+                    ? t("admin.storage.keptUntilDeleted")
+                    : t("admin.storage.daysLeft", { count: e.daysLeft })}
                 </td>
                 <td className={cn(TD, "text-right text-xs tabular-nums text-text-tertiary")}>
                   {/* A child of a trashed project prices nothing of its own:
@@ -491,25 +492,25 @@ function TrashList({
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={`Restore ${e.what}`}
+                      aria-label={t("admin.storage.restoreItem", { name: e.what })}
                       // Days left of zero answers 409: the window is over and
                       // the row is the collector's now.
                       disabled={e.blocked || expired(e.daysLeft)}
                       onClick={() => restore(e.payload)}
                     >
-                      Restore
+                      {t("admin.storage.restore")}
                     </Button>
                     {!e.blocked && (
                       <Button
                         variant="ghost"
                         size="sm"
-                        aria-label={`Delete permanently: ${e.what}`}
+                        aria-label={t("admin.storage.deletePermanentlyItem", { name: e.what })}
                         onClick={() => {
                           setPurgeFailure(null);
                           setPurging({ kind: "one", entry: e });
                         }}
                       >
-                        Delete permanently
+                        {t("admin.storage.deletePermanently")}
                       </Button>
                     )}
                   </div>
@@ -533,27 +534,25 @@ function TrashList({
         }}
         title={
           purging?.kind === "all"
-            ? `Permanently delete ${count(purging.count, "item")}?`
-            : `Permanently delete ${purging?.entry.what ?? ""}?`
+            ? t("admin.storage.purgeAllTitle", { count: purging.count })
+            : t("admin.storage.purgeOneTitle", { name: purging?.entry.what ?? "" })
         }
         description={
           // The figures the dialog opened with, not whatever has arrived since.
-          `This frees ${formatBytes(
-            (purging?.kind === "all" ? purging.bytes : purging?.entry.bytes) ?? 0,
-          )} right away and cannot be undone. ` +
+          t("admin.storage.purgeFrees", {
+            size: formatBytes(
+              (purging?.kind === "all" ? purging.bytes : purging?.entry.bytes) ?? 0,
+            ),
+          }) +
           (purging?.kind === "all"
-            ? "Everything in the trash is removed from the database and from storage, "
-            : "It is removed from the database and from storage, ") +
-          "originals and transcoded versions alike. " +
-          (purging?.kind === "all"
-            ? "There is no way back afterwards."
-            : "Everything else in the trash stays.")
+            ? t("admin.storage.purgeAllDescription")
+            : t("admin.storage.purgeOneDescription"))
         }
         // Typed at every size: the soft delete has a threshold because it comes
         // back, and nothing here does.
         requiredText="DELETE"
-        prompt="Type DELETE to confirm:"
-        confirmLabel="Delete permanently"
+        prompt={t("admin.storage.typeDeleteColon")}
+        confirmLabel={t("admin.storage.deletePermanently")}
         error={purgeFailure}
         onConfirm={async () => {
           if (purging?.kind === "all") {
@@ -561,14 +560,14 @@ function TrashList({
               { everything: true },
               purging.count,
               purging.bytes,
-              "Could not empty the trash",
+              t("admin.storage.couldNotEmptyTrash"),
             );
           } else if (purging) {
             await purge(
               purging.entry.payload,
               1,
               purging.entry.bytes ?? 0,
-              "Could not delete that for good",
+              t("admin.storage.couldNotDeleteForGood"),
             );
           }
           setPurging(null);
@@ -581,6 +580,7 @@ function TrashList({
 // ── the tab ───────────────────────────────────────────────────────────────────
 
 export function StorageTab() {
+  const t = useT();
   const { data, isLoading, error, mutate } = useSWR<StorageOverview>(
     "/admin/storage",
     (key: string) => api.get<StorageOverview>(key),
@@ -679,7 +679,7 @@ export function StorageTab() {
       // A threshold refusal stays in the dialog. A conflict closes it and
       // refreshes the selection, with the reason above the list.
       if (statusOf(err) === 428) setPhraseRequired(true);
-      setFailure(reason(err, "Could not delete that selection"));
+      setFailure(reason(err, t("admin.storage.couldNotDeleteSelection")));
       if (statusOf(err) === 409) {
         setConfirming(false);
         await refresh(true);
@@ -711,12 +711,12 @@ export function StorageTab() {
             {summary.capacity_bytes === null ? (
               // No limit configured means no capacity this app can learn, so
               // it says what is used and stops rather than inventing one.
-              <>{formatBytes(summary.used_bytes)} used</>
+              <>{t("admin.storage.used", { used: formatBytes(summary.used_bytes) })}</>
             ) : (
               <>
-                {formatBytes(summary.used_bytes)} of {formatBytes(summary.capacity_bytes)} used,{" "}
+                {t("admin.storage.usedOf", { used: formatBytes(summary.used_bytes), capacity: formatBytes(summary.capacity_bytes) })}{" "}
                 <span className="text-text-tertiary">
-                  {formatBytes(summary.free_bytes ?? 0)} free
+                  {t("admin.storage.free", { size: formatBytes(summary.free_bytes ?? 0) })}
                 </span>
               </>
             )}
@@ -731,7 +731,7 @@ export function StorageTab() {
                     ? "warn"
                     : "ok"
               }
-              label={`${formatBytes(summary.used_bytes)} of ${formatBytes(summary.capacity_bytes)} used`}
+              label={t("admin.storage.usedOfLabel", { used: formatBytes(summary.used_bytes), capacity: formatBytes(summary.capacity_bytes) })}
             />
           )}
           {/* "Of which", not "plus": used is every committed byte the bucket
@@ -741,25 +741,42 @@ export function StorageTab() {
               trash holding rows but no bytes still needs its link. */}
           {(summary.trash_bytes > 0 || trashCount > 0) && (
             <p className="text-xs text-text-tertiary">
-              {summary.trash_bytes > 0 && `Of which ${formatBytes(summary.trash_bytes)} is in the `}
-              <button
-                type="button"
-                onClick={() => setShowTrash(true)}
-                className="underline underline-offset-2 hover:text-text-secondary"
-              >
-                {summary.trash_bytes > 0 ? "trash" : "Trash"}
-              </button>
-              {summary.trash_bytes > 0 &&
-                (retentionDays > 0
-                  ? `, gone for good after ${retentionDays} days.`
-                  : `, kept until somebody empties it.`)}
+              {summary.trash_bytes > 0 ? (
+                t.rich(
+                  retentionDays > 0
+                    ? "admin.storage.trashSummaryRetention"
+                    : "admin.storage.trashSummaryKept",
+                  {
+                    size: formatBytes(summary.trash_bytes),
+                    days: retentionDays,
+                    trash: (
+                      <button
+                        key="trash"
+                        type="button"
+                        onClick={() => setShowTrash(true)}
+                        className="underline underline-offset-2 hover:text-text-secondary"
+                      >
+                        {t("admin.storage.trashLink")}
+                      </button>
+                    ),
+                  },
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowTrash(true)}
+                  className="underline underline-offset-2 hover:text-text-secondary"
+                >
+                  {t("admin.storage.trash")}
+                </button>
+              )}
             </p>
           )}
           {/* The figure is a floor until the backfill has run, and saying so is
               the difference between an incomplete number and a wrong one. */}
           {summary.unmeasured_files > 0 && (
             <p className="text-xs text-text-tertiary">
-              {count(summary.unmeasured_files, "file")} not measured yet, so this figure is low.
+              {t("admin.storage.unmeasured", { count: summary.unmeasured_files })}
             </p>
           )}
         </div>
@@ -772,8 +789,8 @@ export function StorageTab() {
         error={error}
         isEmpty={projects.length === 0}
         icon={HardDrive}
-        title="Nothing stored yet"
-        description="Projects appear here once they hold uploaded media."
+        title={t("admin.storage.nothingStored")}
+        description={t("admin.storage.nothingStoredDescription")}
       >
         <ListFrame>
           <colgroup>
@@ -792,7 +809,7 @@ export function StorageTab() {
                       <Checkbox
                         checked={selection.projects.has(p.project_id)}
                         onChange={() => toggle("projects", p.project_id)}
-                        label={`Select ${p.name}`}
+                        label={t("admin.storage.select", { name: p.name })}
                       />
                     </td>
                     <td className={cn(TD, "overflow-hidden")}>
@@ -818,7 +835,7 @@ export function StorageTab() {
                     <td className={TD}>
                       <StorageBar
                         pct={share(p.total_bytes, largest)}
-                        label={`${p.name}: ${formatBytes(p.total_bytes)} of ${formatBytes(largest)} in the largest project`}
+                        label={t("admin.storage.projectBarLabel", { name: p.name, size: formatBytes(p.total_bytes), largest: formatBytes(largest) })}
                       />
                     </td>
                     <td className={TD}>
@@ -845,7 +862,7 @@ export function StorageTab() {
 
       {data && data.project_count > projects.length && (
         <p className="text-xs text-text-tertiary">
-          Showing the {projects.length} largest of {data.project_count} projects.
+          {t("admin.storage.showingLargest", { shown: projects.length, total: data.project_count })}
         </p>
       )}
 
@@ -853,8 +870,8 @@ export function StorageTab() {
         show={chosen > 0}
         label={
           onlyProjects && projectBytes > 0
-            ? `Delete ${chosen} (${formatBytes(projectBytes)})`
-            : `Delete ${chosen}`
+            ? t("admin.storage.deleteCountSize", { count: chosen, size: formatBytes(projectBytes) })
+            : t("admin.storage.deleteCount", { count: chosen })
         }
         onClick={() => {
           setFailure(null);
@@ -872,17 +889,17 @@ export function StorageTab() {
             setPhraseRequired(false);
           }
         }}
-        title={`Delete ${count(chosen, "item")}?`}
+        title={t("admin.storage.deleteItemsTitle", { count: chosen })}
         description={
           (onlyProjects && projectBytes > 0
-            ? `That is ${formatBytes(projectBytes)}. `
+            ? t("admin.storage.thatIs", { size: formatBytes(projectBytes) })
             : "") +
           // With the window switched off there is no number of days to name,
           // and "for 0 days" read as if the trash were pointless.
           (retentionDays > 0
-            ? `They go to the trash for ${retentionDays} days and are removed for good after that. `
-            : "They go to the trash, which is kept until somebody empties it. ") +
-          `Everyone in them loses access right away.`
+            ? t("admin.storage.goToTrashFor", { days: retentionDays })
+            : t("admin.storage.goToTrashKept")) +
+          t("admin.storage.losesAccess")
         }
         requiredText={needsPhrase ? "DELETE" : null}
         // Names the threshold that actually tripped. One sentence for both read
@@ -890,12 +907,12 @@ export function StorageTab() {
         // of small lie that teaches people to stop reading dialogs.
         prompt={
           selection.projects.size > 1
-            ? "More than one project: type DELETE to confirm."
+            ? t("admin.storage.promptMultipleProjects")
             : onlyProjects && projectBytes > CONFIRM_ABOVE_BYTES
-              ? "More than 10 GB: type DELETE to confirm."
-              : "Type DELETE to confirm."
+              ? t("admin.storage.promptOver10gb")
+              : t("admin.storage.typeDelete")
         }
-        confirmLabel="Delete"
+        confirmLabel={t("common.delete")}
         error={failure}
         onConfirm={handleDelete}
       />

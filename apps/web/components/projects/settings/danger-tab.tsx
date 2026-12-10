@@ -8,6 +8,7 @@ import { api } from '@/lib/api'
 import { isProjectListKey } from '@/lib/project-keys'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * The Delete project row at the end of General in project settings: deleting
@@ -19,6 +20,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
  * only an instance admin can bring it back, from Settings, Instance, Storage.
  */
 export function ProjectDangerTab({ projectId, projectName }: { projectId: string; projectName: string }) {
+  const t = useT()
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
   const [typed, setTyped] = React.useState('')
@@ -32,7 +34,7 @@ export function ProjectDangerTab({ projectId, projectName }: { projectId: string
     try {
       await api.delete(`/projects/${projectId}`)
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'The project could not be deleted')
+      setError(err instanceof Error && err.message ? err.message : t('admin.danger.couldNotDelete'))
       // Keeps the dialog open with the reason.
       throw err
     }
@@ -45,13 +47,15 @@ export function ProjectDangerTab({ projectId, projectName }: { projectId: string
       <div className="flex items-start gap-3 p-5">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-status-error" />
         <div className="min-w-0 space-y-1">
-          <h3 className="text-sm font-semibold text-text-primary">Delete this project</h3>
+          <h3 className="text-sm font-semibold text-text-primary">{t('admin.danger.title')}</h3>
           <p className="text-sm text-text-secondary">
-            <span className="font-medium text-text-primary">{projectName}</span> and everything in
-            it (folders, assets, versions, comments and share links) disappear for everyone right
-            away, and its share links stop working. The data is permanently deleted after the
-            retention period. Until then an instance admin can restore it, which brings the share
-            links back with it; there is no way back from here.
+            {t.rich('admin.danger.description', {
+              name: (
+                <span key="name" className="font-medium text-text-primary">
+                  {projectName}
+                </span>
+              ),
+            })}
           </p>
         </div>
       </div>
@@ -65,16 +69,16 @@ export function ProjectDangerTab({ projectId, projectName }: { projectId: string
             setOpen(true)
           }}
         >
-          Delete project
+          {t('admin.projects.deleteProject')}
         </Button>
       </div>
 
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={`Delete "${projectName}"?`}
-        description="It disappears now and is permanently deleted after the retention period. Until then an instance admin can restore it; there is no way back from here."
-        confirmLabel="Delete project"
+        title={t('admin.danger.confirmTitle', { name: projectName })}
+        description={t('admin.danger.confirmDescription')}
+        confirmLabel={t('admin.projects.deleteProject')}
         variant="danger"
         confirmDisabled={!matches}
         error={error}
@@ -82,7 +86,13 @@ export function ProjectDangerTab({ projectId, projectName }: { projectId: string
       >
         <label htmlFor={inputId} className="block space-y-1.5">
           <span className="text-xs text-text-tertiary">
-            Type <span className="font-medium text-text-primary">{projectName}</span> to confirm
+            {t.rich('admin.danger.typeToConfirm', {
+              name: (
+                <span key="name" className="font-medium text-text-primary">
+                  {projectName}
+                </span>
+              ),
+            })}
           </span>
           <input
             id={inputId}

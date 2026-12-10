@@ -1,3 +1,4 @@
+import type { MessageKey, TranslateParams } from '@/lib/i18n/translate'
 import type { Verdict, VerdictSummary, VerdictValue } from '@/types'
 
 /** The colour a set of verdicts reads as: the most serious one wins. */
@@ -8,6 +9,13 @@ export const VERDICT_LABEL: Record<VerdictValue, string> = {
   approved: 'Approved',
   changes_requested: 'Changes needed',
   rejected: 'Rejected',
+}
+
+/** `VERDICT_LABEL` as catalog keys, for components that render in the current language. */
+export const VERDICT_LABEL_KEY: Record<VerdictValue, MessageKey> = {
+  approved: 'comments.verdict.approved',
+  changes_requested: 'comments.verdict.changesRequested',
+  rejected: 'comments.verdict.rejected',
 }
 
 /**
@@ -62,9 +70,21 @@ const TONE_LABEL: Record<VerdictTone, string> = {
 /**
  * "3 verdicts, changes needed": the count and the tone it is coloured in, for
  * assistive tech. Colour alone must not be what says rejected from approved.
+ * Given `t`, it reads in the current language.
  */
-export function verdictCountToneLabel(count: number, tone: VerdictTone): string {
+export function verdictCountToneLabel(
+  count: number,
+  tone: VerdictTone,
+  t?: (key: MessageKey, params?: TranslateParams) => string,
+): string {
+  if (t) return t(TONE_COUNT_KEY[tone], { count })
   return `${verdictCountLabel(count)}, ${TONE_LABEL[tone].toLowerCase()}`
+}
+
+const TONE_COUNT_KEY: Record<VerdictTone, MessageKey> = {
+  approved: 'comments.verdictCount.approved',
+  changes: 'comments.verdictCount.changes',
+  rejected: 'comments.verdictCount.rejected',
 }
 
 /**

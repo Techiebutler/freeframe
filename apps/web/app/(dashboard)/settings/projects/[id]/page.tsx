@@ -12,6 +12,7 @@ import { effectiveProjectRole } from '@/lib/project-role'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/shared/skeleton'
 import { usePageTitle } from '@/hooks/use-page-title'
+import { useT } from '@/lib/i18n/use-t'
 import { useAuthStore } from '@/stores/auth-store'
 import { useBranding } from '@/components/shared/branding-provider'
 import { ProjectGeneralTab } from '@/components/projects/settings/general-tab'
@@ -22,8 +23,8 @@ import { ProjectChip } from '@/components/settings/project-list'
 import type { Project, ProjectMember } from '@/types'
 
 const TABS = [
-  { value: 'general', label: 'General', icon: Settings2 },
-  { value: 'people', label: 'People', icon: Users },
+  { value: 'general', labelKey: 'admin.projects.tab.general', icon: Settings2 },
+  { value: 'people', labelKey: 'admin.projects.tab.people', icon: Users },
 ] as const
 
 type TabValue = (typeof TABS)[number]['value']
@@ -44,6 +45,7 @@ function toTab(value: string | null): TabValue {
  * saves; `effectiveProjectRole` is the one place that says so.
  */
 export default function ProjectSettingsPage() {
+  const t = useT()
   const params = useParams()
   const projectId = params.id as string
   const router = useRouter()
@@ -68,7 +70,7 @@ export default function ProjectSettingsPage() {
     (key: string) => api.get<ProjectMember[]>(key),
   )
 
-  usePageTitle(project ? `${project.name} settings` : null)
+  usePageTitle(project ? t('admin.projects.pageTitle', { name: project.name }) : null)
 
   const [tab, setTab] = React.useState<TabValue>(() => toTab(requestedTab))
   // Delete project is a collapsed row at the end of General. `?tab=danger`
@@ -116,17 +118,17 @@ export default function ProjectSettingsPage() {
     body = (
       <div role="alert" className="rounded-xl border border-border bg-bg-secondary p-6 space-y-3">
         <p className="text-sm text-text-secondary">
-          This project could not be loaded
+          {t('admin.projects.couldNotLoad')}
           {projectError instanceof Error && projectError.message ? `: ${projectError.message}` : '.'}
         </p>
         <Button variant="secondary" size="sm" onClick={() => void mutateProject()}>
-          Retry
+          {t('admin.projects.retry')}
         </Button>
       </div>
     )
   } else if (!project || !roleKnown) {
     body = (
-      <div className="space-y-4" aria-label="Loading project settings">
+      <div className="space-y-4" aria-label={t('admin.projects.loadingSettings')}>
         <Skeleton className="h-9 w-64" />
         <Skeleton className="h-64 w-full" />
       </div>
@@ -135,7 +137,7 @@ export default function ProjectSettingsPage() {
     body = (
       <div className="flex items-start gap-3 rounded-xl border border-border bg-bg-secondary p-6">
         <Lock className="mt-0.5 h-4 w-4 shrink-0 text-text-tertiary" />
-        <p className="text-sm text-text-secondary">Only the project owner can change settings.</p>
+        <p className="text-sm text-text-secondary">{t('admin.projects.ownerOnly')}</p>
       </div>
     )
   } else {
@@ -154,8 +156,7 @@ export default function ProjectSettingsPage() {
           >
             <Shield className="mt-0.5 h-4 w-4 shrink-0 text-text-tertiary" />
             <p className="text-sm text-text-secondary">
-              You are not a member of this project. You are managing it as an instance admin, and
-              this access is written to the activity log.
+              {t('admin.projects.adminAccessNote')}
             </p>
           </div>
         )}
@@ -167,10 +168,10 @@ export default function ProjectSettingsPage() {
               rail cannot take it away. Scrolls sideways on a phone rather than
               wrapping. */}
           <Tabs.List
-            aria-label="Project settings"
+            aria-label={t('admin.projects.settingsLabel')}
             className="-mx-4 flex overflow-x-auto border-b border-border px-4 sm:mx-0 sm:px-0 [scrollbar-width:none]"
           >
-            {TABS.map(({ value, label, icon: Icon }) => (
+            {TABS.map(({ value, labelKey, icon: Icon }) => (
               <Tabs.Trigger
                 key={value}
                 value={value}
@@ -182,7 +183,7 @@ export default function ProjectSettingsPage() {
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {label}
+                {t(labelKey)}
               </Tabs.Trigger>
             ))}
           </Tabs.List>
@@ -204,7 +205,7 @@ export default function ProjectSettingsPage() {
                     deleteOpen && 'rotate-90',
                   )}
                 />
-                Delete project
+                {t('admin.projects.deleteProject')}
               </button>
               {deleteOpen && (
                 <div id={deleteId} className="pt-3">
@@ -226,7 +227,7 @@ export default function ProjectSettingsPage() {
       {/* Phone only: the rail is not drawn there, so the project list is one tap away. */}
       <Link
         href="/settings/projects"
-        aria-label={project ? `Choose project, current: ${project.name}` : 'Choose project'}
+        aria-label={project ? t('admin.projects.chooseProjectCurrent', { name: project.name }) : t('admin.projects.chooseProject')}
         className="flex h-10 w-full items-center gap-2.5 rounded-md border border-border bg-bg-secondary px-3 text-sm text-text-primary md:hidden"
       >
         {project && (
@@ -234,7 +235,7 @@ export default function ProjectSettingsPage() {
             <ProjectPoster project={project} />
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate">{project?.name ?? 'Choose a project'}</span>
+        <span className="min-w-0 flex-1 truncate">{project?.name ?? t('admin.projects.chooseAProject')}</span>
         {showForms && <ProjectChip role={project?.role} />}
         <ChevronDown className="h-4 w-4 shrink-0 text-text-tertiary" />
       </Link>

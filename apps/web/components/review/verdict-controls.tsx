@@ -6,6 +6,8 @@ import * as Popover from '@radix-ui/react-popover'
 import { Check, Pencil, X, type LucideIcon } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import { verdictsKey } from '@/lib/verdicts'
 import { VerdictIndicator } from '@/components/review/verdict-indicator'
 import type { ProjectRole, Verdict, VerdictValue } from '@/types'
@@ -17,8 +19,6 @@ const NOTE_MAX_LENGTH = 5000
 const GIVING_ROLES: readonly ProjectRole[] = ['reviewer', 'editor', 'owner']
 /** Owners and editors may also remove anyone's. */
 const REMOVING_ROLES: readonly ProjectRole[] = ['editor', 'owner']
-
-const GENERIC_FAILURE = "Couldn't save your verdict. Try again."
 
 /**
  * The phone row's classes, for whoever renders `variant="row"`. The row is a
@@ -40,36 +40,36 @@ export const VERDICT_ROW_CLASS =
  */
 const BUTTONS: ReadonlyArray<{
   status: VerdictValue
-  label: string
+  labelKey: MessageKey
   Icon: LucideIcon
   asksForNote: boolean
   /** Whole class strings, so Tailwind can see them. */
   pressedClass: string
-  placeholder: string
+  placeholderKey: MessageKey | null
 }> = [
   {
     status: 'approved',
-    label: 'Approve',
+    labelKey: 'comments.approve',
     Icon: Check,
     asksForNote: false,
     pressedClass: 'border-status-success bg-bg-hover text-status-success',
-    placeholder: '',
+    placeholderKey: null,
   },
   {
     status: 'changes_requested',
-    label: 'Changes needed',
+    labelKey: 'comments.changesNeeded',
     Icon: Pencil,
     asksForNote: true,
     pressedClass: 'border-status-warning bg-bg-hover text-status-warning',
-    placeholder: 'What needs to change?',
+    placeholderKey: 'comments.whatNeedsToChange',
   },
   {
     status: 'rejected',
-    label: 'Reject',
+    labelKey: 'comments.reject',
     Icon: X,
     asksForNote: true,
     pressedClass: 'border-status-error bg-bg-hover text-status-error',
-    placeholder: 'Why is it rejected?',
+    placeholderKey: 'comments.whyRejected',
   },
 ]
 
@@ -78,9 +78,9 @@ const BUTTONS: ReadonlyArray<{
  * with `instanceof ApiError`, so a failure that is not an `ApiError` (a network
  * drop) falls through to the generic line instead of showing nothing.
  */
-function failureMessage(err: unknown): string {
+function failureMessage(err: unknown, generic: string): string {
   const detail = (err as { detail?: unknown } | null | undefined)?.detail
-  return typeof detail === 'string' && detail ? detail : GENERIC_FAILURE
+  return typeof detail === 'string' && detail ? detail : generic
 }
 
 export interface VerdictControlsProps {
@@ -188,6 +188,7 @@ export function VerdictControlsView({
   beforePress,
   errorActions,
 }: VerdictControlsViewProps) {
+  const t = useT()
   const verdicts = data ?? []
   const mine = verdicts.find((v) => v.is_mine)
 
@@ -219,7 +220,7 @@ export function VerdictControlsView({
       await request()
       ok = true
     } catch (err) {
-      setError(failureMessage(err))
+      setError(failureMessage(err, t('comments.verdictSaveFailed')))
       setFailure(err)
     }
     // Held until the list is back, so the pressed button never shows the old state.
@@ -245,7 +246,7 @@ export function VerdictControlsView({
     try {
       answer = await beforePress()
     } catch (err) {
-      setError(failureMessage(err))
+      setError(failureMessage(err, t('comments.verdictSaveFailed')))
       setFailure(err)
       return null
     } finally {
@@ -345,11 +346,12 @@ export function VerdictControlsView({
             onRemove={(id) => void run(() => remove?.(id) ?? Promise.resolve())}
           />
 
-          {showsEmptyLine && <span className="text-xs text-text-tertiary">No verdicts yet</span>}
+          {showsEmptyLine && <span className="text-xs text-text-tertiary">{t('comments.noVerdictsYet')}</span>}
 
           {canGive && (
-            <div role="group" aria-label="Your verdict" className="flex items-center gap-1.5">
-              {BUTTONS.map(({ status, label, Icon, pressedClass }) => {
+            <div role="group" aria-label={t('comments.yourVerdict')} className="flex items-center gap-1.5">
+              {BUTTONS.map(({ status, labelKey, Icon, pressedClass }) => {
+                const label = t(labelKey)
                 const pressed = mine?.status === status
                 return (
                   <button
@@ -419,7 +421,7 @@ export function VerdictControlsView({
           {asking !== null && (
             <form onSubmit={sendWithNote} className="flex flex-col gap-2">
               <label htmlFor={noteId} className="text-xs font-medium text-text-secondary">
-                Note (optional)
+                {t('comments.noteOptional')}
               </label>
               <textarea
                 id={noteId}
@@ -429,7 +431,10 @@ export function VerdictControlsView({
                 rows={3}
                 // Read-only rather than disabled while sending: focus stays put.
                 readOnly={busy}
-                placeholder={BUTTONS.find((b) => b.status === asking)?.placeholder}
+                placeholder={(() => {
+                  const key = BUTTONS.find((b) => b.status === asking)?.placeholderKey
+                  return key ? t(key) : ''
+                })()}
                 // 16px on a touch screen: iOS Safari zooms into any field under
                 // that when it takes focus, and this one is focused as it opens.
                 // The compact size is for mice only, as in the comment composer.
@@ -443,7 +448,7 @@ export function VerdictControlsView({
                   className="h-8 rounded-md px-3 text-xs font-medium text-text-secondary outline-none
                     hover:bg-bg-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -451,7 +456,7 @@ export function VerdictControlsView({
                   className="h-8 rounded-md bg-accent px-3 text-xs font-medium text-accent-foreground outline-none transition-colors
                     hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {busy ? 'Sending…' : 'Send'}
+                  {busy ? t('comments.sending') : t('comments.send')}
                 </button>
               </div>
             </form>
@@ -473,7 +478,7 @@ export function VerdictControlsView({
                   onClick={putAway}
                   className="shrink-0 text-xs text-text-tertiary outline-none hover:text-text-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  Dismiss
+                  {t('comments.dismiss')}
                 </button>
               )}
             </div>

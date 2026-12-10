@@ -18,6 +18,7 @@ import { parseHex } from '@/lib/accent'
 import { cn } from '@/lib/utils'
 import { useViewStore } from '@/stores/view-store'
 import type { ShareLinkAppearance } from '@/types'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * What a brand-new link starts with: the same values the API's
@@ -90,6 +91,7 @@ export function HexColorField({
   value: string | null
   onChange: (color: string | null) => void
 }) {
+  const t = useT()
   const stored = value?.replace('#', '') ?? ''
   const [draft, setDraft] = React.useState(stored)
   React.useEffect(() => setDraft(stored), [stored])
@@ -125,9 +127,9 @@ export function HexColorField({
                 commit()
               }
             }}
-            placeholder="Default"
+            placeholder={t('share.colorDefault')}
             maxLength={7}
-            aria-label={`${Name} hex`}
+            aria-label={t('share.colorHex', { name: Name })}
             className="w-16 bg-transparent px-1 py-1 text-xs font-mono text-text-primary placeholder:text-text-tertiary outline-none"
           />
         </div>
@@ -139,7 +141,7 @@ export function HexColorField({
             type="color"
             value={value ?? '#5b8def'}
             onChange={(e) => onChange(e.target.value)}
-            aria-label={`${Name} picker`}
+            aria-label={t('share.colorPicker', { name: Name })}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
         </label>
@@ -147,7 +149,7 @@ export function HexColorField({
           <button
             type="button"
             onClick={() => onChange(null)}
-            aria-label={`Clear ${name}`}
+            aria-label={t('share.colorClear', { name })}
             className="rounded p-0.5 text-text-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <X className="h-3.5 w-3.5" />
@@ -190,6 +192,7 @@ export function ShareAppearanceFields({
   onUseCurrentView?: () => void
   kind?: 'asset' | 'collection'
 }) {
+  const t = useT()
   const isCollection = kind === 'collection'
   const isGrid = appearance.layout === 'grid'
 
@@ -204,7 +207,7 @@ export function ShareAppearanceFields({
           onClick={onUseCurrentView}
         >
           <Wand2 className="h-3.5 w-3.5" />
-          Use my current view
+          {t('share.useCurrentView')}
         </Button>
       )}
 
@@ -212,10 +215,10 @@ export function ShareAppearanceFields({
         <>
           {/* Same icons as the folder view's Appearance popover */}
           <SegmentRow<ShareLinkAppearance['layout']>
-            label="Layout"
+            label={t('share.appearanceLayout')}
             options={[
-              { value: 'grid', icon: <LayoutGrid className="h-3.5 w-3.5" />, ariaLabel: 'Grid' },
-              { value: 'list', icon: <List className="h-3.5 w-3.5" />, ariaLabel: 'List' },
+              { value: 'grid', icon: <LayoutGrid className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceGrid') },
+              { value: 'list', icon: <List className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceList') },
             ]}
             value={appearance.layout}
             onChange={(layout) => onChange({ layout })}
@@ -224,7 +227,7 @@ export function ShareAppearanceFields({
           {isGrid && (
             <>
               <SegmentRow<ShareLinkAppearance['card_size']>
-                label="Card Size"
+                label={t('share.appearanceCardSize')}
                 options={[
                   { value: 's', label: 'S' },
                   { value: 'm', label: 'M' },
@@ -234,20 +237,20 @@ export function ShareAppearanceFields({
                 onChange={(card_size) => onChange({ card_size })}
               />
               <SegmentRow<ShareLinkAppearance['aspect_ratio']>
-                label="Aspect Ratio"
+                label={t('share.appearanceAspectRatio')}
                 options={[
-                  { value: 'landscape', icon: <RectangleHorizontal className="h-3.5 w-3.5" />, ariaLabel: 'Landscape' },
-                  { value: 'square', icon: <Square className="h-3.5 w-3.5" />, ariaLabel: 'Square' },
-                  { value: 'portrait', icon: <RectangleVertical className="h-3.5 w-3.5" />, ariaLabel: 'Portrait' },
+                  { value: 'landscape', icon: <RectangleHorizontal className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceLandscape') },
+                  { value: 'square', icon: <Square className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceSquare') },
+                  { value: 'portrait', icon: <RectangleVertical className="h-3.5 w-3.5" />, ariaLabel: t('share.appearancePortrait') },
                 ]}
                 value={appearance.aspect_ratio || 'landscape'}
                 onChange={(aspect_ratio) => onChange({ aspect_ratio })}
               />
               <SegmentRow<ShareLinkAppearance['thumbnail_scale']>
-                label="Thumbnail Scale"
+                label={t('share.appearanceThumbnailScale')}
                 options={[
-                  { value: 'fit', label: 'Fit' },
-                  { value: 'fill', label: 'Fill' },
+                  { value: 'fit', label: t('share.appearanceFit') },
+                  { value: 'fill', label: t('share.appearanceFill') },
                 ]}
                 value={appearance.thumbnail_scale || 'fill'}
                 onChange={(thumbnail_scale) => onChange({ thumbnail_scale })}
@@ -256,19 +259,19 @@ export function ShareAppearanceFields({
           )}
 
           <ToggleRow
-            label="Show Card Info"
-            description="Display name, type, and size below thumbnail"
+            label={t('share.appearanceShowCardInfo')}
+            description={t('share.appearanceShowCardInfoHint')}
             checked={appearance.show_card_info !== false}
             onCheckedChange={(checked) => onChange({ show_card_info: checked })}
           />
 
           <SelectRow<ShareLinkAppearance['sort_by']>
-            label="Sort By"
+            label={t('share.appearanceSortBy')}
             value={appearance.sort_by}
             options={[
-              { value: 'name', label: 'Name' },
-              { value: 'created_at', label: 'Date created' },
-              { value: 'file_size', label: 'Size' },
+              { value: 'name', label: t('common.name') },
+              { value: 'created_at', label: t('share.appearanceDateCreated') },
+              { value: 'file_size', label: t('share.columnSize') },
             ]}
             onChange={(sort_by) => onChange({ sort_by })}
           />
@@ -278,27 +281,27 @@ export function ShareAppearanceFields({
       {/* Page — how the share page itself looks and behaves */}
       <div className={cn('space-y-3', isCollection && 'pt-3 border-t border-border')}>
         {isCollection && (
-          <p className="text-[10px] font-semibold text-text-tertiary uppercase tracking-wider">Page</p>
+          <p className="text-[10px] font-semibold text-text-tertiary uppercase tracking-wider">{t('share.appearancePage')}</p>
         )}
         <SegmentRow<ShareLinkAppearance['theme']>
-          label="Theme"
+          label={t('share.appearanceTheme')}
           options={[
-            { value: 'dark', icon: <Moon className="h-3.5 w-3.5" />, ariaLabel: 'Dark' },
-            { value: 'light', icon: <Sun className="h-3.5 w-3.5" />, ariaLabel: 'Light' },
+            { value: 'dark', icon: <Moon className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceDark') },
+            { value: 'light', icon: <Sun className="h-3.5 w-3.5" />, ariaLabel: t('share.appearanceLight') },
           ]}
           value={appearance.theme === 'light' ? 'light' : 'dark'}
           onChange={(theme) => onChange({ theme })}
         />
         <HexColorField
-          label="Accent Color"
-          name="accent colour"
+          label={t('share.appearanceAccentColor')}
+          name={t('share.appearanceAccentColorName')}
           value={appearance.accent_color}
           onChange={(accent_color) => onChange({ accent_color })}
         />
         {isCollection && (
           <ToggleRow
-            label="Open in Viewer"
-            description="Clicking an asset opens it in the full viewer"
+            label={t('share.appearanceOpenInViewer')}
+            description={t('share.appearanceOpenInViewerHint')}
             checked={appearance.open_in_viewer !== false}
             onCheckedChange={(checked) => onChange({ open_in_viewer: checked })}
           />

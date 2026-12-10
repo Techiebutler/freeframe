@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { ExternalLink, Link as LinkIcon, Settings, Trash2 } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
 import { withBasePath } from '@/lib/base-path'
+import { useT } from '@/lib/i18n/use-t'
 import { MenuAction, MenuLabel, MenuSeparator } from '@/components/shared/item-menu'
 import { effectiveProjectRole } from '@/lib/project-role'
 import { useAuthStore } from '@/stores/auth-store'
@@ -22,6 +23,7 @@ import type { Project } from '@/types'
  * in its Delete project row, behind a typed confirmation.
  */
 export function useProjectMenu(project: Project, { isOwner }: { isOwner?: boolean }) {
+  const t = useT()
   const router = useRouter()
   const isSuperAdmin = useAuthStore((s) => s.isSuperAdmin)
   const canManage = isOwner || effectiveProjectRole(project.role, isSuperAdmin) === 'owner'
@@ -31,20 +33,20 @@ export function useProjectMenu(project: Project, { isOwner }: { isOwner?: boolea
 
   const items = canManage ? (
     <>
-      <MenuLabel>Project</MenuLabel>
+      <MenuLabel>{t('projects.project')}</MenuLabel>
       <MenuAction icon={ExternalLink} onSelect={() => window.open(projectUrl(), '_blank')} immediate>
-        Open in New Tab
+        {t('projects.menu.openInNewTab')}
       </MenuAction>
       <MenuAction icon={LinkIcon} onSelect={() => { void copyToClipboard(projectUrl()) }} immediate>
-        Copy Link
+        {t('projects.menu.copyLink')}
       </MenuAction>
       <MenuSeparator />
       <MenuAction icon={Settings} onSelect={() => router.push(settingsPath)}>
-        Project Settings
+        {t('projects.menu.projectSettings')}
       </MenuAction>
       <MenuSeparator />
       <MenuAction icon={Trash2} onSelect={() => router.push(`${settingsPath}?tab=danger`)} danger>
-        Delete Project
+        {t('projects.menu.deleteProject')}
       </MenuAction>
     </>
   ) : null

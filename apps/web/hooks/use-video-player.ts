@@ -4,6 +4,7 @@ import Hls, { type Level } from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useReviewStore } from '@/stores/review-store'
 import { hlsStartConfig, saveBandwidth } from '@/lib/hls-bandwidth'
+import { useT } from '@/lib/i18n/use-t'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -96,6 +97,12 @@ export function useVideoPlayer(
   const [isLoading, setIsLoading] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Read by the media listeners, which are set up once per source.
+  const t = useT()
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   // Ends the current intent to play: disarms an armed retry and invalidates a
   // play() that has not settled yet. Removes the listener from the element the
@@ -283,7 +290,7 @@ export function useVideoPlayer(
     }
     const onError = () => {
       setIsLoading(false)
-      setError('Video playback error')
+      setError(tRef.current('review.videoPlaybackError'))
     }
     const onProgress = () => {
       if (video.buffered.length > 0) {
@@ -333,7 +340,7 @@ export function useVideoPlayer(
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
-          setError(`HLS error: ${data.type}`)
+          setError(tRef.current('review.hlsError', { type: data.type }))
           setIsLoading(false)
         }
       })

@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
 import { FolderMenuItems } from './menus/folder-menu'
 import type { FolderTreeNode } from '@/types'
@@ -216,6 +217,7 @@ function FolderNode({
   onFileDragOverFolder,
   fileDragTarget,
 }: FolderNodeProps) {
+  const t = useT()
   const [expanded, setExpanded] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameName, setRenameName] = useState(node.name)
@@ -262,7 +264,7 @@ function FolderNode({
         setRenaming(true)
       }}
       onDelete={async () => {
-        if (confirm(`Delete folder "${node.name}" and all its contents?`)) {
+        if (confirm(t('projects.folderTree.confirmDelete', { name: node.name }))) {
           await onDeleteFolder(node.id)
         }
       }}
@@ -328,7 +330,7 @@ function FolderNode({
         {/* Menu button */}
         <DotsMenu items={menuItems}>
           <button
-            aria-label={`${node.name} menu`}
+            aria-label={t('projects.itemMenu', { name: node.name })}
             className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 shrink-0 h-5 w-5 flex items-center justify-center rounded hover:bg-bg-hover transition-opacity"
             // Opening the menu is not a click on the folder.
             onClick={(e) => e.stopPropagation()}
@@ -381,6 +383,7 @@ export function FolderTree({
   onFileDragOverFolder,
   fileDragTarget,
 }: FolderTreeProps) {
+  const t = useT()
   // The root row is a row like any other: same hook, same reporting, so the
   // page's "exactly one frame is lit" holds here too rather than stopping at
   // the folders. `null` as the drop target is what this row means by itself.
@@ -448,7 +451,7 @@ export function FolderTree({
         onClick={onShowTrash}
       >
         <Trash2 className="h-3.5 w-3.5 shrink-0" />
-        <span>Recently Deleted</span>
+        <span>{t('projects.recentlyDeleted')}</span>
       </div>
     </div>
   )

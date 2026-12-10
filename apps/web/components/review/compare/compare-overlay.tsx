@@ -20,6 +20,7 @@ import { VideoFrameConstraint } from '@/components/review/video-player'
 import { ImageFrameConstraint } from '@/components/review/image-frame-constraint'
 import { CommentPanel } from '@/components/review/comment-panel'
 import { CommentInput } from '@/components/review/comment-input'
+import { useT } from '@/lib/i18n/use-t'
 import type { AssetResponse, AssetVersion } from '@/types'
 
 interface CompareOverlayProps {
@@ -85,6 +86,7 @@ function mediaOf(v: AssetVersion | null | undefined): { fps?: number | null; dur
 
 /** Fullscreen two-version compare. Chrome: select A, (image mode toggle), select B, close. */
 export function CompareOverlay({ asset, versions, rightVersion, onClose, canComment = true, canModerate = false }: CompareOverlayProps) {
+  const t = useT()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -324,7 +326,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
     .filter((c) => c.timecode_start != null && !c.resolved)
     .map((c) => ({
       id: c.id, tc: c.timecode_start as number,
-      authorName: c.author?.name ?? c.guest_author?.name ?? 'Unknown',
+      authorName: c.author?.name ?? c.guest_author?.name ?? t('common.unknown'),
       avatarUrl: c.author?.avatar_url, avatarColor: c.author?.avatar_color,
       body: c.body, hasAnnotation: Boolean(c.annotation),
     }))
@@ -332,7 +334,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
     .filter((c) => c.timecode_start != null && !c.resolved)
     .map((c) => ({
       id: c.id, tc: c.timecode_start as number,
-      authorName: c.author?.name ?? c.guest_author?.name ?? 'Unknown',
+      authorName: c.author?.name ?? c.guest_author?.name ?? t('common.unknown'),
       avatarUrl: c.author?.avatar_url, avatarColor: c.author?.avatar_color,
       body: c.body, hasAnnotation: Boolean(c.annotation),
     }))
@@ -440,12 +442,12 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           {!isVideo && (
             <button
               type="button"
-              aria-label={mode === 'wipe' ? 'Switch to side-by-side' : 'Switch to wipe'}
+              aria-label={mode === 'wipe' ? t('review.compare.switchToSideBySide') : t('review.compare.switchToWipe')}
               onClick={() => writeParams((p) => p.set('mode', mode === 'wipe' ? 'sbs' : 'wipe'))}
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[13px] text-text-secondary hover:bg-bg-hover"
             >
               {mode === 'wipe' ? <Columns2 className="h-3.5 w-3.5" /> : <FlipHorizontal2 className="h-3.5 w-3.5" />}
-              {mode === 'wipe' ? 'Side-by-side' : 'Wipe'}
+              {mode === 'wipe' ? t('review.compare.sideBySide') : t('review.compare.wipe')}
             </button>
           )}
         </div>
@@ -460,7 +462,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           />
           <button
             type="button"
-            aria-label="Close compare"
+            aria-label={t('review.compare.close')}
             onClick={onClose}
             className="flex h-8 w-8 items-center justify-center rounded-md text-text-tertiary hover:bg-bg-hover hover:text-text-primary"
           >
@@ -527,7 +529,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
         <div className="relative flex min-w-0 flex-1 flex-col">
           <button
             type="button"
-            aria-label="Toggle left comments"
+            aria-label={t('review.compare.toggleLeftComments')}
             onClick={() => setPanelAOpen((p) => !p)}
             className="absolute left-2 top-1/2 z-20 -translate-y-1/2 rounded-md bg-bg-elevated/80 p-1.5 text-sky-400 hover:bg-bg-hover"
           >
@@ -535,7 +537,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           </button>
           <button
             type="button"
-            aria-label="Toggle right comments"
+            aria-label={t('review.compare.toggleRightComments')}
             onClick={() => setPanelBOpen((p) => !p)}
             className="absolute right-2 top-1/2 z-20 -translate-y-1/2 rounded-md bg-bg-elevated/80 p-1.5 text-emerald-400 hover:bg-bg-hover"
           >
@@ -550,7 +552,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                     <span className="rounded bg-sky-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeA}</span>
                     <button
                       type="button"
-                      aria-label={audioSide === 'a' ? `Mute ${badgeA}` : `Unmute ${badgeA}`}
+                      aria-label={audioSide === 'a' ? t('review.compare.muteSide', { version: badgeA }) : t('review.compare.unmuteSide', { version: badgeA })}
                       onClick={() => setAudioSide((prev) => (prev === 'a' ? 'none' : 'a'))}
                       className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
                     >
@@ -568,14 +570,14 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                     <AnnotationOverlay key={`a-${focusedCommentId ?? 'none'}`} annotation={annotationA} />
                     {drawingSide === 'a' && <AnnotationCanvas />}
                   </VideoFrameConstraint>
-                  {errA && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeA}</span>}
+                  {errA && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeA })}</span>}
                 </div>
                 <div className="w-px bg-border" />
                 <div className="relative flex min-w-0 flex-1 items-center justify-center bg-black">
                   <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
                     <button
                       type="button"
-                      aria-label={audioSide === 'b' ? `Mute ${badgeB}` : `Unmute ${badgeB}`}
+                      aria-label={audioSide === 'b' ? t('review.compare.muteSide', { version: badgeB }) : t('review.compare.unmuteSide', { version: badgeB })}
                       onClick={() => setAudioSide((prev) => (prev === 'b' ? 'none' : 'b'))}
                       className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
                     >
@@ -588,7 +590,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                     <AnnotationOverlay key={`b-${focusedCommentId ?? 'none'}`} annotation={annotationB} />
                     {drawingSide === 'b' && <AnnotationCanvas />}
                   </VideoFrameConstraint>
-                  {errB && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeB}</span>}
+                  {errB && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeB })}</span>}
                 </div>
               </div>
               <CompareScrubber
@@ -650,14 +652,14 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   <span className="absolute left-3 top-3 z-10 rounded bg-sky-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeA}</span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {urlA && <img src={urlA} alt={badgeA} className="max-h-full max-w-full object-contain" draggable={false} />}
-                  {errA && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeA}</span>}
+                  {errA && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeA })}</span>}
                 </div>
                 <div className="w-px bg-border" />
                 <div className="relative flex min-w-0 flex-1 items-center justify-center">
                   <span className="absolute right-3 top-3 z-10 rounded bg-emerald-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeB}</span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {urlB && <img src={urlB} alt={badgeB} className="max-h-full max-w-full object-contain" draggable={false} />}
-                  {errB && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeB}</span>}
+                  {errB && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeB })}</span>}
                 </div>
               </div>
             )
@@ -688,7 +690,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                     </ImageFrameConstraint>
                   </div>
                 )}
-                {errA && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeA}</span>}
+                {errA && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeA })}</span>}
               </div>
               <div className="w-px bg-border" />
               <div className="relative flex min-w-0 flex-1 items-center justify-center">
@@ -703,7 +705,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                     </ImageFrameConstraint>
                   </div>
                 )}
-                {errB && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeB}</span>}
+                {errB && <span className="absolute text-[12px] text-text-tertiary">{t('review.compare.streamUnavailable', { version: badgeB })}</span>}
               </div>
             </div>
           )}

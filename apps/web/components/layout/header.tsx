@@ -5,6 +5,8 @@ import { usePathname } from 'next/navigation'
 import { Search, ChevronRight, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import { useT, type TFunction } from '@/lib/i18n/use-t'
+import type { MessageKey } from '@/lib/i18n/translate'
 import { useViewStore } from '@/stores/view-store'
 import { useBreadcrumbStore } from '@/stores/breadcrumb-store'
 
@@ -12,12 +14,12 @@ interface HeaderProps {
   onSearchOpen: () => void
 }
 
-const LABEL_MAP: Record<string, string> = {
-  projects: 'Projects',
-  notifications: 'Notifications',
-  settings: 'Settings',
-  new: 'New',
-  upload: 'Upload',
+const LABEL_MAP: Record<string, MessageKey> = {
+  projects: 'shell.projects',
+  notifications: 'shell.notifications',
+  settings: 'shell.settings',
+  new: 'shell.new',
+  upload: 'shell.upload',
 }
 
 /** Looks like a UUID (8-4-4-4-12 hex) */
@@ -31,7 +33,11 @@ function isUuid(s: string): boolean {
  */
 const SKIP_SEGMENTS = new Set(['assets', 'collections'])
 
-function buildBreadcrumbs(pathname: string, dynamicLabels: Record<string, string>): { label: string; href: string }[] {
+function buildBreadcrumbs(
+  pathname: string,
+  dynamicLabels: Record<string, string>,
+  t: TFunction,
+): { label: string; href: string }[] {
   const segments = pathname.split('/').filter(Boolean)
   const crumbs: { label: string; href: string }[] = []
 
@@ -42,9 +48,10 @@ function buildBreadcrumbs(pathname: string, dynamicLabels: Record<string, string
     if (SKIP_SEGMENTS.has(segment)) continue
     // Skip UUID segments that don't have a label registered
     if (isUuid(segment) && !dynamicLabels[segment]) continue
+    const known = Object.hasOwn(LABEL_MAP, segment) ? t(LABEL_MAP[segment]) : undefined
     const label =
       dynamicLabels[segment] ??
-      LABEL_MAP[segment] ??
+      known ??
       segment.charAt(0).toUpperCase() + segment.slice(1).replace(/-/g, ' ')
     crumbs.push({ label, href: path })
   }
@@ -54,9 +61,10 @@ function buildBreadcrumbs(pathname: string, dynamicLabels: Record<string, string
 
 export function Header({ onSearchOpen }: HeaderProps) {
   const pathname = usePathname()
+  const t = useT()
   const { rightPanelOpen, toggleRightPanel } = useViewStore()
   const { labels, extraCrumbs } = useBreadcrumbStore()
-  const urlCrumbs = buildBreadcrumbs(pathname, labels)
+  const urlCrumbs = buildBreadcrumbs(pathname, labels, t)
   const breadcrumbs = [...urlCrumbs, ...extraCrumbs.map((c) => ({ label: c.label, href: c.href ?? '' }))]
 
   return (
@@ -95,7 +103,7 @@ export function Header({ onSearchOpen }: HeaderProps) {
           className="flex items-center gap-1.5 rounded-md border border-border bg-bg-secondary/60 px-2.5 py-1 text-xs text-text-tertiary hover:border-border-focus hover:text-text-secondary transition-colors"
         >
           <Search className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Search</span>
+          <span className="hidden sm:inline">{t('shell.search')}</span>
           <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-bg-tertiary/50 px-1 py-0.5 font-mono text-[10px] text-text-tertiary">
             <span>⌘</span>K
           </kbd>
@@ -111,7 +119,7 @@ export function Header({ onSearchOpen }: HeaderProps) {
                 ? 'text-text-primary bg-accent-muted'
                 : 'text-text-tertiary hover:bg-bg-hover hover:text-text-primary',
             )}
-            title={rightPanelOpen ? 'Hide panel' : 'Show panel'}
+            title={rightPanelOpen ? t('shell.hidePanel') : t('shell.showPanel')}
           >
             {rightPanelOpen ? (
               <PanelRightClose className="h-4 w-4" />

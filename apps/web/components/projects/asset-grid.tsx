@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { X, Download, MoreHorizontal, Layers, Share2, Trash2, FolderInput, FolderIcon, Check, Film, Music, Image as ImageIcon, Images } from 'lucide-react'
 import { cn, formatBytes } from '@/lib/utils'
+import { useT, useIntlLocale } from '@/lib/i18n/use-t'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/shared/avatar'
 import { EmptyState } from '@/components/shared/empty-state'
@@ -141,7 +142,7 @@ export function AssetGrid({
   onBulkDelete,
   onBulkMove,
   onBulkDownload,
-  projectName = 'Project',
+  projectName,
   folderTree = [],
   onAssetShare,
   onAssetDownload,
@@ -152,6 +153,8 @@ export function AssetGrid({
   selectionShortcuts = false,
   onDeselectAll,
 }: AssetGridProps) {
+  const t = useT()
+  const intlLocale = useIntlLocale()
   const [selectedAssetIds, setSelectedAssetIds] = React.useState<Set<string>>(new Set())
   const [selectedFolderIds, setSelectedFolderIds] = React.useState<Set<string>>(new Set())
   const [moveDialogOpen, setMoveDialogOpen] = React.useState(false)
@@ -371,7 +374,7 @@ export function AssetGrid({
       {shareMode && (
         <div className="flex items-center justify-between rounded-lg border border-accent/30 bg-accent/5 px-4 py-2.5">
           <span className="text-sm font-medium text-text-primary">
-            Select items to share
+            {t('projects.grid.selectItemsToShare')}
           </span>
           <div className="flex items-center gap-2">
             <Button
@@ -382,7 +385,7 @@ export function AssetGrid({
                 onShareModeChange?.(false)
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               size="sm"
@@ -393,7 +396,7 @@ export function AssetGrid({
                 onShareModeChange?.(false)
               }}
             >
-              Create Share Link
+              {t('projects.createShareLink')}
             </Button>
           </div>
         </div>
@@ -425,7 +428,7 @@ export function AssetGrid({
         <>
           <div className="flex items-center gap-2">
             <span className="text-xs text-text-tertiary font-medium uppercase tracking-wider">
-              {folders!.length} {folders!.length === 1 ? 'Folder' : 'Folders'}
+              {t('projects.grid.folderCount', { count: folders!.length })}
             </span>
           </div>
           <div className={cn('grid gap-3', gridColsMap[cardSize])}>
@@ -479,7 +482,7 @@ export function AssetGrid({
           {filtered.length > 0 && (
             <div className="flex items-center gap-2 mt-2">
               <span className="text-xs text-text-tertiary font-medium uppercase tracking-wider">
-                {filtered.length} {filtered.length === 1 ? 'Asset' : 'Assets'}
+                {t('projects.grid.assetCount', { count: filtered.length })}
               </span>
             </div>
           )}
@@ -491,9 +494,9 @@ export function AssetGrid({
         <div className="rounded-lg border border-border bg-bg-secondary">
           <EmptyState
             icon={Layers}
-            title="No assets"
-            description="Upload your first asset to get started."
-            action={onUpload ? { label: 'Upload', onClick: onUpload } : undefined}
+            title={t('projects.grid.noAssets')}
+            description={t('projects.grid.noAssetsDescription')}
+            action={onUpload ? { label: t('common.upload'), onClick: onUpload } : undefined}
           />
         </div>
       ) : layout === 'grid' && filtered.length > 0 ? (
@@ -554,11 +557,11 @@ export function AssetGrid({
           {/* Column headers */}
           <div className="flex items-center gap-4 px-3 py-2 border-b border-border bg-bg-secondary/50 text-[10px] text-text-tertiary font-medium uppercase tracking-wider">
             <div className="h-10 w-10 shrink-0" />
-            <div className="flex-1 min-w-0">Name</div>
-            {showUploader && <div className="hidden md:block w-32">Uploader</div>}
-            {showFileSize && <div className="hidden sm:block w-24 text-right">Size</div>}
-            <div className="hidden md:block w-10 text-center">Ver.</div>
-            <div className="hidden sm:block w-28">Date</div>
+            <div className="flex-1 min-w-0">{t('common.name')}</div>
+            {showUploader && <div className="hidden md:block w-32">{t('projects.grid.uploader')}</div>}
+            {showFileSize && <div className="hidden sm:block w-24 text-right">{t('projects.grid.size')}</div>}
+            <div className="hidden md:block w-10 text-center">{t('projects.grid.versionShort')}</div>
+            <div className="hidden sm:block w-28">{t('projects.sort.date')}</div>
             <div className="w-8 shrink-0" />
             <div className="w-8 shrink-0" />
           </div>
@@ -617,7 +620,7 @@ export function AssetGrid({
                 {/* Name */}
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-text-primary truncate leading-snug">{folder.name}</p>
-                  <p className="text-xs text-text-tertiary mt-0.5">{folder.item_count ?? 0} item{(folder.item_count ?? 0) !== 1 ? 's' : ''}</p>
+                  <p className="text-xs text-text-tertiary mt-0.5">{t('projects.itemCount', { count: folder.item_count ?? 0 })}</p>
                 </div>
 
                 {/* Uploader placeholder */}
@@ -631,7 +634,7 @@ export function AssetGrid({
 
                 {/* Date */}
                 <div className="hidden sm:block w-28 text-xs text-text-tertiary shrink-0">
-                  {new Date(folder.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {new Date(folder.created_at).toLocaleDateString(intlLocale, { month: 'short', day: 'numeric', year: 'numeric' })}
                 </div>
 
                 {/* Assignee placeholder — keeps column alignment */}
@@ -642,7 +645,7 @@ export function AssetGrid({
                   {folderMenu && (
                     <DotsMenu items={folderMenu}>
                       <button
-                        aria-label={`${folder.name} menu`}
+                        aria-label={t('projects.itemMenu', { name: folder.name })}
                         onClick={(e) => e.stopPropagation()}
                         className="flex h-6 w-6 items-center justify-center rounded hover:bg-bg-hover text-text-tertiary hover:text-text-primary transition-colors outline-none"
                       >
@@ -733,7 +736,7 @@ export function AssetGrid({
                 </div>
                 {/* Date */}
                 <div className="hidden sm:block w-28 text-xs text-text-tertiary shrink-0">
-                  {new Date(asset.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {new Date(asset.created_at).toLocaleDateString(intlLocale, { month: 'short', day: 'numeric', year: 'numeric' })}
                 </div>
                 {/* Assignee */}
                 <div className="w-8 shrink-0 flex justify-center">
@@ -743,7 +746,7 @@ export function AssetGrid({
                 <div className="w-8 shrink-0 flex justify-center opacity-0 group-hover:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity">
                   <DotsMenu items={assetMenu}>
                     <button
-                      aria-label={`${asset.name} menu`}
+                      aria-label={t('projects.itemMenu', { name: asset.name })}
                       onClick={(e) => e.stopPropagation()}
                       className="flex h-6 w-6 items-center justify-center rounded hover:bg-bg-hover text-text-tertiary hover:text-text-primary transition-colors outline-none"
                     >
@@ -765,7 +768,7 @@ export function AssetGrid({
             <X className="h-4 w-4" />
           </button>
           <span className="text-sm text-text-primary font-medium">
-            {totalSelected} Item{totalSelected !== 1 ? 's' : ''} selected
+            {t('projects.grid.itemsSelected', { count: totalSelected })}
           </span>
           {selectedTotalSize > 0 && (
             <span className="text-xs text-text-tertiary">
@@ -775,22 +778,22 @@ export function AssetGrid({
           <div className="flex-1" />
           {selectionActions.onDelete && (
             <Button variant="ghost" size="sm" className="gap-1.5" onClick={selectionActions.onDelete}>
-              <Trash2 className="h-4 w-4" /> Delete
+              <Trash2 className="h-4 w-4" /> {t('common.delete')}
             </Button>
           )}
           {selectionActions.onMove && (
             <Button variant="ghost" size="sm" className="gap-1.5" onClick={selectionActions.onMove}>
-              <FolderInput className="h-4 w-4" /> Move to
+              <FolderInput className="h-4 w-4" /> {t('projects.moveTo')}
             </Button>
           )}
           {selectionActions.onShare && (
             <Button variant="ghost" size="sm" className="gap-1.5" onClick={selectionActions.onShare}>
-              <Share2 className="h-4 w-4" /> Share
+              <Share2 className="h-4 w-4" /> {t('projects.share')}
             </Button>
           )}
           {selectionActions.onDownload && (
             <Button variant="ghost" size="sm" className="gap-1.5" onClick={selectionActions.onDownload}>
-              <Download className="h-4 w-4" /> Download
+              <Download className="h-4 w-4" /> {t('common.download')}
             </Button>
           )}
         </div>
@@ -799,7 +802,7 @@ export function AssetGrid({
       <MoveToDialog
         open={moveDialogOpen}
         onOpenChange={setMoveDialogOpen}
-        projectName={projectName}
+        projectName={projectName ?? t('projects.project')}
         tree={folderTree}
         currentFolderId={currentFolderId ?? null}
         movingFolderIds={Array.from(selectedFolderIds)}

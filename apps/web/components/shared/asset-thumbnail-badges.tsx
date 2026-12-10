@@ -1,5 +1,8 @@
+'use client'
+
 import { Layers } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * The version chip, top-left of a thumbnail: the same badge in the project grid
@@ -9,6 +12,7 @@ import { cn } from '@/lib/utils'
  * the corner.
  */
 export function VersionCountBadge({ count, title, className }: { count?: number | null; title?: string; className?: string }) {
+  const t = useT()
   if (!count || count <= 1) return null
   return (
     <div
@@ -16,7 +20,7 @@ export function VersionCountBadge({ count, title, className }: { count?: number 
         'absolute top-2 left-2 flex items-center gap-1 bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5',
         className,
       )}
-      title={title ?? `${count} versions`}
+      title={title ?? t('workspace.versionCount', { count })}
     >
       <Layers className="h-3 w-3 text-text-primary" />
       <span className="text-[10px] font-medium text-text-primary tabular-nums">{count}</span>

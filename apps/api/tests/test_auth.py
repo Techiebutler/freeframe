@@ -839,6 +839,26 @@ def test_update_preferences_projects_view_saved_and_merged(client, auth_headers,
     }
 
 
+def test_update_preferences_language_saved_and_merged(client, auth_headers, test_user):
+    """PATCH /auth/me/preferences — the display language is stored alongside existing keys."""
+    test_user.preferences = {"theme": "light"}
+
+    with patch(_FLAG_MODIFIED):
+        resp = client.patch("/auth/me/preferences", json={"language": "fr"}, headers=auth_headers)
+
+    assert resp.status_code == 200
+    assert resp.json()["preferences"] == {"theme": "light", "language": "fr"}
+
+
+def test_update_preferences_language_rejects_unsupported(client, auth_headers, test_user):
+    """PATCH /auth/me/preferences — a language the web app has no translation for is a 422."""
+    with patch(_FLAG_MODIFIED):
+        resp = client.patch("/auth/me/preferences", json={"language": "de"}, headers=auth_headers)
+
+    assert resp.status_code == 422
+    assert test_user.preferences == {}
+
+
 def test_update_preferences_projects_view_show_card_info_optional(client, auth_headers, test_user):
     """PATCH /auth/me/preferences — show_card_info may be omitted (clients from before the
     toggle). It is left unset rather than stored, and the web app reads a missing value as on."""

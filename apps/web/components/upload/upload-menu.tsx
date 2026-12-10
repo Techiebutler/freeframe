@@ -17,6 +17,7 @@ import { FileUp, FolderUp } from 'lucide-react'
 
 import { MenuItem, menuContentClass, menuItemClass } from '@/components/shared/item-menu'
 import { collectInputFiles, type Collected } from '@/lib/upload-folder-walk'
+import { useT } from '@/lib/i18n/use-t'
 
 /** Not in React's input typings. `webkitdirectory` turns the picker into a
  *  folder picker in every browser the app supports; `directory` is the
@@ -37,6 +38,7 @@ export function UploadMenu({
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
+  const t = useT()
   const filesInput = React.useRef<HTMLInputElement>(null)
   const folderInput = React.useRef<HTMLInputElement>(null)
 
@@ -56,11 +58,11 @@ export function UploadMenu({
           <DropdownMenu.Content align="end" sideOffset={6} className={menuContentClass}>
             <MenuItem className={menuItemClass} onSelect={() => filesInput.current?.click()}>
               <FileUp className="h-4 w-4" />
-              Upload files
+              {t('workspace.uploadMenu.files')}
             </MenuItem>
             <MenuItem className={menuItemClass} onSelect={() => folderInput.current?.click()}>
               <FolderUp className="h-4 w-4" />
-              Upload folder
+              {t('workspace.uploadMenu.folder')}
             </MenuItem>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>

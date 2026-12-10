@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/switch'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { BrandingLogoUpload } from '@/components/settings/branding-logo-upload'
 import { BrandingPreview } from '@/components/settings/branding-preview'
+import { useT } from '@/lib/i18n/use-t'
 
 type BrandingSlot = 'logo-light' | 'logo-dark' | 'favicon' | 'apple-icon' | 'login-logo'
 
@@ -38,6 +39,7 @@ function QuickUpload({
 }: {
   onSlotUpload: (slot: BrandingSlot, url: string) => void
 }) {
+  const t = useT()
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -49,7 +51,7 @@ function QuickUpload({
     setError(null)
 
     if (file.size > 2 * 1024 * 1024) {
-      setError('File must be under 2 MB')
+      setError(t('admin.branding.fileTooLarge'))
       return
     }
 
@@ -69,7 +71,7 @@ function QuickUpload({
           body: file,
           headers: { 'Content-Type': contentType },
         })
-        if (!uploadRes.ok) throw new Error(`Failed to upload for ${slot}`)
+        if (!uploadRes.ok) throw new Error(t('admin.branding.failedToUploadFor', { slot }))
 
         const data = await api.put<BrandingUrls>('/instance/branding', { [keyField]: s3Key })
         const url = logoUrlFromApi(data[urlField])
@@ -78,7 +80,7 @@ function QuickUpload({
         if (url) onSlotUpload(slot, url)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed')
+      setError(err instanceof Error ? err.message : t('admin.branding.uploadFailed'))
     } finally {
       setUploading(false)
     }
@@ -102,18 +104,19 @@ function QuickUpload({
         className="w-full max-w-xs"
       >
         <Upload className="h-4 w-4" />
-        {uploading ? 'Uploading...' : 'Upload your logo'}
+        {uploading ? t('admin.branding.uploading') : t('admin.branding.uploadYourLogo')}
       </Button>
       <p className="text-xs text-text-tertiary text-center">
-        PNG, SVG, or WebP · 512×512px+ · Transparent background
+        {t('admin.branding.quickUploadFormats')}
         <br />
-        We&apos;ll apply it to all branding slots at once.
+        {t('admin.branding.quickUploadHint')}
       </p>
     </div>
   )
 }
 
 export function BrandingTab() {
+  const t = useT()
   const { user } = useAuthStore()
   const {
     orgName,
@@ -227,7 +230,7 @@ export function BrandingTab() {
     } catch (err) {
       // Rethrow so ConfirmDialog leaves itself open instead of closing as if the
       // reset had worked — the message below tells the admin what went wrong.
-      setResetError(err instanceof Error ? err.message : 'Reset failed')
+      setResetError(err instanceof Error ? err.message : t('admin.branding.resetFailed'))
       throw err
     } finally {
       setResetting(false)
@@ -259,13 +262,13 @@ export function BrandingTab() {
       {/* ── Identity: the two single-value settings, side by side rather than
              as two more full-width cards in the stack ── */}
       <section className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">Identity</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t('admin.branding.identity')}</h3>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2 rounded-lg border border-border bg-bg-secondary p-4">
             <div>
-              <p className="text-sm font-medium text-text-primary">Workspace name</p>
+              <p className="text-sm font-medium text-text-primary">{t('admin.branding.workspaceName')}</p>
               <p className="text-xs text-text-tertiary mt-0.5">
-                Sidebar, sign-in screen, and the emails this instance sends.
+                {t('admin.branding.workspaceNameHint')}
               </p>
             </div>
             {isAdmin ? (
@@ -273,7 +276,7 @@ export function BrandingTab() {
                 <Input
                   value={nameValue}
                   onChange={(e) => setNameValue(e.target.value)}
-                  placeholder="e.g. Acme Studio"
+                  placeholder={t('admin.branding.workspaceNamePlaceholder')}
                   onKeyDown={(e) => e.key === 'Enter' && handleSaveName()}
                   className="flex-1"
                 />
@@ -283,7 +286,7 @@ export function BrandingTab() {
                   loading={savingName}
                   disabled={!nameValue.trim() || nameValue.trim() === orgName}
                 >
-                  {nameSaved ? <Check className="h-3.5 w-3.5" /> : 'Save'}
+                  {nameSaved ? <Check className="h-3.5 w-3.5" /> : t('common.save')}
                 </Button>
               </div>
             ) : (
@@ -293,17 +296,16 @@ export function BrandingTab() {
 
           <div className="space-y-2 rounded-lg border border-border bg-bg-secondary p-4">
             <div>
-              <p className="text-sm font-medium text-text-primary">Accent color</p>
+              <p className="text-sm font-medium text-text-primary">{t('admin.branding.accentColor')}</p>
               <p className="text-xs text-text-tertiary mt-0.5">
-                Primary buttons, links and focus rings, including a guest&apos;s download
-                and comment buttons.
+                {t('admin.branding.accentColorHint')}
               </p>
             </div>
             {isAdmin ? (
               <div className="flex items-center gap-2 pt-1">
                 <input
                   type="color"
-                  aria-label="Accent color"
+                  aria-label={t('admin.branding.accentColor')}
                   value={colorValue || '#7c3aed'}
                   onChange={(e) => setColorValue(e.target.value)}
                   className="h-9 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
@@ -326,7 +328,7 @@ export function BrandingTab() {
                     !/^#[0-9A-Fa-f]{6}$/.test(colorValue.trim())
                   }
                 >
-                  Save
+                  {t('common.save')}
                 </Button>
               </div>
             ) : (
@@ -340,9 +342,9 @@ export function BrandingTab() {
 
       {/* ── Section: Logos & Icons ── */}
       <section className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">Logos &amp; icons</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t('admin.branding.logosAndIcons')}</h3>
         <p className="-mt-1 text-sm text-text-secondary">
-          Upload one image to fill every slot, or set them individually below.
+          {t('admin.branding.logosAndIconsHint')}
         </p>
 
         {isAdmin && (
@@ -365,8 +367,8 @@ export function BrandingTab() {
         <div className="grid gap-4 lg:grid-cols-2">
             <BrandingLogoUpload
               slotKey="logo_light"
-              label="Logo (light background)"
-              description="Sidebar and app chrome in light theme."
+              label={t('admin.branding.logoLight')}
+              description={t('admin.branding.logoLightHint')}
               acceptedFormats={['PNG', 'SVG', 'WebP']}
               minResolution="256px+"
               currentUrl={orgLogoLight}
@@ -379,8 +381,8 @@ export function BrandingTab() {
 
             <BrandingLogoUpload
               slotKey="logo_dark"
-              label="Logo (dark background)"
-              description="Sidebar and app chrome in dark theme."
+              label={t('admin.branding.logoDark')}
+              description={t('admin.branding.logoDarkHint')}
               acceptedFormats={['PNG', 'SVG', 'WebP']}
               minResolution="256px+"
               currentUrl={orgLogoDark}
@@ -393,8 +395,8 @@ export function BrandingTab() {
 
             <BrandingLogoUpload
               slotKey="favicon"
-              label="Favicon"
-              description="Browser tab. Renders at 16-32px, so keep it simple."
+              label={t('admin.branding.favicon')}
+              description={t('admin.branding.faviconHint')}
               acceptedFormats={['ICO', 'PNG']}
               minResolution="32px+"
               currentUrl={faviconUrl}
@@ -406,8 +408,8 @@ export function BrandingTab() {
 
             <BrandingLogoUpload
               slotKey="apple_icon"
-              label="Apple touch icon"
-              description="Shown when someone adds this instance to an iOS home screen."
+              label={t('admin.branding.appleIcon')}
+              description={t('admin.branding.appleIconHint')}
               acceptedFormats={['PNG']}
               minResolution="180px+"
               currentUrl={appleIconUrl}
@@ -420,8 +422,8 @@ export function BrandingTab() {
 
             <BrandingLogoUpload
               slotKey="login_logo"
-              label="Sign-in logo"
-              description="Optional. Falls back to your logo above."
+              label={t('admin.branding.loginLogo')}
+              description={t('admin.branding.loginLogoHint')}
               acceptedFormats={['PNG', 'SVG', 'WebP']}
               minResolution="512px+"
               currentUrl={loginLogoUrl}
@@ -437,15 +439,14 @@ export function BrandingTab() {
       {/* ── Attribution: one switch, so it reads as a row rather than another
              full section competing with the ones that hold real work ── */}
       <section className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">Attribution</h3>
+        <h3 className="text-sm font-semibold text-text-primary">{t('admin.branding.attribution')}</h3>
         <div className="flex items-center justify-between gap-6 rounded-lg border border-border bg-bg-secondary p-4">
           <div className="min-w-0">
             <p className="text-sm font-medium text-text-primary">
-              Show &ldquo;Powered by FreeFrame&rdquo;
+              {t('admin.branding.showPoweredBy')}
             </p>
             <p className="mt-0.5 text-xs text-text-tertiary">
-              A small link to the project, bottom-right of the app and under the sign-in
-              card. Turn it off to white-label completely.
+              {t('admin.branding.showPoweredByHint')}
             </p>
           </div>
           {isAdmin ? (
@@ -456,7 +457,7 @@ export function BrandingTab() {
             />
           ) : (
             <span className="shrink-0 text-sm text-text-secondary">
-              {poweredByFreeframe ? 'On' : 'Off'}
+              {poweredByFreeframe ? t('admin.on') : t('admin.off')}
             </span>
           )}
         </div>
@@ -475,7 +476,7 @@ export function BrandingTab() {
             }}
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset all branding
+            {t('admin.branding.resetAll')}
           </Button>
           {resetError && (
             <p className="mt-2 text-xs text-status-error">{resetError}</p>
@@ -485,16 +486,16 @@ export function BrandingTab() {
 
       {!isAdmin && (
         <p className="text-xs text-text-tertiary">
-          Only super admins can edit branding settings.
+          {t('admin.branding.adminOnly')}
         </p>
       )}
 
       <ConfirmDialog
         open={resetOpen}
         onOpenChange={setResetOpen}
-        title="Reset all branding?"
-        description='This clears your custom name, logos and accent color, and turns the "Powered by FreeFrame" badge back on.'
-        confirmLabel="Reset"
+        title={t('admin.branding.resetAllTitle')}
+        description={t('admin.branding.resetAllDescription')}
+        confirmLabel={t('admin.branding.reset')}
         variant="danger"
         loading={resetting}
         error={resetError}

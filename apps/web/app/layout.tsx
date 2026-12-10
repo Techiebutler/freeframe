@@ -1,5 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { DM_Sans } from "next/font/google";
+import { cookies, headers } from "next/headers";
+import { LocaleProvider } from "@/components/shared/locale-provider";
+import { LOCALE_COOKIE, resolveRequestLocale, type Locale } from "@/lib/i18n/locales";
+import { translate } from "@/lib/i18n/translate";
 import { ToastProvider } from "@/components/shared/toast";
 import { ThemeInitializer } from "@/components/shared/theme-initializer";
 import { BrandingHead } from "@/components/shared/branding-head";
@@ -33,11 +37,20 @@ const dmSans = DM_Sans({
 // belongs to React. The icon links are rendered in `<head>` below instead,
 // carrying the `data-ff-branding` attribute that sweep is written to skip.
 export async function generateMetadata(): Promise<Metadata> {
-  const branding = await getServerBranding();
+  const [branding, locale] = await Promise.all([getServerBranding(), requestLocale()]);
   return {
     title: branding?.org_name || "FreeFrame",
-    description: "Collaborative media review and approval platform",
+    description: translate(locale, "app.description"),
   };
+}
+
+/** The language this request is rendered in: the viewer's saved choice, else their browser's. */
+async function requestLocale(): Promise<Locale> {
+  const [cookieStore, headerList] = await Promise.all([cookies(), headers()]);
+  return resolveRequestLocale(
+    cookieStore.get(LOCALE_COOKIE)?.value,
+    headerList.get("accept-language"),
+  );
 }
 
 export const viewport: Viewport = {
@@ -62,7 +75,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const branding = await getServerBranding();
+  const [branding, locale] = await Promise.all([getServerBranding(), requestLocale()]);
   const favicon = logoUrlFromApi(branding?.favicon_url) || withBasePath(DEFAULT_FAVICON);
   const appleIcon = logoUrlFromApi(branding?.apple_icon_url) || withBasePath(DEFAULT_APPLE_ICON);
   // Painting the accent from the server too, so a branded instance does not
@@ -71,7 +84,7 @@ export default async function RootLayout({
 
   return (
     <html
-      lang="en"
+      lang={locale}
       suppressHydrationWarning
       data-ff-upload-concurrency={String(serverUploadConcurrency())}
       style={accent as React.CSSProperties | undefined}
@@ -92,15 +105,17 @@ export default async function RootLayout({
       </head>
       <body className={`${dmSans.variable} font-sans antialiased`}>
         <ThemeInitializer />
-        <BrandingProvider initial={branding}>
-          {/* Renders nothing; it keeps the live document in step with branding
-              after a change. It sits inside the provider rather than in <head>
-              so it reads the server's values on the first pass and leaves the
-              title and icons rendered above alone, instead of resetting them to
-              the defaults and undoing the very flash this removes. */}
-          <BrandingHead />
-          <ToastProvider>{children}</ToastProvider>
-        </BrandingProvider>
+        <LocaleProvider initialLocale={locale}>
+          <BrandingProvider initial={branding}>
+            {/* Renders nothing; it keeps the live document in step with branding
+                after a change. It sits inside the provider rather than in <head>
+                so it reads the server's values on the first pass and leaves the
+                title and icons rendered above alone, instead of resetting them to
+                the defaults and undoing the very flash this removes. */}
+            <BrandingHead />
+            <ToastProvider>{children}</ToastProvider>
+          </BrandingProvider>
+        </LocaleProvider>
       </body>
     </html>
   );

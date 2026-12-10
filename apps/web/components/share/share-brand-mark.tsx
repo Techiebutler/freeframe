@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useBranding } from '@/components/shared/branding-provider'
 import { logoUrlFromApi, resolveBrandingLogo } from '@/lib/branding-logo'
 import { ThemedDefaultLogo } from '@/components/shared/themed-default-logo'
+import { useT } from '@/lib/i18n/use-t'
 
 /**
  * The logo in a share link's header (#308).
@@ -27,6 +28,7 @@ export function ShareBrandMark({
   theme: 'dark' | 'light'
   projectLogoUrl?: string | null
 }) {
+  const t = useT()
   const { orgName, loginLogoUrl, orgLogoLight, orgLogoDark } = useBranding()
   // A logo that fails to load falls back to the next in line: the project logo
   // or cover is a presigned link that expires, and an instance logo whose slot
@@ -43,7 +45,7 @@ export function ShareBrandMark({
   })
 
   const candidates: { url: string; alt: string }[] = []
-  if (projectLogo) candidates.push({ url: projectLogo, alt: 'Project logo' })
+  if (projectLogo) candidates.push({ url: projectLogo, alt: t('share.projectLogo') })
   if (instanceLogo) candidates.push({ url: instanceLogo, alt: orgName })
   const shown = candidates.find((c) => !failed.has(c.url))
 

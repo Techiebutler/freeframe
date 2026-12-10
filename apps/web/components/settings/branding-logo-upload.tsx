@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { withBasePath } from '@/lib/base-path'
 import { logoUrlFromApi } from '@/lib/branding-logo'
+import { useT } from '@/lib/i18n/use-t'
 
 const TYPE_MAP: Record<string, string> = {
   logo_light: 'logo-light',
@@ -56,6 +57,7 @@ export function BrandingLogoUpload({
   onUpload,
   onRemove,
 }: BrandingLogoUploadProps) {
+  const t = useT()
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -68,7 +70,7 @@ export function BrandingLogoUpload({
     setError(null)
 
     if (file.size > 2 * 1024 * 1024) {
-      setError('File must be under 2 MB')
+      setError(t('admin.branding.fileTooLarge'))
       return
     }
 
@@ -89,7 +91,7 @@ export function BrandingLogoUpload({
         body: file,
         headers: { 'Content-Type': contentType },
       })
-      if (!uploadRes.ok) throw new Error('Failed to upload file')
+      if (!uploadRes.ok) throw new Error(t('admin.branding.failedToUploadFile'))
 
       // Step 3: Update branding with new key
       const updateBody: Record<string, string> = {}
@@ -109,7 +111,7 @@ export function BrandingLogoUpload({
         onUpload(logoUrl, s3Key)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed')
+      setError(err instanceof Error ? err.message : t('admin.branding.uploadFailed'))
     } finally {
       setUploading(false)
     }
@@ -119,14 +121,14 @@ export function BrandingLogoUpload({
     setError(null)
     const type = TYPE_MAP[slotKey]
     if (!type) {
-      setError('Unknown logo type')
+      setError(t('admin.branding.unknownLogoType'))
       return
     }
     try {
       await api.delete(`/instance/branding/logo/${type}`)
       onRemove()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reset failed')
+      setError(err instanceof Error ? err.message : t('admin.branding.resetFailed'))
     }
   }
 
@@ -147,7 +149,7 @@ export function BrandingLogoUpload({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={withBasePath(defaultUrl || '/logo-icon.png')}
-            alt="Default"
+            alt={t('admin.branding.defaultAlt')}
             className="h-full w-full object-contain p-1 opacity-40"
           />
         )}
@@ -181,7 +183,7 @@ export function BrandingLogoUpload({
             ) : (
               <Upload className="h-3.5 w-3.5" />
             )}
-            {hasLogo ? 'Replace' : 'Upload'}
+            {hasLogo ? t('admin.branding.replace') : t('common.upload')}
           </Button>
           {hasLogo && (
             <Button
@@ -192,13 +194,13 @@ export function BrandingLogoUpload({
               className="text-status-error hover:text-status-error hover:bg-status-error/10"
             >
               <X className="h-3.5 w-3.5" />
-              Remove
+              {t('common.remove')}
             </Button>
           )}
         </div>
 
         <p className="text-2xs text-text-tertiary mt-2">
-          {acceptedFormats.join(' · ')} · {minResolution} · max 2 MB
+          {acceptedFormats.join(' · ')} · {minResolution} · {t('admin.branding.max2mb')}
         </p>
       </div>
     </div>

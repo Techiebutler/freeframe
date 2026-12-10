@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Film, Music, Image as ImageIcon, Images, MoreHorizontal, Check } from 'lucide-react'
 import { cn, formatRelativeTime, formatBytes } from '@/lib/utils'
+import { useT } from '@/lib/i18n/use-t'
 import type { Asset, AssetType, DownloadOption, User, VerdictSummary } from '@/types'
 import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
 import { DurationBadge, VersionCountBadge } from '@/components/shared/asset-thumbnail-badges'
@@ -88,6 +89,7 @@ export function AssetCard({
   thumbnailScale = 'fit',
   className,
 }: AssetCardProps) {
+  const t = useT()
   const TypeIcon = assetTypeIcons[asset.asset_type]
   const lineClamp = titleLines === '1' ? 'line-clamp-1' : titleLines === '2' ? 'line-clamp-2' : 'line-clamp-3'
   const [imgError, setImgError] = React.useState(false)
@@ -161,7 +163,7 @@ export function AssetCard({
             right of the selection checkbox, which owns the corner. */}
         <VersionCountBadge
           count={versionCount}
-          title={`Version ${versionCount}`}
+          title={t('projects.versionNumber', { number: versionCount })}
           className={onSelect ? 'left-9' : undefined}
         />
 
@@ -195,7 +197,7 @@ export function AssetCard({
             </p>
             <DotsMenu items={menuItems}>
               <button
-                aria-label={`${asset.name} menu`}
+                aria-label={t('projects.itemMenu', { name: asset.name })}
                 onClick={(e) => e.stopPropagation()}
                 className="shrink-0 h-5 w-5 flex items-center justify-center rounded text-text-tertiary opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 data-[state=open]:opacity-100 [@media(hover:hover)]:hover:bg-bg-hover [@media(hover:hover)]:hover:text-text-primary transition-all outline-none"
               >
@@ -207,7 +209,7 @@ export function AssetCard({
           {/* Author + date + file size row */}
           <p className="text-2xs text-text-tertiary line-clamp-1">
             {showUploader && authorName && <span>{authorName} &bull; </span>}
-            {formatRelativeTime(asset.created_at)}
+            {formatRelativeTime(asset.created_at, t.locale)}
             {showFileSize && fileSize ? <span> &bull; {formatBytes(fileSize)}</span> : null}
           </p>
         </div>

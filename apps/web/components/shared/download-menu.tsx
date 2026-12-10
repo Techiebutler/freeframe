@@ -7,6 +7,7 @@ import { cn, formatBytes } from '@/lib/utils'
 import {
   MenuItem, MenuLabel, MenuSub, MenuSubContent, MenuSubTrigger, menuItemClass,
 } from '@/components/shared/item-menu'
+import { useT } from '@/lib/i18n/use-t'
 import type { DownloadOption } from '@/types'
 
 /**
@@ -78,11 +79,12 @@ function DownloadOptionItems({
   state: LoadState
   onPick: (rendition?: string) => void
 }) {
+  const t = useT()
   if (state === 'loading' || state === 'idle') {
     return (
       <div className="flex items-center gap-2 mx-1 px-2.5 py-2 text-sm text-text-tertiary">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        Loading…
+        {t('common.loading')}
       </div>
     )
   }
@@ -92,7 +94,7 @@ function DownloadOptionItems({
     return (
       <MenuItem onSelect={() => onPick()} className={menuItemClass}>
         <Download className="h-3.5 w-3.5 text-text-tertiary" />
-        Download
+        {t('common.download')}
       </MenuItem>
     )
   }
@@ -124,6 +126,7 @@ export function DownloadMenu({
   children: React.ReactNode
   align?: 'start' | 'center' | 'end'
 }) {
+  const t = useT()
   const { options, state, refresh } = useDownloadOptions(load)
   const contentRef = React.useRef<HTMLDivElement>(null)
   useFocusFirstItemWhenLoaded(contentRef, state)
@@ -140,7 +143,7 @@ export function DownloadMenu({
           // sit inside clickable cards and rows.
           onClick={(e) => e.stopPropagation()}
         >
-          <MenuLabel>Download</MenuLabel>
+          <MenuLabel>{t('common.download')}</MenuLabel>
           <DownloadOptionItems options={options} state={state} onPick={onPick} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
@@ -157,6 +160,7 @@ export function DownloadSubmenu({
   load: () => Promise<DownloadOption[] | null>
   onPick: (rendition?: string) => void
 }) {
+  const t = useT()
   const { options, state, refresh } = useDownloadOptions(load)
   const contentRef = React.useRef<HTMLDivElement>(null)
   useFocusFirstItemWhenLoaded(contentRef, state)
@@ -164,7 +168,7 @@ export function DownloadSubmenu({
     <MenuSub onOpenChange={(open) => { if (open) void refresh() }}>
       <MenuSubTrigger className={cn(menuItemClass, 'data-[state=open]:bg-bg-hover data-[state=open]:text-text-primary')}>
         <Download className="h-3.5 w-3.5 text-text-tertiary" />
-        <span className="flex-1">Download</span>
+        <span className="flex-1">{t('common.download')}</span>
         <ChevronRight className="h-3.5 w-3.5 text-text-tertiary" />
       </MenuSubTrigger>
       <MenuSubContent
