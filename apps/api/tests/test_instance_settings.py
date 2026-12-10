@@ -73,6 +73,19 @@ def test_upload_guard_error_both_pass(mock_db, monkeypatch):
 
 from apps.api.services import storage as storage_service
 
+# What a new share link started on before defaults existed (#704), which an
+# instance that never saved any still gets. No expiry is a null, and the
+# endpoint leaves nulls out (response_model_exclude_none).
+BUILT_IN_SHARE_LINK_DEFAULTS = {
+    "permission": "comment",
+    "allow_download": False,
+    "appearance": {
+        "layout": "grid", "theme": "dark", "open_in_viewer": True,
+        "sort_by": "created_at", "card_size": "m", "aspect_ratio": "landscape",
+        "thumbnail_scale": "fill", "show_card_info": True,
+    },
+}
+
 
 def test_put_settings_requires_admin(client, auth_headers, mock_db, test_user):
     test_user.is_superadmin = False
@@ -116,9 +129,11 @@ def test_get_settings_member(client, auth_headers, mock_db, test_user, monkeypat
     r = client.get("/instance/settings", headers=auth_headers)
     assert r.status_code == 200
     # A member also learns whether files that are not media may be uploaded
-    # (the web client filters a drop by it); nothing admin-only comes along.
+    # (the web client filters a drop by it) and what a new share link starts
+    # on (the create dialog opens on it); nothing admin-only comes along.
     assert r.json() == {
         "storage_limit_bytes": 8000, "storage_used_bytes": 100, "allow_non_media_uploads": False,
+        "share_link_defaults": BUILT_IN_SHARE_LINK_DEFAULTS,
     }
 
 
@@ -131,6 +146,7 @@ def test_get_settings_no_row_is_read_only_and_unlimited(client, auth_headers, mo
     assert r.status_code == 200
     assert r.json() == {
         "storage_limit_bytes": 0, "storage_used_bytes": 100, "allow_non_media_uploads": False,
+        "share_link_defaults": BUILT_IN_SHARE_LINK_DEFAULTS,
     }
     mock_db.add.assert_not_called()
     mock_db.commit.assert_not_called()

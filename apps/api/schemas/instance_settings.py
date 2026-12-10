@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, field_validator
 
+from .share import ShareLinkDefaults
 from .upload import MAX_PART_SIZE_BYTES, MIN_PART_SIZE_BYTES, _format_bytes
 
 
@@ -37,6 +38,10 @@ class InstanceSettingsUpdate(BaseModel):
     compression_level: int | None = Field(
         default=None, json_schema_extra=_compression_level_bounds
     )
+    # What new share links start on. Like compression_level, an explicit null
+    # means something: go back to the built-in defaults. Omitting the key
+    # leaves the stored defaults alone.
+    share_link_defaults: ShareLinkDefaults | None = None
 
     @field_validator("compression_level")
     @classmethod
@@ -80,6 +85,10 @@ class InstanceSettingsResponse(BaseModel):
     # For every member, not only admins: the web client reads it to decide
     # which files a drop or a pick sends. The server checks every upload again.
     allow_non_media_uploads: bool = False
+    # For every member, not only admins: whoever can create a share link opens
+    # the create dialog on these. Always the values in force, the built-in
+    # ones when an admin has saved none.
+    share_link_defaults: ShareLinkDefaults = ShareLinkDefaults()
     # Admin only.
     upload_part_size_bytes: int | None = None
     allow_original_downloads: bool | None = None

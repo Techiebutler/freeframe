@@ -69,6 +69,12 @@ export interface InstanceSettings {
    * are stored and downloaded as uploaded, and only media is transcoded.
    */
   allow_non_media_uploads?: boolean;
+  /**
+   * For every member. What the create dialog starts a new share link on: the
+   * values an admin saved under Settings → Instance → Share link defaults, or
+   * the built-in ones. Absent only from an older server.
+   */
+  share_link_defaults?: ShareLinkDefaults;
   /** Admins only. 0 sizes upload parts from each file; anything else is fixed. */
   upload_part_size_bytes?: number;
   /** Admins only. Whether people outside a project may download originals. */
@@ -468,6 +474,20 @@ export interface ShareLinkAppearance {
   aspect_ratio: "landscape" | "square" | "portrait"
   thumbnail_scale: "fit" | "fill"
   show_card_info: boolean
+}
+
+/**
+ * What a new share link starts on (#704). A link's appearance without the
+ * accent colour, which the instance and project branding already cover, plus
+ * permission, downloads and an expiry in days after creation. Copied into a
+ * link when it is created; changing them leaves existing links alone.
+ */
+export interface ShareLinkDefaults {
+  permission: SharePermission
+  allow_download: boolean
+  /** Days after creation; absent or null means no expiry. */
+  expires_in_days?: number | null
+  appearance: Omit<ShareLinkAppearance, "accent_color">
 }
 
 export interface ShareLink {

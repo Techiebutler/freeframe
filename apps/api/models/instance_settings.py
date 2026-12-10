@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from sqlalchemy import BigInteger, Boolean, DateTime, SmallInteger, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 try:
     from ..database import Base
@@ -21,6 +21,8 @@ class InstanceSettings(Base):
     (archives, documents); they are stored and downloaded, never transcoded.
     compression_level is how hard review streams are compressed, 1 (highest
     quality) to 5 (smallest files); see packages.transcoder.base.
+    share_link_defaults is what the create dialog starts a new share link on
+    (schemas.share.ShareLinkDefaults); NULL means the built-in defaults.
     """
     __tablename__ = "instance_settings"
 
@@ -34,5 +36,9 @@ class InstanceSettings(Base):
     # TRANSCODER_CRF_OFFSET in charge of an instance configured that way. A
     # default of 3 would write "balanced" into every row on upgrade.
     compression_level: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    # NULL until an admin saves defaults, and saving "reset" puts NULL back:
+    # the built-in values then come from the schema, not from a copy stored
+    # here, so they can never drift from what ShareLinkCreate starts on.
+    share_link_defaults: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

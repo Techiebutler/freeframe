@@ -10,6 +10,7 @@ from ..models.user import User
 from ..models.instance_settings import InstanceSettings
 from ..routers.users import require_admin
 from ..schemas.instance_settings import InstanceSettingsUpdate, InstanceSettingsResponse
+from ..schemas.share import ShareLinkDefaults
 from ..services import storage as storage_service
 
 router = APIRouter(tags=["instance_settings"])
@@ -55,6 +56,23 @@ def effective_crf_offset(row: InstanceSettings | None) -> int:
     return chosen if chosen is not None else get_crf_offset()
 
 
+def share_link_defaults(row: InstanceSettings | None) -> ShareLinkDefaults:
+    """The defaults a new share link starts on.
+
+    The stored ones when an admin has saved some, the built-in ones otherwise.
+    A stored value the schema no longer accepts (say, a field a later release
+    narrowed) falls back to the built-in defaults rather than failing the
+    whole settings request; the next save writes a valid value again.
+    """
+    stored = row.share_link_defaults if row else None
+    if not stored:
+        return ShareLinkDefaults()
+    try:
+        return ShareLinkDefaults.model_validate(stored)
+    except ValueError:
+        return ShareLinkDefaults()
+
+
 def _build_response(db: Session, row: InstanceSettings | None, user: User) -> InstanceSettingsResponse:
     """`row` is None before the first PUT creates it, which reads as the defaults."""
     from packages.transcoder.base import level_for_crf_offset
@@ -64,6 +82,7 @@ def _build_response(db: Session, row: InstanceSettings | None, user: User) -> In
         storage_limit_bytes=row.storage_limit_bytes if row else 0,
         storage_used_bytes=storage_service.instance_storage_used_bytes(db),
         allow_non_media_uploads=row.allow_non_media_uploads is True if row else False,
+        share_link_defaults=share_link_defaults(row),
         upload_part_size_bytes=(
             (row.upload_part_size_bytes if row else 0) if user.is_superadmin else None
         ),
@@ -90,8 +109,9 @@ def get_instance_settings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Any authenticated member: instance storage limit, current usage, and
-    whether files that are not media may be uploaded. Admins
+    """Any authenticated member: instance storage limit, current usage,
+    whether files that are not media may be uploaded, and the defaults a new
+    share link starts on. Admins
     also get the upload part size and whether outsiders may download originals.
 
     Read-only: does not create the settings row. Defaults to unlimited (0) and
@@ -123,6 +143,14 @@ def update_instance_settings(
     # door only psql can reopen. The other fields keep "null leaves it alone".
     if "compression_level" in body.model_fields_set:
         row.compression_level = body.compression_level
+    # Same rule: an explicit null resets to the built-in defaults. Stored as
+    # the full set of values, so a later release adding a field with its own
+    # default still reads an older row.
+    if "share_link_defaults" in body.model_fields_set:
+        row.share_link_defaults = (
+            body.share_link_defaults.model_dump(mode="json")
+            if body.share_link_defaults is not None else None
+        )
     db.commit()
     db.refresh(row)
     return _build_response(db, row, current_user)
