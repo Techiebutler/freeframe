@@ -16,6 +16,9 @@ class MediaFileResponse(BaseModel):
     s3_key_raw: str
     s3_key_processed: Optional[str]
     s3_key_thumbnail: Optional[str]
+    # Whether someone chose this version's thumbnail (#703); the menu offers
+    # "Reset to automatic" only then.
+    has_custom_thumbnail: bool = False
     width: Optional[int]
     height: Optional[int]
     duration_seconds: Optional[float]

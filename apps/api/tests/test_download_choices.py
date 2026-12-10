@@ -25,6 +25,8 @@ def _media_file(**overrides):
         s3_key_processed="processed/p/a/v",
         s3_key_download="processed/p/a/v/download.mp4",
         s3_key_thumbnail=None,
+        s3_key_thumbnail_custom=None,
+        thumbnail_key=None,
         original_filename="Hero Spot.mov",
         file_size_bytes=5_000_000_000,
     )

@@ -374,8 +374,8 @@ def _build_share_validate_response(
         # Get thumbnail URL
         media_file = _get_latest_media_file(db, asset.id)
         thumbnail_url = None
-        if media_file and media_file.s3_key_thumbnail:
-            thumbnail_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+        if media_file and media_file.thumbnail_key:
+            thumbnail_url = generate_presigned_get_url(media_file.thumbnail_key)
         # Get stream URL
         stream_url = None
         # A file that is not media has no stream: it is downloaded, never
@@ -1512,8 +1512,8 @@ def get_folder_share_assets(
                 ).order_by(Asset.created_at.desc()).limit(4).all()
                 for pa in preview_assets:
                     mf = _get_latest_media_file(db, pa.id)
-                    if mf and mf.s3_key_thumbnail:
-                        thumb_urls.append(generate_presigned_get_url(mf.s3_key_thumbnail))
+                    if mf and mf.thumbnail_key:
+                        thumb_urls.append(generate_presigned_get_url(mf.thumbnail_key))
                 subfolder_items.append(FolderShareSubfolder(
                     id=sf.id, name=sf.name, item_count=asset_count + child_folder_count, thumbnail_urls=thumb_urls,
                 ))
@@ -1528,7 +1528,7 @@ def get_folder_share_assets(
             ).order_by(Asset.created_at.desc()).offset(offset).limit(per_page).all()
             for a in shared_assets:
                 mf = _get_latest_media_file(db, a.id)
-                thumbnail_url = generate_presigned_get_url(mf.s3_key_thumbnail) if mf and mf.s3_key_thumbnail else None
+                thumbnail_url = generate_presigned_get_url(mf.thumbnail_key) if mf and mf.thumbnail_key else None
                 comment_count = _latest_version_comment_count(db, a.id)
                 asset_items.append(FolderShareAssetItem(
                     id=a.id, name=a.name, asset_type=a.asset_type.value if hasattr(a.asset_type, 'value') else str(a.asset_type),
@@ -1599,8 +1599,8 @@ def get_folder_share_assets(
         ).order_by(Asset.created_at.desc()).limit(4).all()
         for pa in preview_assets:
             mf = _get_latest_media_file(db, pa.id)
-            if mf and mf.s3_key_thumbnail:
-                thumb_urls.append(generate_presigned_get_url(mf.s3_key_thumbnail))
+            if mf and mf.thumbnail_key:
+                thumb_urls.append(generate_presigned_get_url(mf.thumbnail_key))
             if len(thumb_urls) >= 4:
                 break
 
@@ -1638,8 +1638,8 @@ def get_folder_share_assets(
         duration_seconds = None
         media_file = _get_latest_media_file(db, asset.id)
         if media_file:
-            if media_file.s3_key_thumbnail:
-                thumbnail_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+            if media_file.thumbnail_key:
+                thumbnail_url = generate_presigned_get_url(media_file.thumbnail_key)
             file_size = media_file.file_size_bytes
             duration_seconds = media_file.duration_seconds
 
@@ -1812,8 +1812,8 @@ def get_share_stream_url(
 
     # Get thumbnail URL
     thumb_url = None
-    if media_file.s3_key_thumbnail:
-        thumb_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+    if media_file.thumbnail_key:
+        thumb_url = generate_presigned_get_url(media_file.thumbnail_key)
 
     return {
         "url": url,
@@ -1848,10 +1848,10 @@ def get_share_thumbnail_url(
     validate_asset_in_share(db, link, asset)
 
     media_file = _get_latest_media_file(db, asset.id)
-    if not media_file or not media_file.s3_key_thumbnail:
+    if not media_file or not media_file.thumbnail_key:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
 
-    url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+    url = generate_presigned_get_url(media_file.thumbnail_key)
     return {"url": url}
 
 

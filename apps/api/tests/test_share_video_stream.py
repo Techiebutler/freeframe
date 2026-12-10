@@ -57,6 +57,8 @@ def test_validate_share_link_video_returns_master_m3u8(
     media_file.s3_key_processed = "processed/proj/version-abc"
     media_file.s3_key_raw = "raw/proj/version-abc/input.mp4"
     media_file.s3_key_thumbnail = None
+    media_file.s3_key_thumbnail_custom = None
+    media_file.thumbnail_key = None
     mock_get_latest_media_file.return_value = media_file
 
     mock_db.first.return_value = None
@@ -131,6 +133,8 @@ def test_validate_share_link_image_does_not_append_master_m3u8(
     media_file.s3_key_processed = "processed/proj/version-img/out.webp"
     media_file.s3_key_raw = "raw/proj/version-img/input.jpg"
     media_file.s3_key_thumbnail = None
+    media_file.s3_key_thumbnail_custom = None
+    media_file.thumbnail_key = None
     mock_get_latest_media_file.return_value = media_file
 
     mock_db.first.return_value = None
@@ -186,6 +190,8 @@ def test_share_stream_endpoint_video_returns_hls_proxy_url(
     media_file.s3_key_processed = "processed/proj/version-stream"
     media_file.s3_key_raw = "raw/proj/version-stream/input.mp4"
     media_file.s3_key_thumbnail = None
+    media_file.s3_key_thumbnail_custom = None
+    media_file.thumbnail_key = None
     media_file.version_id = uuid.uuid4()
     media_file.duration_seconds = 120.0
     mock_get_latest_media_file.return_value = media_file

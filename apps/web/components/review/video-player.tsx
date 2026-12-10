@@ -38,6 +38,19 @@ interface VideoPlayerProps {
   className?: string;
   /** Pre-fetched stream URL (for share mode — skips authenticated API call) */
   initialStreamUrl?: string | null;
+  /**
+   * Extra controls for the transport bar, left of the quality selector: the
+   * review page puts the Thumbnail menu here (#703), next to the playhead it
+   * reads. Hidden in fullscreen, where a menu that portals to the document
+   * body would open behind the fullscreen element.
+   */
+  transportExtra?: (opts: { compact: boolean }) => React.ReactNode;
+  /**
+   * The picture shown before playback starts: the version's thumbnail, chosen
+   * or automatic (#703). Without it the browser shows the first frame, which
+   * is often black or a slate.
+   */
+  poster?: string | null;
 }
 
 // ─── Video frame constraint ──────────────────────────────────────────────────
@@ -131,6 +144,8 @@ export function VideoPlayer({
   overlay,
   className,
   initialStreamUrl,
+  transportExtra,
+  poster,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
@@ -506,6 +521,7 @@ export function VideoPlayer({
           )}
           playsInline
           preload="metadata"
+          poster={poster ?? undefined}
         />
 
         {/* Loading spinner */}
@@ -664,8 +680,9 @@ export function VideoPlayer({
           )}
         </div>
 
-        {/* Right: Quality, Fullscreen */}
+        {/* Right: extra controls, Quality, Fullscreen */}
         <div className="flex items-center gap-2">
+          {transportExtra && !isFullscreen && transportExtra({ compact })}
           {compact && (
             <div className="relative" ref={overflowRef}>
               <button
