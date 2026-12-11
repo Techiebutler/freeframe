@@ -35,6 +35,37 @@ export function frameStep(fps?: number | null): number {
   return fps && fps > 0 ? 1 / fps : 0.04
 }
 
+/**
+ * Transport time one frame before (dir -1) or after (dir 1) `t`, for frame
+ * stepping. Lands in the MIDDLE of the target frame, never on its edge: a
+ * seek to an exact frame boundary (k / fps) can show frame k - 1 when the
+ * float lands a hair short, which would put the two panes a frame apart.
+ * Clamped to the first and last frame of a timeline `total` seconds long.
+ */
+export function frameStepTime(t: number, dir: -1 | 1, fps: number | null | undefined, total: number): number {
+  const f = frameStep(fps)
+  if (total <= 0) return 0
+  // The small epsilon keeps a time already in the middle of frame k (which
+  // the float may store a hair low) counted as frame k, not k - 1.
+  const index = Math.floor(t / f + 1e-6)
+  const last = Math.max(Math.ceil(total / f - 1e-6) - 1, 0)
+  const target = Math.min(Math.max(index + dir, 0), last)
+  return Math.min((target + 0.5) * f, total)
+}
+
+/**
+ * The middle of the frame `t` falls in, clamped to the timeline. Pausing
+ * parks both sides here, so they stop on the same frame, not up to one
+ * frame apart as two independently running videos can be.
+ */
+export function frameMidTime(t: number, fps: number | null | undefined, total: number): number {
+  const f = frameStep(fps)
+  if (total <= 0) return 0
+  const last = Math.max(Math.ceil(total / f - 1e-6) - 1, 0)
+  const index = Math.min(Math.max(Math.floor(t / f + 1e-6), 0), last)
+  return Math.min((index + 0.5) * f, total)
+}
+
 /** True when a slaved video has drifted past the correction threshold. */
 export function driftedBeyond(expected: number, actual: number, thresholdSec = 0.05): boolean {
   return Math.abs(actual - expected) > thresholdSec

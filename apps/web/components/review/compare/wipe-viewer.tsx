@@ -37,42 +37,6 @@ export function WipeViewer({ urlA, urlB, badgeA, badgeB, transform, overlay, ove
   // owning version's <img> — the two versions can letterbox differently.
   const imgARef = React.useRef<HTMLImageElement>(null)
   const imgBRef = React.useRef<HTMLImageElement>(null)
-  const dividerCleanup = React.useRef<(() => void) | null>(null)
-  React.useEffect(() => () => dividerCleanup.current?.(), [])
-
-  const onDividerDown = (e: React.PointerEvent) => {
-    e.stopPropagation()
-    const move = (ev: PointerEvent) => {
-      const rect = stageRef.current?.getBoundingClientRect()
-      if (!rect || rect.width === 0) return
-      setSplit(Math.min(Math.max(((ev.clientX - rect.left) / rect.width) * 100, 0), 100))
-    }
-    const up = () => {
-      dividerCleanup.current = null
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    dividerCleanup.current = up
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
-
-  // WAI-ARIA slider keys: arrows step 1%, Shift+arrow and PageUp/PageDown 10%,
-  // Home/End jump to either edge.
-  const onDividerKeyDown = (e: React.KeyboardEvent) => {
-    const big = e.shiftKey ? 10 : 1
-    const next =
-      e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? split - big
-        : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? split + big
-          : e.key === 'PageDown' ? split - 10
-            : e.key === 'PageUp' ? split + 10
-              : e.key === 'Home' ? 0
-                : e.key === 'End' ? 100
-                  : null
-    if (next === null) return
-    e.preventDefault()
-    setSplit(Math.min(Math.max(Math.round(next), 0), 100))
-  }
 
   return (
     <div
@@ -126,34 +90,91 @@ export function WipeViewer({ urlA, urlB, badgeA, badgeB, transform, overlay, ove
           </div>
         </div>
       )}
-      {/* Divider. A double-click here is a grab, not a request to reset the
-          zoom, so it stops short of the stage's handler. */}
-      <div
-        data-testid="wipe-divider"
-        data-split={String(Math.round(split))}
-        role="slider"
-        tabIndex={0}
-        aria-label={`Wipe divider between ${badgeA} and ${badgeB}`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(split)}
-        aria-valuetext={`${badgeA} ${Math.round(split)}%, ${badgeB} ${100 - Math.round(split)}%`}
-        onPointerDown={onDividerDown}
-        onKeyDown={onDividerKeyDown}
-        onDoubleClick={(e) => e.stopPropagation()}
-        className="group absolute top-0 bottom-0 z-10 w-4 -translate-x-1/2 cursor-col-resize focus-visible:outline-none"
-        style={{ left: `${split}%` }}
-      >
-        <div className="mx-auto h-full w-0.5 bg-white/90" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white p-1.5 shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-black">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="black" strokeWidth="2">
-            <path d="m9 7-5 5 5 5M15 7l5 5-5 5" />
-          </svg>
-        </div>
-      </div>
+      <WipeDivider split={split} onSplit={setSplit} stageRef={stageRef} badgeA={badgeA} badgeB={badgeB} />
       {/* Corner version badges */}
       <span className="absolute left-3 top-3 z-10 rounded bg-sky-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeA}</span>
       <span className="absolute right-3 top-3 z-10 rounded bg-emerald-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeB}</span>
+    </div>
+  )
+}
+
+interface WipeDividerProps {
+  /** Divider position, 0 to 100 percent of the stage width. */
+  split: number
+  onSplit(split: number): void
+  /** The stage the divider is dragged across. */
+  stageRef: React.RefObject<HTMLDivElement | null>
+  badgeA: string
+  badgeB: string
+}
+
+/**
+ * The draggable wipe divider, shared by the image and the video wipe. A
+ * keyboard slider too (arrows, Shift+arrows, PageUp/PageDown, Home/End).
+ */
+export function WipeDivider({ split, onSplit, stageRef, badgeA, badgeB }: WipeDividerProps) {
+  const dividerCleanup = React.useRef<(() => void) | null>(null)
+  React.useEffect(() => () => dividerCleanup.current?.(), [])
+
+  const onDividerDown = (e: React.PointerEvent) => {
+    e.stopPropagation()
+    const move = (ev: PointerEvent) => {
+      const rect = stageRef.current?.getBoundingClientRect()
+      if (!rect || rect.width === 0) return
+      onSplit(Math.min(Math.max(((ev.clientX - rect.left) / rect.width) * 100, 0), 100))
+    }
+    const up = () => {
+      dividerCleanup.current = null
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    dividerCleanup.current = up
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  // WAI-ARIA slider keys: arrows step 1%, Shift+arrow and PageUp/PageDown 10%,
+  // Home/End jump to either edge.
+  const onDividerKeyDown = (e: React.KeyboardEvent) => {
+    const big = e.shiftKey ? 10 : 1
+    const next =
+      e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? split - big
+        : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? split + big
+          : e.key === 'PageDown' ? split - 10
+            : e.key === 'PageUp' ? split + 10
+              : e.key === 'Home' ? 0
+                : e.key === 'End' ? 100
+                  : null
+    if (next === null) return
+    e.preventDefault()
+    onSplit(Math.min(Math.max(Math.round(next), 0), 100))
+  }
+
+  return (
+    // A double-click here is a grab, not a request to reset the zoom, so it
+    // stops short of the stage's handler.
+    <div
+      data-testid="wipe-divider"
+      data-split={String(Math.round(split))}
+      role="slider"
+      tabIndex={0}
+      aria-label={`Wipe divider between ${badgeA} and ${badgeB}`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(split)}
+      aria-valuetext={`${badgeA} ${Math.round(split)}%, ${badgeB} ${100 - Math.round(split)}%`}
+      onPointerDown={onDividerDown}
+      onKeyDown={onDividerKeyDown}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="group absolute top-0 bottom-0 z-10 w-4 -translate-x-1/2 cursor-col-resize focus-visible:outline-none"
+      style={{ left: `${split}%` }}
+    >
+      <div className="mx-auto h-full w-0.5 bg-white/90" />
+      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white p-1.5 shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-black">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="black" strokeWidth="2">
+          <path d="m9 7-5 5 5 5M15 7l5 5-5 5" />
+        </svg>
+      </div>
     </div>
   )
 }

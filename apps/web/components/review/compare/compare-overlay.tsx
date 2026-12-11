@@ -13,7 +13,7 @@ import { CompareVersionSelect } from './compare-version-select'
 import { CompareScrubber, type ScrubberMarker } from './compare-scrubber'
 import { useSyncedTransport } from './use-synced-transport'
 import { useSharedTransform } from './use-shared-transform'
-import { WipeViewer } from './wipe-viewer'
+import { WipeDivider, WipeViewer } from './wipe-viewer'
 import { AnnotationOverlay } from '@/components/review/annotation-overlay'
 import { AnnotationCanvas } from '@/components/review/annotation-canvas'
 import { VideoFrameConstraint } from '@/components/review/video-player'
@@ -136,7 +136,12 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   const urlRight = ready.find((v) => v.id === rightParam) ?? null
 
   const isVideo = asset.asset_type === 'video'
-  const mode = (searchParams.get('mode') === 'sbs' ? 'sbs' : 'wipe') as 'wipe' | 'sbs'
+  // Images open in wipe and video side by side; `mode` in the URL overrides
+  // either, so a shared link keeps the layout it was sent in.
+  const modeParam = searchParams.get('mode')
+  const mode: 'wipe' | 'sbs' = isVideo
+    ? (modeParam === 'wipe' ? 'wipe' : 'sbs')
+    : (modeParam === 'sbs' ? 'sbs' : 'wipe')
   // Offsets only apply to the pair they were calibrated for (`offFor`). The right
   // version lives in the store and changes before the URL write that clears its
   // offsets lands, so the pair is checked at render time instead of relying on
@@ -254,9 +259,10 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   // first). `drawingSide` names that pane; the active pane's CommentInput shows
   // the drawing toolbar and an AnnotationCanvas mounts over that pane, in the
   // SAME VideoFrameConstraint / image container the display overlay uses, so the
-  // saved drawing aligns with how it later renders. Available for video and
-  // image side-by-side; image wipe stays display-only (one ambiguous stage).
-  const canAuthor = isVideo || mode === 'sbs'
+  // saved drawing aligns with how it later renders. Available side by side
+  // only; a wipe (image or video) is display-only, one stage showing two
+  // versions, so which version a stroke belongs to would be ambiguous.
+  const canAuthor = mode === 'sbs'
   // Per-pane image refs — ImageFrameConstraint measures these so each side's
   // annotations live in that image's frame, not the pane's letterboxed box.
   const imgARef = React.useRef<HTMLImageElement>(null)
@@ -400,6 +406,11 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   // Shared zoom/pan for image modes
   const transform = useSharedTransform()
 
+  // Video wipe: divider position (percent of the stage) and the stage the
+  // divider is dragged across.
+  const [videoSplit, setVideoSplit] = React.useState(50)
+  const videoStageRef = React.useRef<HTMLDivElement>(null)
+
   // ESC closes; space toggles play (video). Ignore keys typed into comment
   // inputs — same guard idiom as the page's global keydown handler.
   React.useEffect(() => {
@@ -407,10 +418,21 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       if (e.key === 'Escape') onClose()
       if (e.key === ' ' && isVideo) { e.preventDefault(); transport.toggle() }
+      // Left/Right step both versions one frame. Not while a control that
+      // uses the arrows itself has focus: the wipe divider (a slider), the
+      // version pickers (listboxes), a menu, a dialog or a native select.
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && isVideo) {
+        if (
+          e.target instanceof Element &&
+          e.target.closest('[role="slider"], [role="listbox"], [role="menu"], [role="dialog"], select')
+        ) return
+        e.preventDefault()
+        transport.stepFrame(e.key === 'ArrowLeft' ? -1 : 1, fps)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, isVideo, transport])
+  }, [onClose, isVideo, transport, fps])
 
   if (!left) return null
 
@@ -432,22 +454,20 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           />
         </div>
         {/* Center: asset title (flex-1 min-w-0 truncates without pushing either
-            side's chrome), plus the image-only mode toggle beside it. */}
+            side's chrome), plus the wipe / side-by-side toggle beside it. */}
         <div className="flex min-w-0 flex-1 items-center justify-center gap-3">
           <span className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-text-primary" title={asset.name}>
             {asset.name}
           </span>
-          {!isVideo && (
-            <button
-              type="button"
-              aria-label={mode === 'wipe' ? 'Switch to side-by-side' : 'Switch to wipe'}
-              onClick={() => writeParams((p) => p.set('mode', mode === 'wipe' ? 'sbs' : 'wipe'))}
-              className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[13px] text-text-secondary hover:bg-bg-hover"
-            >
-              {mode === 'wipe' ? <Columns2 className="h-3.5 w-3.5" /> : <FlipHorizontal2 className="h-3.5 w-3.5" />}
-              {mode === 'wipe' ? 'Side-by-side' : 'Wipe'}
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label={mode === 'wipe' ? 'Switch to side-by-side' : 'Switch to wipe'}
+            onClick={() => writeParams((p) => p.set('mode', mode === 'wipe' ? 'sbs' : 'wipe'))}
+            className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[13px] text-text-secondary hover:bg-bg-hover"
+          >
+            {mode === 'wipe' ? <Columns2 className="h-3.5 w-3.5" /> : <FlipHorizontal2 className="h-3.5 w-3.5" />}
+            {mode === 'wipe' ? 'Side-by-side' : 'Wipe'}
+          </button>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <CompareVersionSelect
@@ -544,19 +564,25 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
 
           {isVideo ? (
             <>
-              <div className="flex min-h-0 flex-1">
-                <div className="relative flex min-w-0 flex-1 items-center justify-center bg-black">
-                  <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5">
-                    <span className="rounded bg-sky-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeA}</span>
-                    <button
-                      type="button"
-                      aria-label={audioSide === 'a' ? `Mute ${badgeA}` : `Unmute ${badgeA}`}
-                      onClick={() => setAudioSide((prev) => (prev === 'a' ? 'none' : 'a'))}
-                      className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
-                    >
-                      {audioSide === 'a' ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                    </button>
-                  </div>
+              {/* One tree for both layouts: the two <video> elements must stay
+                  the same nodes when the layout flips, because the players and
+                  the frame constraints attach to the element they first saw.
+                  Side by side, the panes sit next to each other. In a wipe
+                  both panes fill the stage, B on top, clipped from the left
+                  at the divider, so A shows left of it and B right of it. */}
+              <div
+                ref={videoStageRef}
+                data-testid="video-compare-stage"
+                data-mode={mode}
+                className={cn('relative flex min-h-0 flex-1', mode === 'wipe' && 'select-none overflow-hidden bg-black')}
+              >
+                <div
+                  data-testid="video-pane-a"
+                  className={cn(
+                    'flex items-center justify-center bg-black',
+                    mode === 'wipe' ? 'absolute inset-0' : 'relative min-w-0 flex-1',
+                  )}
+                >
                   {/* Exclusive unmute: audioSide names the (at most one) audible side. */}
                   <video ref={transport.playerA.videoRef} className="max-h-full max-w-full" playsInline muted={audioSide !== 'a'} />
                   {/* Drawings are AUTHORED inside VideoFrameConstraint on the
@@ -570,25 +596,48 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   </VideoFrameConstraint>
                   {errA && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeA}</span>}
                 </div>
-                <div className="w-px bg-border" />
-                <div className="relative flex min-w-0 flex-1 items-center justify-center bg-black">
-                  <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      aria-label={audioSide === 'b' ? `Mute ${badgeB}` : `Unmute ${badgeB}`}
-                      onClick={() => setAudioSide((prev) => (prev === 'b' ? 'none' : 'b'))}
-                      className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
-                    >
-                      {audioSide === 'b' ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                    </button>
-                    <span className="rounded bg-emerald-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeB}</span>
-                  </div>
+                {mode === 'sbs' && <div className="w-px bg-border" />}
+                <div
+                  data-testid="video-pane-b"
+                  className={cn(
+                    'flex items-center justify-center bg-black',
+                    mode === 'wipe' ? 'absolute inset-0' : 'relative min-w-0 flex-1',
+                  )}
+                  style={mode === 'wipe' ? { clipPath: `inset(0 0 0 ${videoSplit}%)` } : undefined}
+                >
                   <video ref={transport.playerB.videoRef} className="max-h-full max-w-full" playsInline muted={audioSide !== 'b'} />
                   <VideoFrameConstraint videoRef={transport.playerB.videoRef}>
                     <AnnotationOverlay key={`b-${focusedCommentId ?? 'none'}`} annotation={annotationB} />
                     {drawingSide === 'b' && <AnnotationCanvas />}
                   </VideoFrameConstraint>
                   {errB && <span className="absolute text-[12px] text-text-tertiary">Stream unavailable for {badgeB}</span>}
+                </div>
+                {mode === 'wipe' && (
+                  <WipeDivider split={videoSplit} onSplit={setVideoSplit} stageRef={videoStageRef} badgeA={badgeA} badgeB={badgeB} />
+                )}
+                {/* Badges and audio toggles sit on the stage, outside the B
+                    clip, so a wipe never hides either version's controls. */}
+                <div className="absolute left-3 top-3 z-20 flex items-center gap-1.5">
+                  <span className="rounded bg-sky-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeA}</span>
+                  <button
+                    type="button"
+                    aria-label={audioSide === 'a' ? `Mute ${badgeA}` : `Unmute ${badgeA}`}
+                    onClick={() => setAudioSide((prev) => (prev === 'a' ? 'none' : 'a'))}
+                    className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
+                  >
+                    {audioSide === 'a' ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  </button>
+                </div>
+                <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label={audioSide === 'b' ? `Mute ${badgeB}` : `Unmute ${badgeB}`}
+                    onClick={() => setAudioSide((prev) => (prev === 'b' ? 'none' : 'b'))}
+                    className="flex h-7 w-7 items-center justify-center rounded bg-black/40 text-white/80 transition-colors hover:text-white"
+                  >
+                    {audioSide === 'b' ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  </button>
+                  <span className="rounded bg-emerald-500/90 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badgeB}</span>
                 </div>
               </div>
               <CompareScrubber
@@ -598,6 +647,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                 fps={fps}
                 onToggle={transport.toggle}
                 onSeek={transport.seekTo}
+                onStepFrame={(dir) => transport.stepFrame(dir, fps)}
                 markersA={markersA}
                 markersB={markersB}
                 timingA={timingA}

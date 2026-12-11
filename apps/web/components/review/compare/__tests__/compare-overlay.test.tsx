@@ -91,6 +91,7 @@ const transportSeekTo = vi.fn()
 const transportToggle = vi.fn()
 const transportPause = vi.fn()
 const transportSetIsPlaying = vi.fn()
+const transportStepFrame = vi.fn()
 let transportIsPlaying = false
 // Pin the transport clock so pane-local timecodes are deterministic (t = 12.5s).
 const transportCalls: Array<{
@@ -103,6 +104,7 @@ vi.mock('../use-synced-transport', () => ({
     playerB: { videoRef: { current: null } },
     t: 12.5, total: 60, isPlaying: transportIsPlaying,
     toggle: transportToggle, pause: transportPause, seekTo: transportSeekTo, setIsPlaying: transportSetIsPlaying,
+    stepFrame: transportStepFrame,
   }),
 }))
 
@@ -147,6 +149,7 @@ beforeEach(() => {
   transportToggle.mockClear()
   transportPause.mockClear()
   transportSetIsPlaying.mockClear()
+  transportStepFrame.mockClear()
   transportIsPlaying = false
   replace.mockReset()
   transportCalls.length = 0
@@ -1220,5 +1223,128 @@ describe('CompareOverlay scrubber marker keyboard (#170)', () => {
     await user.keyboard(' ')
     expect(transportToggle).toHaveBeenCalledTimes(1)
     expect(transportSeekTo).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CompareOverlay video wipe', () => {
+  const renderVideo = () =>
+    render(
+      <CompareOverlay asset={videoAsset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+  const setParams = (next: string) =>
+    act(() => {
+      searchParamsString = next
+      searchParamsListeners.forEach((cb) => cb())
+    })
+
+  it('opens side by side, as video compare always has, and offers the wipe', () => {
+    renderVideo()
+    expect(screen.getByTestId('video-compare-stage')).toHaveAttribute('data-mode', 'sbs')
+    expect(screen.queryByTestId('wipe-divider')).not.toBeInTheDocument()
+    expect(screen.getByTestId('video-pane-b').style.clipPath).toBe('')
+    fireEvent.click(screen.getByLabelText('Switch to wipe'))
+    expect(replace).toHaveBeenCalledWith(expect.stringContaining('mode=wipe'), expect.anything())
+  })
+
+  it('mode=wipe lays B over A, clipped at the divider, and the divider moves the clip', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    expect(screen.getByTestId('video-compare-stage')).toHaveAttribute('data-mode', 'wipe')
+    const paneB = screen.getByTestId('video-pane-b')
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 50%)')
+    expect(screen.getByLabelText('Switch to side-by-side')).toBeInTheDocument()
+
+    const divider = screen.getByTestId('wipe-divider')
+    fireEvent.keyDown(divider, { key: 'ArrowRight' })
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 51%)')
+    fireEvent.keyDown(divider, { key: 'Home' })
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 0%)')
+  })
+
+  it('keeps both <video> elements across a layout flip, so neither player loses its stream', () => {
+    renderVideo()
+    const before = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(before).toHaveLength(2)
+    setParams('compare=v-1&mode=wipe')
+    const after = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).toBe(before[1])
+    setParams('compare=v-1&mode=sbs')
+    const back = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(back[0]).toBe(before[0])
+    expect(back[1]).toBe(before[1])
+  })
+
+  it('keeps both version badges and audio toggles visible in a wipe', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    const stage = screen.getByTestId('video-compare-stage')
+    const paneB = screen.getByTestId('video-pane-b')
+    const badgeB = within(stage).getByText('v3')
+    const audioB = within(stage).getByLabelText('Mute v3')
+    // On the stage but outside the clipped pane, so dragging the divider
+    // never hides them.
+    expect(paneB).not.toContainElement(badgeB)
+    expect(paneB).not.toContainElement(audioB)
+    expect(within(stage).getByText('v1')).toBeInTheDocument()
+    expect(within(stage).getByLabelText('Unmute v1')).toBeInTheDocument()
+  })
+
+  it('wipe is display-only for drawing, like the image wipe', () => {
+    renderVideo()
+    expect(screen.getByTitle('Draw annotation')).toBeInTheDocument()
+    setParams('compare=v-1&mode=wipe')
+    expect(screen.queryByTitle('Draw annotation')).not.toBeInTheDocument()
+  })
+
+  it('Left and Right step both versions one frame at the video frame rate', () => {
+    renderVideo()
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1, 25)
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1, 25)
+  })
+
+  it('the arrows move the divider, not the frame, while the divider has focus', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    const divider = screen.getByTestId('wipe-divider')
+    divider.focus()
+    fireEvent.keyDown(divider, { key: 'ArrowRight' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
+    expect(screen.getByTestId('video-pane-b').style.clipPath).toBe('inset(0 0 0 51%)')
+  })
+
+  it('the arrows stay with a focused version picker or menu', () => {
+    renderVideo()
+    const picker = document.createElement('div')
+    picker.setAttribute('role', 'listbox')
+    const option = document.createElement('button')
+    picker.appendChild(option)
+    document.body.appendChild(picker)
+    fireEvent.keyDown(option, { key: 'ArrowRight' })
+    picker.setAttribute('role', 'menu')
+    fireEvent.keyDown(option, { key: 'ArrowLeft' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
+    picker.remove()
+  })
+
+  it('the previous and next frame buttons step both versions', () => {
+    renderVideo()
+    fireEvent.click(screen.getByLabelText('Next frame'))
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1, 25)
+    fireEvent.click(screen.getByLabelText('Previous frame'))
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1, 25)
+  })
+
+  it('an image still opens in wipe and never shows frame stepping', () => {
+    streamUrl = 'blob:img'
+    render(
+      <CompareOverlay asset={asset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    expect(screen.getByTestId('wipe-stage')).toBeInTheDocument()
+    expect(screen.queryByTestId('video-compare-stage')).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
   })
 })
