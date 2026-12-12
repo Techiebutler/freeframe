@@ -31,8 +31,10 @@ const KIND_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   txt: 'text', md: 'text', log: 'text',
   zip: 'archive', rar: 'archive', '7z': 'archive', tar: 'archive', gz: 'archive',
   tgz: 'archive', bz2: 'archive', xz: 'archive', dmg: 'archive', iso: 'archive',
+  // No `ts`: in a media review tool a .ts is an MPEG transport stream far more
+  // often than TypeScript, so it is a plain file, like .mts and .m2ts.
   json: 'code', xml: 'code', html: 'code', htm: 'code', css: 'code', js: 'code',
-  ts: 'code', py: 'code', sh: 'code', yaml: 'code', yml: 'code',
+  py: 'code', sh: 'code', yaml: 'code', yml: 'code',
   ttf: 'font', otf: 'font', woff: 'font', woff2: 'font',
   psd: 'design', psb: 'design', ai: 'design', eps: 'design', svg: 'design',
   sketch: 'design', fig: 'design', indd: 'design', xd: 'design',

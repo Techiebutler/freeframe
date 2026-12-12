@@ -94,4 +94,18 @@ describe('version and duration chips on project thumbnails', () => {
     expect(grid.querySelector('[title="Version 2"]')!.outerHTML).toBe(version.firstElementChild!.outerHTML)
     expect(grid.innerHTML).toContain(duration.firstElementChild!.outerHTML)
   })
+
+  it('stay dark with white text in either theme, so they read on any frame', () => {
+    // The chips sit on the picture, not on the page. Their old background,
+    // `bg-bg-primary/80`, is a class Tailwind never builds (no opacity on a
+    // plain CSS-variable colour), so the chips had none and the theme's text
+    // colour vanished into a dark or light frame.
+    const { container: version } = render(<VersionCountBadge count={2} />)
+    const { container: duration } = render(<DurationBadge seconds={90} />)
+    for (const chip of [version.firstElementChild!, duration.firstElementChild!]) {
+      expect(chip.className).toContain('bg-black/70')
+      expect(chip.className).not.toContain('bg-bg-primary')
+      expect(chip.querySelector('span')!.className).toContain('text-white')
+    }
+  })
 })

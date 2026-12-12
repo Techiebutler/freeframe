@@ -98,6 +98,19 @@ describe('useLandscapeLayout', () => {
     expect(screen.getByTestId('result').textContent).toBe('true')
   })
 
+  it('re-checks on a media-query change alone, with no resize event', () => {
+    window.innerWidth = 393
+    render(<Probe />)
+
+    // A rotation that notifies the media query and fires no resize. Only the
+    // re-run of the effect on the new query value can apply it.
+    window.innerWidth = 852
+    state[LANDSCAPE] = true
+    act(() => listeners.forEach((fn) => fn({ matches: true })))
+
+    expect(screen.getByTestId('result').textContent).toBe('true')
+  })
+
   it('follows a landscape flip when no text field is focused', () => {
     window.innerWidth = 393
     render(<Probe />)

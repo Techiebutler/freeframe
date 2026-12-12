@@ -25,6 +25,7 @@ from ..schemas.folder import (
     FolderTreeNode,
     FolderUpdate,
 )
+from ..services.asset_locks import lock_assets
 from ..services.folder_paths import (
     MAX_ENSURE_NODES,
     MAX_FOLDER_DEPTH,
@@ -434,9 +435,13 @@ def delete_folder(
     db.query(Folder).filter(
         Folder.id.in_(all_folder_ids), Folder.deleted_at.is_(None)
     ).update({"deleted_at": now}, synchronize_session="fetch")
-    db.query(Asset).filter(
-        Asset.folder_id.in_(all_folder_ids), Asset.deleted_at.is_(None)
-    ).update({"deleted_at": now}, synchronize_session="fetch")
+    # The assets in id order first: the UPDATE alone takes them in the order
+    # its plan meets them, and deadlocks with the stuck-processing sweep,
+    # which takes them in id order. See `services/asset_locks`.
+    in_the_folders = (Asset.folder_id.in_(all_folder_ids), Asset.deleted_at.is_(None))
+    lock_assets(db, *in_the_folders)
+    db.query(Asset).filter(*in_the_folders).update(
+        {"deleted_at": now}, synchronize_session="fetch")
 
     db.commit()
 
@@ -495,6 +500,9 @@ def bulk_move(
         )
         if len(assets) != len(body.asset_ids):
             raise HTTPException(status_code=400, detail="Some assets not found in this project")
+        # Written at the commit's flush, which orders rows by primary key, so
+        # the assets are taken in id order (see `services/asset_locks`). A
+        # query that autoflushes between these writes would break that.
         for a in assets:
             a.folder_id = body.target_folder_id
 
@@ -694,10 +702,14 @@ def restore_folder(
         db.query(Folder).filter(
             Folder.id.in_(descendant_ids), Folder.deleted_at == restore_timestamp
         ).update({"deleted_at": None}, synchronize_session="fetch")
-        db.query(Asset).filter(
+        # In id order first, as `delete_folder` does.
+        in_the_folders = (
             Asset.folder_id.in_([folder_id] + descendant_ids),
             Asset.deleted_at == restore_timestamp,
-            _can_restore_folder_asset(),
+        )
+        lock_assets(db, *in_the_folders)
+        db.query(Asset).filter(
+            *in_the_folders, _can_restore_folder_asset(),
         ).update({"deleted_at": None}, synchronize_session="fetch")
 
         db.commit()

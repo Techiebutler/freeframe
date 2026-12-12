@@ -810,6 +810,339 @@ describe('VersionSwitcher deleted versions (#419)', () => {
   })
 })
 
+// ─── Per-version ⋯ menu: download (#671) ─────────────────────────────────────
+
+describe('VersionSwitcher download a version (#671)', () => {
+  const options = [
+    { id: 'original', label: 'Original', format: 'MOV', size_bytes: 2048 },
+    { id: 'transcode', label: 'MP4', format: 'MP4', size_bytes: 1024 },
+  ]
+  let failOptions = false
+
+  beforeEach(() => {
+    useReviewStore.getState().reset()
+    vi.mocked(api.get).mockReset()
+    failOptions = false
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/deleted-versions')) return []
+      if (url.includes('/downloads')) {
+        if (failOptions) throw new Error('down')
+        return options
+      }
+      if (url.includes('/stream?download=true')) return { url: 'https://s3.example/file' }
+      throw new Error(`unexpected ${url}`)
+    })
+  })
+
+  const getUrls = () => vi.mocked(api.get).mock.calls.map(([url]) => url as string)
+
+  /** v1 and v2 ready, v3 processing, v4 failed, v5 uploading; v2 is on screen. */
+  function five() {
+    return [
+      makeVersion({ version_number: 1 }),
+      makeVersion({ version_number: 2 }),
+      makeVersion({ version_number: 3, processing_status: 'processing' }),
+      makeVersion({ version_number: 4, processing_status: 'failed' }),
+      makeVersion({ version_number: 5, processing_status: 'uploading' }),
+    ]
+  }
+
+  /** Opens Download behind the ⋯ of `n` and answers the list of files. */
+  async function openDownload(n: number) {
+    const actions = await openActions(n)
+    await user().click(within(actions).getByRole('menuitem', { name: 'Download' }))
+    await screen.findByRole('menuitem', { name: /Original/ })
+    const menus = screen.getAllByRole('menu')
+    return menus[menus.length - 1]
+  }
+
+  it('gives a ⋯ with Download to each ready version, and none to the others, for someone who may not delete', async () => {
+    // v1 could be set as current, by an editor.
+    const versions = five().map((v) => ({ ...v, is_current: v.version_number === 2 }))
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+
+    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Actions for v2' })).toBeInTheDocument()
+    for (const n of [3, 4, 5]) {
+      expect(screen.queryByRole('menuitem', { name: `Actions for v${n}` })).toBeNull()
+    }
+
+    const actions = await openActions(1)
+    expect(within(actions).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Download'])
+    // Nothing to restore for them, so the deleted versions are never asked for.
+    expect(getUrls().some((u) => u.endsWith('/deleted-versions'))).toBe(false)
+  })
+
+  it('keeps the status column in line: a row without a ⋯ holds its place', async () => {
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    const placeholders = () => [1, 2, 3, 4, 5].map((n) =>
+      within(screen.getByTestId(`version-row-v${n}`)).queryAllByTestId('version-actions-placeholder').length)
+
+    const viewer = render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+    expect(placeholders()).toEqual([0, 0, 1, 1, 1])
+    await user().keyboard('{Escape}')
+    viewer.unmount()
+
+    // Every row has a ⋯ for an editor, and none has one without any rights.
+    for (const props of [{ canDelete: true }, { canDelete: true, canDownload: true }, {}]) {
+      const { unmount } = render(<VersionSwitcher versions={versions} {...props} />)
+      await openMenu()
+      expect(placeholders()).toEqual([0, 0, 0, 0, 0])
+      await user().keyboard('{Escape}')
+      unmount()
+    }
+  })
+
+  it('stays quiet when the download itself fails, with nothing left unhandled', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url.includes('/downloads')) return options
+        if (url.includes('/stream?download=true')) throw new Error('refused')
+        return []
+      })
+      const versions = five()
+      useReviewStore.getState().setCurrentVersion(versions[1])
+      render(<VersionSwitcher versions={versions} canDownload />)
+      await openMenu()
+
+      const list = await openDownload(1)
+      await user().click(within(list).getByRole('menuitem', { name: /Original/ }))
+
+      await waitFor(() => expect(getUrls()).toContain(
+        '/assets/asset-1/stream?download=true&rendition=original&version_id=v1'))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(unhandled).toEqual([])
+      expect(document.querySelector('iframe')).toBeNull()
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('lists and downloads the version picked, not the one on screen nor the newest', async () => {
+    const versions = [
+      makeVersion({ version_number: 1 }),
+      makeVersion({ version_number: 2 }),
+      makeVersion({ version_number: 3, is_current: true }),
+    ]
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+
+    const list = await openDownload(1)
+    expect(getUrls()).toEqual(['/assets/asset-1/downloads?version_id=v1'])
+
+    await user().click(within(list).getByRole('menuitem', { name: /Original/ }))
+
+    await waitFor(() => expect(getUrls()).toEqual([
+      '/assets/asset-1/downloads?version_id=v1',
+      '/assets/asset-1/stream?download=true&rendition=original&version_id=v1',
+    ]))
+    // The pick closes the whole menu and leaves the view where it is.
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v2')
+    document.querySelectorAll('iframe').forEach((f) => f.remove())
+  })
+
+  it('heads the list of files with the version it is for', async () => {
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[0])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+
+    const list = await openDownload(2)
+
+    expect(list).toHaveTextContent(/^Download v2/)
+  })
+
+  it('opens the list of files on a click, not on hover, since it lies over the ⋯ menu', async () => {
+    const versions = five().map((v) => ({ ...v, is_current: v.version_number === 2 }))
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDelete canDownload />)
+    const u = user()
+    await openMenu()
+    const actions = await openActions(1)
+
+    // On the way to Delete, the pointer passes over Download.
+    await u.hover(within(actions).getByRole('menuitem', { name: 'Download' }))
+    await new Promise((r) => setTimeout(r, 300))
+    await u.hover(within(actions).getByRole('menuitem', { name: 'Delete version' }))
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+    expect(getUrls().some((url) => url.includes('/downloads'))).toBe(false)
+
+    await u.click(within(actions).getByRole('menuitem', { name: 'Download' }))
+    expect(await screen.findByRole('menuitem', { name: /Original/ })).toBeInTheDocument()
+  })
+
+  it('offers the same choice as the Download menu: each file with its format and size', async () => {
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[0])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+
+    const list = await openDownload(2)
+
+    expect(within(list).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+      'OriginalMOV · 2 KB', 'MP4MP4 · 1 KB'])
+    await user().click(within(list).getByRole('menuitem', { name: /MP4/ }))
+    await waitFor(() => expect(getUrls()).toContain(
+      '/assets/asset-1/stream?download=true&rendition=transcode&version_id=v2'))
+    document.querySelectorAll('iframe').forEach((f) => f.remove())
+  })
+
+  it('still downloads that version when its list of files cannot be had', async () => {
+    failOptions = true
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    await user().click(within(actions).getByRole('menuitem', { name: 'Download' }))
+    const menus = await screen.findAllByRole('menu')
+    const fallback = await within(menus[menus.length - 1]).findByRole('menuitem', { name: 'Download' })
+    await user().click(fallback)
+
+    await waitFor(() => expect(getUrls()).toContain('/assets/asset-1/stream?download=true&version_id=v1'))
+    document.querySelectorAll('iframe').forEach((f) => f.remove())
+  })
+
+  it('puts Download first in an editor\'s ⋯, beside Set as current and Delete', async () => {
+    const versions = five().map((v) => ({ ...v, is_current: v.version_number === 2 }))
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDelete canDownload />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    expect(within(actions).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+      'Download', 'Set as current version', 'Delete version'])
+    await user().keyboard('{Escape}')
+
+    // A version that is not ready keeps Delete, and has no Download.
+    for (const n of [3, 4]) {
+      await openMenu()
+      const menu = await openActions(n)
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Delete version'])
+      await user().keyboard('{Escape}')
+    }
+  })
+
+  it('opens the ⋯ of the last ready version for Download, with Delete greyed and its reason', async () => {
+    const versions = [
+      makeVersion({ version_number: 1 }),
+      makeVersion({ version_number: 2, processing_status: 'failed' }),
+    ]
+    useReviewStore.getState().setCurrentVersion(versions[0])
+    render(<VersionSwitcher versions={versions} canDelete canDownload />)
+    await openMenu()
+
+    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).not.toHaveAttribute('aria-disabled')
+    const actions = await openActions(1)
+    const del = within(actions).getByRole('menuitem', { name: /Delete version/ })
+    expect(del).toHaveAttribute('aria-disabled', 'true')
+    expect(del).toHaveTextContent('Asset needs at least 1 playable version.')
+
+    await user().click(del)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+  })
+
+  it('works from the keyboard: Right opens ⋯ and Download, Enter downloads', async () => {
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDownload />)
+    const u = user()
+
+    screen.getByRole('button', { name: /^v\d/ }).focus()
+    await u.keyboard('{Enter}')
+    await screen.findByRole('menu')
+    await waitFor(() => expect(document.activeElement).toHaveTextContent('v1'))
+    await u.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('aria-label', 'Actions for v1'))
+    await u.keyboard('{ArrowRight}')
+    await waitFor(() => expect(document.activeElement).toHaveTextContent('Download'))
+    await u.keyboard('{ArrowRight}')
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Original/))
+    await u.keyboard('{Enter}')
+
+    await waitFor(() => expect(getUrls()).toContain(
+      '/assets/asset-1/stream?download=true&rendition=original&version_id=v1'))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^v\d/ }))
+    document.querySelectorAll('iframe').forEach((f) => f.remove())
+  })
+
+  it('opens the menu for a single version that can be downloaded', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1]} canDownload />)
+
+    const menu = await openMenu()
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.getAttribute('aria-label') ?? i.textContent))
+      .toEqual(['v1Ready', 'Actions for v1'])
+    const actions = await openActions(1)
+    expect(within(actions).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Download'])
+  })
+
+  it('greys out Delete of a single version, with the reason, beside Download', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1]} canDelete canDownload />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    const del = within(actions).getByRole('menuitem', { name: /Delete version/ })
+    expect(del).toHaveAttribute('aria-disabled', 'true')
+    expect(del).toHaveTextContent('Asset needs at least 1 version.')
+    expect(within(actions).getByRole('menuitem', { name: 'Download' })).toBeInTheDocument()
+  })
+
+  it('has no menu for a single version that cannot be downloaded yet, or without the right to', async () => {
+    const processing = makeVersion({ version_number: 1, processing_status: 'processing' })
+    useReviewStore.getState().setCurrentVersion(processing)
+    const { unmount } = render(<VersionSwitcher versions={[processing]} canDownload />)
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    unmount()
+
+    // A share page passes no canDownload: one version, no menu, as before.
+    const ready = makeVersion({ version_number: 1 })
+    useReviewStore.getState().setCurrentVersion(ready)
+    render(<VersionSwitcher versions={[ready]} />)
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('offers no Download without the right to it, as on a share page', async () => {
+    const versions = five()
+    useReviewStore.getState().setCurrentVersion(versions[1])
+    render(<VersionSwitcher versions={versions} canDelete />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    expect(within(actions).queryByRole('menuitem', { name: 'Download' })).toBeNull()
+    expect(getUrls().some((u) => u.includes('/downloads'))).toBe(false)
+  })
+
+  it('offers no Download for a deleted version', async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) =>
+      url.endsWith('/deleted-versions') ? [makeDeleted(1)] : options)
+    const v2 = makeVersion({ version_number: 2 })
+    useReviewStore.getState().setCurrentVersion(v2)
+    render(<VersionSwitcher versions={[v2]} canDelete canDownload />)
+    await openMenu()
+
+    const actions = await openActions(1)
+    expect(within(actions).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Restore version'])
+  })
+})
+
 describe('restorableFor', () => {
   const now = Date.parse('2026-11-04T12:00:00Z')
   const at = (iso: string | null) => restorableFor(makeDeleted(2, { restorable_until: iso }), now)
