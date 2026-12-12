@@ -34,12 +34,13 @@ import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { SHARE_PASSWORD_TOO_LONG, sharePasswordTooLong } from '@/lib/share-password'
 import { permissionForApprovals, permissionForComments, togglesFrom } from '@/lib/share-permission'
+import { appearanceFromDefaults, expiryDateFromDays, useShareLinkDefaults } from '@/lib/share-link-defaults'
 import {
   ShareAppearanceFields,
   DEFAULT_SHARE_APPEARANCE,
   appearanceFromView,
 } from '@/components/projects/share-appearance-fields'
-import type { AssetResponse, Folder, ShareLink, ShareLinkAppearance, SharePermission } from '@/types'
+import type { AssetResponse, Folder, ShareLink, ShareLinkAppearance, ShareLinkDefaults, SharePermission } from '@/types'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -351,27 +352,52 @@ interface ConfigurePhaseProps {
   /** A single asset makes an asset link, which only takes a theme and accent */
   linkKind: 'asset' | 'collection'
   canCopyCurrentView: boolean
+  /**
+   * What the settings start on: the instance's share link defaults, or the
+   * built-in ones until the settings answer (#704). They are almost always
+   * cached already. When they arrive after the phase opened, the settings
+   * move to them, unless the person has already changed something here.
+   */
+  defaults: ShareLinkDefaults
 }
 
-function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, onClose, linkKind, canCopyCurrentView }: ConfigurePhaseProps) {
+function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, onClose, linkKind, canCopyCurrentView, defaults }: ConfigurePhaseProps) {
   const [title, setTitle] = React.useState(defaultTitle)
-  // Comments on, downloads off, matching ShareLinkCreate on the API. Both have to
-  // move together or a link created through the API keeps the old behaviour while
-  // one made in the dialog does not. (#266) Comments and approvals are one value,
-  // so approvals can never show on over comments off.
-  const [permission, setPermission] = React.useState<SharePermission>('comment')
-  const [allowDownloads, setAllowDownloads] = React.useState(false)
+  // Built in, comments on and downloads off, matching ShareLinkCreate on the
+  // API (#266); an admin can change both for the instance (#704). Comments and
+  // approvals are one value, so approvals can never show on over comments off.
+  const [permission, setPermission] = React.useState<SharePermission>(defaults.permission)
+  const [allowDownloads, setAllowDownloads] = React.useState(defaults.allow_download)
   const [passphrase, setPassphrase] = React.useState(false)
   const [passphraseValue, setPassphraseValue] = React.useState('')
   const [showPassphraseInput, setShowPassphraseInput] = React.useState(false)
   const [watermark, setWatermark] = React.useState(false)
-  const [expiresAt, setExpiresAt] = React.useState('')
+  // An expiry default is a number of days, counted from the day the dialog opens.
+  const [expiresAt, setExpiresAt] = React.useState(() => expiryDateFromDays(defaults.expires_in_days))
   const [visibility, setVisibility] = React.useState<'public' | 'secure'>('public')
-  // The link's own look, editable right here. It starts on the share defaults
-  // (same as the API's), not on the viewer's current view, so a link never
-  // depends on how one browser happened to be set up. "Use my current view"
-  // inside the block copies the view in once, at the click.
-  const [appearance, setAppearance] = React.useState<ShareLinkAppearance>(DEFAULT_SHARE_APPEARANCE)
+  // The link's own look, editable right here. It starts on the share link
+  // defaults, not on the viewer's current view, so a link never depends on how
+  // one browser happened to be set up. "Use my current view" inside the block
+  // copies the view in once, at the click. No accent: the link falls back to
+  // the project's branding colour, then the instance's.
+  const [appearance, setAppearance] = React.useState<ShareLinkAppearance>(() => appearanceFromDefaults(defaults))
+  // Defaults that arrive after the phase opened replace the ones it started on,
+  // as long as nothing has been touched: a click or an edit anywhere in the
+  // settings counts, so a choice the person made is never overwritten.
+  // Adjusted during render rather than in an effect.
+  const defaultsKey = JSON.stringify(defaults)
+  const [appliedDefaultsKey, setAppliedDefaultsKey] = React.useState(defaultsKey)
+  const [touched, setTouched] = React.useState(false)
+  if (appliedDefaultsKey !== defaultsKey && !touched) {
+    setAppliedDefaultsKey(defaultsKey)
+    setPermission(defaults.permission)
+    setAllowDownloads(defaults.allow_download)
+    setExpiresAt(expiryDateFromDays(defaults.expires_in_days))
+    setAppearance(appearanceFromDefaults(defaults))
+  }
+  const markTouched = () => {
+    if (!touched) setTouched(true)
+  }
   const [showAppearance, setShowAppearance] = React.useState(false)
   const { status: copyStatus, copy } = useCopyStatus(createdUrl ?? '')
 
@@ -413,6 +439,9 @@ function ConfigurePhase({ defaultTitle, onBack, onCreate, creating, createdUrl, 
           layout made the scrollbar come and go, which visibly widened the dialog. */}
       <fieldset
         disabled={!!createdUrl}
+        onClickCapture={markTouched}
+        onChangeCapture={markTouched}
+        onKeyDownCapture={markTouched}
         className="px-5 py-4 space-y-4 max-h-[60vh] overflow-y-auto min-w-0 disabled:opacity-60 [scrollbar-gutter:stable]"
       >
         {/* Link name */}
@@ -1213,6 +1242,7 @@ export function ShareCreateDialog({
 
   const [selectedItems, setSelectedItems] = React.useState<Map<string, SelectedItem>>(new Map())
   const [phase, setPhase] = React.useState<Phase>(initialResult ? 'result' : 'selection')
+  const { defaults: shareDefaults } = useShareLinkDefaults()
   const [configureDefaultTitle, setConfigureDefaultTitle] = React.useState('')
   const [creating, setCreating] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -1405,6 +1435,7 @@ export function ShareCreateDialog({
             />
           ) : phase === 'configure' ? (
             <ConfigurePhase
+              defaults={shareDefaults}
               defaultTitle={configureDefaultTitle}
               onBack={preselectedItem ? () => onOpenChange(false) : () => setPhase('selection')}
               onCreate={handleCreate}

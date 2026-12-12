@@ -35,6 +35,48 @@ class ShareLinkAppearance(BaseModel):
     show_card_info: bool = True
 
 
+class ShareLinkDefaultsAppearance(BaseModel):
+    """The part of a link's appearance an instance can preset (#704).
+
+    Everything a link's Appearance holds except the accent colour: a colour
+    stamped into every new link would override each project's own branding
+    colour, and the instance branding colour already covers "the same colour
+    everywhere", since a link without an accent of its own falls back to it.
+    """
+    layout: Literal["grid", "list"] = "grid"
+    theme: Literal["dark", "light"] = "dark"
+    open_in_viewer: bool = True
+    sort_by: Literal["name", "created_at", "file_size"] = "created_at"
+    card_size: Literal["s", "m", "l"] = "m"
+    aspect_ratio: Literal["landscape", "square", "portrait"] = "landscape"
+    thumbnail_scale: Literal["fit", "fill"] = "fill"
+    show_card_info: bool = True
+
+
+# The longest expiry a default can ask for, ten years: past that a number of
+# days is almost certainly a typo, and "no expiry" is its own choice.
+SHARE_DEFAULT_MAX_EXPIRY_DAYS = 3650
+
+
+class ShareLinkDefaults(BaseModel):
+    """What the create dialog starts a new share link on (#704).
+
+    Every field defaults to the built-in value a link started on before
+    defaults existed (see ShareLinkCreate), so an instance that never sets them
+    behaves exactly as before. They are copied into a link when it is created;
+    changing them later leaves existing links alone. A password is never a
+    default, and neither is the watermark while the switch has no effect
+    (#705).
+    """
+    permission: SharePermission = SharePermission.comment
+    allow_download: bool = False
+    # Days after the link is created; null means no expiry.
+    expires_in_days: Optional[int] = Field(
+        default=None, ge=1, le=SHARE_DEFAULT_MAX_EXPIRY_DAYS
+    )
+    appearance: ShareLinkDefaultsAppearance = ShareLinkDefaultsAppearance()
+
+
 class ShareLinkCreate(BaseModel):
     # Commenting is the core loop of a review link: a viewer who cannot comment
     # needs a deliberately read-only link, which is the niche case rather than the

@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import useSWR, { mutate } from "swr";
-import { Check, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { api } from "@/lib/api";
 import { bytesToGb, gbToBytes } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { StorageUsage } from "@/components/shared/storage-usage";
+import { SavedMark, useSavedFlash } from "@/components/settings/saved-flash";
+import { ShareLinkDefaultsSection } from "@/components/settings/share-link-defaults-section";
 import { useBrandingStore, type LoginMode } from "@/stores/branding-store";
 import type { InstanceSettings } from "@/types";
 
@@ -58,28 +60,6 @@ const MIN_PART_MB = 5;
 const MAX_PART_MB = 512;
 // What choosing Fixed starts from: the size every upload used before Automatic.
 const DEFAULT_FIXED_PART_BYTES = 10 * MB;
-
-/** A "Saved" flag that clears itself after 2s; a second save restarts the clock. */
-function useSavedFlash(): [boolean, () => void] {
-  const [saved, setSaved] = React.useState(false);
-  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  React.useEffect(() => () => clearTimeout(timer.current), []);
-  const flash = React.useCallback(() => {
-    clearTimeout(timer.current);
-    setSaved(true);
-    timer.current = setTimeout(() => setSaved(false), 2000);
-  }, []);
-  return [saved, flash];
-}
-
-function SavedMark() {
-  return (
-    <span className="inline-flex items-center gap-1 text-xs text-status-success">
-      <Check className="h-3.5 w-3.5" />
-      Saved
-    </span>
-  );
-}
 
 function formatGb(bytes: number): string {
   return String(bytesToGb(bytes));
@@ -701,6 +681,8 @@ export function InstanceSettingsTab() {
           )}
         </div>
       </section>
+
+      <ShareLinkDefaultsSection />
 
       <section className="space-y-4">
         <h3 className="text-sm font-semibold text-text-primary">Sign-in</h3>
