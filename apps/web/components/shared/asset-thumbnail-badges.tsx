@@ -13,26 +13,30 @@ export function VersionCountBadge({ count, title, className }: { count?: number 
   return (
     <div
       className={cn(
-        'absolute top-2 left-2 flex items-center gap-1 bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5',
+        'absolute top-2 left-2 flex items-center gap-1 bg-black/70 backdrop-blur-sm rounded-md px-1.5 py-0.5',
         className,
       )}
       title={title ?? `${count} versions`}
     >
-      <Layers className="h-3 w-3 text-text-primary" />
-      <span className="text-[10px] font-medium text-text-primary tabular-nums">{count}</span>
+      <Layers className="h-3 w-3 text-white" />
+      <span className="text-[10px] font-medium text-white tabular-nums">{count}</span>
     </div>
   )
 }
 
 /**
  * The duration chip, bottom-right of a thumbnail, shared the same way. Nothing
- * for an image or a file whose length is not known.
+ * for an image or a file whose length is not known. Both chips sit on the
+ * picture, not on the page, so they keep a dark chip with white text in either
+ * theme. They used `bg-bg-primary/80`, which Tailwind cannot build (no opacity
+ * on a colour that is a plain CSS variable), so the chip had no background and
+ * the theme's text colour vanished into a dark or light frame.
  */
 export function DurationBadge({ seconds }: { seconds?: number | null }) {
   if (seconds == null || seconds <= 0) return null
   return (
-    <div className="absolute bottom-2 right-2 bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5">
-      <span className="text-[10px] font-medium text-text-primary tabular-nums">
+    <div className="absolute bottom-2 right-2 bg-black/70 backdrop-blur-sm rounded-md px-1.5 py-0.5">
+      <span className="text-[10px] font-medium text-white tabular-nums">
         {formatDuration(seconds)}
       </span>
     </div>

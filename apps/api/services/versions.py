@@ -122,8 +122,11 @@ def newer_version_ready(db: Session, version: AssetVersion) -> None:
     `PUT` not yet committed, so the setting stayed with a newer version
     ready, and after waiting on a delete of `version` it still read it as
     live. `key_share` (FOR NO KEY UPDATE) is the lock the UPDATE takes
-    anyway: it waits for those doors and leaves inserts naming the asset,
-    comments and uploads, alone.
+    anyway: it waits for those doors and leaves inserts naming the asset (a
+    comment, a new version's row) alone, as their foreign key check takes
+    only FOR KEY SHARE. Starting an upload of a new version to the asset
+    does wait, until this transaction commits: `next_version_number` updates
+    `assets.last_version_number`, which needs the same lock.
     """
     with db.no_autoflush:
         db.execute(

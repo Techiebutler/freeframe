@@ -341,6 +341,8 @@ export interface MediaFile {
   s3_key_raw: string | null;
   s3_key_processed: string | null;
   s3_key_thumbnail: string | null;
+  /** Whether someone chose this version's thumbnail (#703). Absent from an older server. */
+  has_custom_thumbnail?: boolean;
   width: number | null;
   height: number | null;
   duration_seconds: number | null;
