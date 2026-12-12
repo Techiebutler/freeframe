@@ -1323,21 +1323,45 @@ def test_the_sweep_takes_its_assets_in_the_order_the_storage_page_does(ready_rac
             s.rollback()
         return met
 
-    # The rows come back in no set order. Lay the assets out until the sweep
-    # meets the higher id first, the order that collides with the Storage page.
+    def heap_order(lower, higher):
+        """The two assets in the order a seq scan of `assets` meets them."""
+        with _SASession(bind=ready_race.engine) as s:
+            return [i for (i,) in s.execute(
+                text("SELECT id FROM assets WHERE id IN (:l, :h) ORDER BY ctid"),
+                {"l": lower.asset, "h": higher.asset})]
+
+    # Lay the assets out until the sweep meets the higher id first, the order
+    # that collides with the Storage page; its rows come back in no set order.
+    # The higher asset's tuple must also sit ahead of the lower one's in the
+    # heap. The sweep's lock is a seq scan on a table this small, which meets
+    # rows in heap order, so a lock without its ORDER BY then meets the higher
+    # id first and deadlocks. With the heap in id order by chance, as the
+    # setup used to leave it, the test passed without the ORDER BY. Rewriting
+    # a row moves its tuple, usually after the other one on the same page, so
+    # a few rewrites in turn arrange it. They cannot move it to another page,
+    # and where earlier tests freed space the two rows can land on different
+    # pages, so a pair that does not come round is replaced.
     for _ in range(20):
         a, b = ready_race.add_asset(), ready_race.add_asset()
-        met = order_met()
-        if len(met) == 2 and met[0] > met[1]:
+        lower, higher = sorted((a, b), key=lambda x: x.asset)
+        with _SASession(bind=ready_race.engine) as s:
+            for asset in (higher, lower) if lower_set else (higher,):
+                s.execute(update(Asset).where(Asset.id == asset.asset)
+                          .values(current_version_id=asset.v1))
+            s.commit()
+        for i in range(4):
+            if heap_order(lower, higher) == [higher.asset, lower.asset]:
+                break
+            with _SASession(bind=ready_race.engine) as s:
+                s.execute(update(Asset).where(Asset.id == (lower if i % 2 == 0 else higher).asset)
+                          .values(name=Asset.name))
+                s.commit()
+        met, heap = order_met(), heap_order(lower, higher)
+        if met == heap == [higher.asset, lower.asset]:
             break
         ready_race.drop_assets([a.asset, b.asset])
     else:
-        pytest.fail(f"the sweep never met the higher id first: {met}")
-    lower, higher = sorted((a, b), key=lambda x: x.asset)
-    with _SASession(bind=ready_race.engine) as s:
-        for asset in (lower, higher) if lower_set else (higher,):
-            s.execute(update(Asset).where(Asset.id == asset.asset).values(current_version_id=asset.v1))
-        s.commit()
+        pytest.fail(f"no layout met the higher id first: sweep {met}, heap {heap}")
 
     setter = Session(bind=ready_race.engine, autoflush=False)
     sweeper = Session(bind=ready_race.engine, autoflush=False)
