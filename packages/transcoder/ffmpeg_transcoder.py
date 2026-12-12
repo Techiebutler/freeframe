@@ -605,9 +605,14 @@ _THUMB_GEOMETRY = (
 )
 
 
-def _thumbnail_filter(is_hdr: bool, dv_software: bool) -> str:
-    """The -vf for the poster frame: pick, tone-map, de-squeeze, fit."""
-    vf = "thumbnail"
+def _thumbnail_filter(is_hdr: bool, dv_software: bool, pick: bool = True) -> str:
+    """The -vf for the poster frame: pick, tone-map, de-squeeze, fit.
+
+    `pick=False` skips the `thumbnail` filter's choice of a representative
+    frame, for a frame someone chose themselves (#703): the caller seeks to it
+    and takes the first frame there, with the same tone mapping and geometry.
+    """
+    vf = "thumbnail" if pick else "null"
     if dv_software:
         vf += ",libplacebo=tonemapping=bt.2446a:colorspace=bt709:color_trc=bt709:range=tv,format=yuvj420p"
     elif is_hdr:

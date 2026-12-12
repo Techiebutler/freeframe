@@ -185,6 +185,10 @@ def _reclaim_media_s3(mf, counts: PurgeCounts) -> None:
         _reclaim(counts, "object", mf.s3_key_download)
     if mf.s3_key_thumbnail:
         _reclaim(counts, "object", mf.s3_key_thumbnail)
+    if mf.s3_key_thumbnail_custom:
+        # A chosen thumbnail (#703), written under the processed prefix like
+        # the download rung, and named for the same reason.
+        _reclaim(counts, "object", mf.s3_key_thumbnail_custom)
 
 
 def _purge_version(db, version_id, counts: PurgeCounts) -> None:
@@ -415,6 +419,8 @@ def _dispose_version_files(db: Session, v: AssetVersion) -> None:
             _safe(delete_object, mf.s3_key_download)
         if mf.s3_key_thumbnail:
             _safe(delete_object, mf.s3_key_thumbnail)
+        if mf.s3_key_thumbnail_custom:
+            _safe(delete_object, mf.s3_key_thumbnail_custom)
     v.deleted_at = datetime.now(timezone.utc)
 
 
@@ -871,7 +877,7 @@ def _sweep_orphan_s3(db) -> OrphanSweepCounts:
     """Report (and optionally delete) S3 keys under raw/ and processed/ that no MediaFile row owns.
     Report-only unless orphan_sweep_delete is True. Only keys older than orphan_sweep_grace_hours
     (0 disables) are considered. Read-only on the DB (no commit). A key is LIVE if it is a
-    MediaFile.s3_key_raw / s3_key_thumbnail / s3_key_download, or lives under
+    MediaFile.s3_key_raw / s3_key_thumbnail / s3_key_download / s3_key_thumbnail_custom, or lives under
     processed/{project_id}/{asset_id}/{version_id}/ (= the transcode output_prefix) for some MediaFile
     — derived from the raw key `raw/{project_id}/{asset_id}/{version_id}/...`. MediaFile is queried
     UNFILTERED on purpose: a soft-deleted-but-not-yet-purged asset still owns its S3 and belongs to
@@ -887,8 +893,9 @@ def _sweep_orphan_s3(db) -> OrphanSweepCounts:
 
     exact_live: set = set()
     processed_roots: set = set()
-    for raw, thumb, download in db.query(
-        MediaFile.s3_key_raw, MediaFile.s3_key_thumbnail, MediaFile.s3_key_download
+    for raw, thumb, download, custom_thumb in db.query(
+        MediaFile.s3_key_raw, MediaFile.s3_key_thumbnail, MediaFile.s3_key_download,
+        MediaFile.s3_key_thumbnail_custom,
     ).all():
         if raw:
             exact_live.add(raw)
@@ -899,6 +906,8 @@ def _sweep_orphan_s3(db) -> OrphanSweepCounts:
             exact_live.add(thumb)
         if download:
             exact_live.add(download)
+        if custom_thumb:
+            exact_live.add(custom_thumb)
 
     # The prefixes outside raw/ and processed/ each have exactly one owning column,
     # and every one of them is queried UNFILTERED for the same reason MediaFile is:

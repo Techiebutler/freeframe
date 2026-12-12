@@ -791,6 +791,8 @@ def _shared_file(asset_id):
     media_file.s3_key_processed = None
     media_file.s3_key_raw = "raw/proj/asset/version/original.zip"
     media_file.s3_key_thumbnail = None
+    media_file.s3_key_thumbnail_custom = None
+    media_file.thumbnail_key = None
     media_file.original_filename = "Brief.ZIP"
     media_file.file_size_bytes = 4096
     media_file.duration_seconds = None
