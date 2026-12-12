@@ -23,6 +23,7 @@ from ..models.instance_branding import InstanceBranding
 from ..models.user import User
 from ..models.activity import Mention, ActivityLog, Notification
 from ..services.owned_keys import is_project_logo_key
+from ..services.asset_locks import lock_assets
 from ..services.versions import newer_version_ready
 from ..services.s3_service import (
     list_stale_multipart_uploads, abort_multipart_upload, delete_object, delete_prefix, list_keys,
@@ -304,7 +305,8 @@ def _purge_folder(db, folder_id, counts: PurgeCounts) -> None:
         if db.query(Folder).filter(Folder.id == cid, Folder.parent_id == folder_id).with_for_update().first() is None:
             continue
         _purge_folder(db, cid, counts)
-    asset_ids = [a.id for a in db.query(Asset.id).filter(Asset.folder_id == folder_id).all()]
+    # In id order, as every door that takes several assets (`services/asset_locks`).
+    asset_ids = [a.id for a in db.query(Asset.id).filter(Asset.folder_id == folder_id).order_by(Asset.id).all()]
     for aid in asset_ids:
         # re-check under lock: skip an asset reparented out (restored to root) since the scan
         if db.query(Asset).filter(Asset.id == aid, Asset.folder_id == folder_id).with_for_update().first() is None:
@@ -324,8 +326,9 @@ def _purge_project(db, project_id, counts: PurgeCounts) -> None:
     p = db.query(Project).filter(Project.id == project_id).first()
     if p is None:
         return
-    # assets first (covers foldered + loose); folder loops below are then empty
-    for a in db.query(Asset).filter(Asset.project_id == project_id).all():
+    # assets first (covers foldered + loose); folder loops below are then empty.
+    # In id order, as every door that takes several assets (`services/asset_locks`).
+    for a in db.query(Asset).filter(Asset.project_id == project_id).order_by(Asset.id).all():
         _purge_asset(db, a.id, counts)
     for f in db.query(Folder).filter(Folder.project_id == project_id, Folder.parent_id.is_(None)).all():
         _purge_folder(db, f.id, counts)
@@ -578,9 +581,10 @@ def _purge_soft_deleted(db, counts: PurgeCounts) -> None:
         (Comment, _purge_comment),
         (ShareLink, _purge_share_link),
     ):
+        # In id order, as every door that takes several assets (`services/asset_locks`).
         ids = [r.id for r in db.query(model.id).filter(
             model.deleted_at.isnot(None), model.deleted_at < cutoff,
-        ).all()]
+        ).order_by(model.id).all()]
         for obj_id in ids:
             if _lock_if_still_purgeable(db, model, obj_id, cutoff) is None:
                 continue  # restored or already removed since the scan
@@ -713,9 +717,7 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
     # the Storage page does, deadlocks with a delete or restore, which take the
     # asset first. Held until the caller commits, one pass of short queries.
     if stuck:
-        db.query(Asset.id).filter(
-            Asset.id.in_({v.asset_id for v, _, _ in stuck})
-        ).order_by(Asset.id).with_for_update(key_share=True).all()
+        lock_assets(db, Asset.id.in_({v.asset_id for v, _, _ in stuck}))
 
     requeued = 0
     capped = []

@@ -304,3 +304,146 @@ describe('useSyncedTransport playback', () => {
     expect(b.seeks.at(-1)).toBe(5)
   })
 })
+
+describe('useSyncedTransport frame stepping', () => {
+  function mountPair(fps: number, overrides: Partial<Args> = {}) {
+    const a = fakeVideo(fps)
+    const b = fakeVideo(fps)
+    players.a.videoRef.current = a
+    players.b.videoRef.current = b
+    return { a, b, transport: mountTransport(fps, fps, overrides) }
+  }
+  // The frame a fake decoder is showing.
+  const shown = (v: { currentTime: number }, fps: number) => Math.round(v.currentTime * fps)
+
+  it('moves both paused sides one frame, although one frame is inside the paused tolerance', () => {
+    const { a, b, transport } = mountPair(25)
+    act(() => transport.current.seekTo(4.02)) // middle of frame 100
+    frame()
+    const seeksA = a.seeks.length
+    const seeksB = b.seeks.length
+
+    act(() => transport.current.stepFrame(1))
+    expect(a.seeks.length).toBe(seeksA + 1)
+    expect(b.seeks.length).toBe(seeksB + 1)
+    expect(shown(a, 25)).toBe(101)
+    expect(shown(b, 25)).toBe(101)
+
+    act(() => transport.current.stepFrame(-1))
+    act(() => transport.current.stepFrame(-1))
+    expect(shown(a, 25)).toBe(99)
+    expect(shown(b, 25)).toBe(99)
+  })
+
+  it('seeks a side even when one step is smaller than its own paused tolerance', () => {
+    // A real <video> reads back the time it was set to. Stepping at 25fps
+    // moves 40ms, inside a 24fps pane's ~41.7ms tolerance, so a step that
+    // relied on the drift rule would leave that pane on the old frame.
+    const exact = (): SlavableVideo & { seeks: number[] } => {
+      let currentTime = 0
+      const seeks: number[] = []
+      return {
+        get currentTime() { return currentTime },
+        set currentTime(time) { seeks.push(time); currentTime = time },
+        paused: true,
+        play() { this.paused = false; return Promise.resolve() },
+        pause() { this.paused = true },
+        seeks,
+      }
+    }
+    const a = exact()
+    const b = exact()
+    players.a.videoRef.current = a
+    players.b.videoRef.current = b
+    // Both panes 24fps; the timecode (and so the steps) at 25fps.
+    const transport = mountTransport(24, 24, { fps: 25 })
+    act(() => transport.current.stepFrame(1))
+    act(() => transport.current.stepFrame(1))
+    // t = 0.1s is 24fps frame 2: each pane is parked in that frame's middle.
+    expect(a.currentTime).toBeCloseTo(2.5 / 24, 9)
+    expect(b.currentTime).toBeCloseTo(2.5 / 24, 9)
+    expect(a.seeks).toHaveLength(2)
+    expect(b.seeks).toHaveLength(2)
+  })
+
+  it('parks a pane at another frame rate in the middle of its own frame, not on an edge', () => {
+    // A 30fps timecode steps to the middle of a 30fps frame, which is exactly
+    // the edge between two 60fps frames.
+    const exact = () => {
+      let currentTime = 0
+      return {
+        get currentTime() { return currentTime },
+        set currentTime(time: number) { currentTime = time },
+        paused: true,
+        play() { this.paused = false; return Promise.resolve() },
+        pause() { this.paused = true },
+      }
+    }
+    const a = exact()
+    const b = exact()
+    players.a.videoRef.current = a
+    players.b.videoRef.current = b
+    const transport = mountTransport(30, 60, { fps: 30 })
+    for (let i = 0; i < 3; i++) act(() => transport.current.stepFrame(1))
+    // t = 3.5 / 30 = 7 / 60: A in the middle of its frame 3, B in the middle
+    // of its frame 7 (the 60fps frame that starts at t), never on its edge.
+    expect(a.currentTime).toBeCloseTo(3.5 / 30, 9)
+    expect(b.currentTime).toBeCloseTo(7.5 / 60, 9)
+  })
+
+  it('keeps both sides on the same frame over many steps, with no drift', () => {
+    const { a, b, transport } = mountPair(24)
+    for (let i = 0; i < 48; i++) act(() => transport.current.stepFrame(1))
+    frame()
+    expect(shown(a, 24)).toBe(48)
+    expect(shown(b, 24)).toBe(48)
+    // The paused loop accepts the stepped frame and never re-seeks it.
+    const settled = a.seeks.length
+    frame()
+    frame()
+    expect(a.seeks.length).toBe(settled)
+  })
+
+  it('holds the offset between sides: B shows the frame its offset says', () => {
+    const { a, b, transport } = mountPair(25, { timingB: { offset: 0.4, duration: 60 } })
+    act(() => transport.current.seekTo(2.02)) // frame 50 on the shared timeline
+    act(() => transport.current.stepFrame(1))
+    expect(shown(a, 25)).toBe(51)
+    expect(shown(b, 25)).toBe(41) // 0.4s = 10 frames later start
+  })
+
+  it('pausing from play parks both sides on the same frame', () => {
+    const { a, b, transport } = mountPair(25)
+    act(() => transport.current.toggle())
+    for (let i = 0; i < 9; i++) frame() // 144ms of wall clock
+    // Two running videos rarely stop on the same frame: leave B one frame on.
+    b.currentTime = transport.current.t + 0.04
+    act(() => transport.current.toggle())
+    expect(transport.current.isPlaying).toBe(false)
+    expect(transport.current.t).toBeCloseTo(0.14) // middle of frame 3
+    expect(shown(a, 25)).toBe(3)
+    expect(shown(b, 25)).toBe(3)
+    frame()
+    expect(shown(b, 25)).toBe(3)
+  })
+
+  it('pausing at the end of the timeline stays at the end', () => {
+    const { transport } = mountPair(25)
+    act(() => transport.current.seekTo(60))
+    act(() => transport.current.toggle()) // restarts from 0 and plays
+    act(() => transport.current.seekTo(60))
+    act(() => transport.current.toggle())
+    expect(transport.current.t).toBe(60)
+  })
+
+  it('pauses playback before stepping', () => {
+    const { a, b, transport } = mountPair(25)
+    act(() => transport.current.toggle())
+    frame()
+    expect(a.paused).toBe(false)
+    act(() => transport.current.stepFrame(1))
+    expect(transport.current.isPlaying).toBe(false)
+    expect(a.paused).toBe(true)
+    expect(b.paused).toBe(true)
+  })
+})

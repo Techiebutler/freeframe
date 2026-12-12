@@ -73,6 +73,15 @@ describe('fileKindFor', () => {
     expect(fileKindFor(null, 'IMAGE/SVG+XML')).toBe('design')
   })
 
+  // Media FreeFrame does not transcode uploads as a file. A .ts there is an
+  // MPEG transport stream, not TypeScript, whatever type the browser declared.
+  it.each(['feed.ts', 'feed.mts', 'feed.m2ts'])('%s, a transport stream, is generic', (name) => {
+    expect(fileKindFor(name)).toBe('generic')
+    expect(fileKindFor(name, 'video/mp2t')).toBe('generic')
+    expect(fileKindFor(name, 'application/octet-stream')).toBe('generic')
+    expect(fileKindFor(name, '')).toBe('generic')
+  })
+
   it('is generic when nothing says otherwise', () => {
     expect(fileKindFor('thing.xyz', 'application/octet-stream')).toBe('generic')
     expect(fileKindFor(null, null)).toBe('generic')
@@ -98,6 +107,11 @@ describe('an asset\'s file', () => {
   it('is read from the extension in a share listing', () => {
     expect(assetFileHint({ asset_type: 'file', file_extension: 'pdf' })).toEqual({ name: '.pdf', mimeType: null })
     expect(assetFileKind({ asset_type: 'file', file_extension: 'pdf' })).toBe('pdf')
+  })
+
+  it('is generic for a transport stream in a share listing, which sends only the extension', () => {
+    expect(assetFileKind({ asset_type: 'file', file_extension: 'ts' })).toBe('generic')
+    expect(assetTypeLabel({ asset_type: 'file', file_extension: 'ts' })).toBe('File')
   })
 
   it('is generic for an asset that carries neither', () => {
