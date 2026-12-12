@@ -97,6 +97,7 @@ let transportIsPlaying = false
 const transportCalls: Array<{
   urlA: string | null; urlB: string | null
   timingA: { offset: number }; timingB: { offset: number }
+  fps?: number | null
 }> = []
 vi.mock('../use-synced-transport', () => ({
   useSyncedTransport: (args: (typeof transportCalls)[number]) => (transportCalls.push(args), {
@@ -1261,6 +1262,18 @@ describe('CompareOverlay video wipe', () => {
     expect(paneB.style.clipPath).toBe('inset(0 0 0 0%)')
   })
 
+  it('in a wipe both videos fill the same box, whatever size each stream is', () => {
+    renderVideo()
+    const videos = () => [...screen.getByTestId('video-compare-stage').querySelectorAll('video')]
+    // Side by side each video may render at its own size.
+    for (const v of videos()) expect(v).toHaveClass('max-h-full', 'max-w-full')
+    setParams('compare=v-1&mode=wipe')
+    for (const v of videos()) {
+      expect(v).toHaveClass('h-full', 'w-full', 'object-contain')
+      expect(v).not.toHaveClass('max-h-full')
+    }
+  })
+
   it('keeps both <video> elements across a layout flip, so neither player loses its stream', () => {
     renderVideo()
     const before = screen.getByTestId('video-compare-stage').querySelectorAll('video')
@@ -1299,10 +1312,12 @@ describe('CompareOverlay video wipe', () => {
 
   it('Left and Right step both versions one frame at the video frame rate', () => {
     renderVideo()
+    // The transport steps on the timecode's frame rate, handed to it here.
+    expect(transportCalls.at(-1)).toMatchObject({ fps: 25 })
     fireEvent.keyDown(window, { key: 'ArrowRight' })
-    expect(transportStepFrame).toHaveBeenLastCalledWith(1, 25)
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1)
     fireEvent.keyDown(window, { key: 'ArrowLeft' })
-    expect(transportStepFrame).toHaveBeenLastCalledWith(-1, 25)
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1)
   })
 
   it('the arrows move the divider, not the frame, while the divider has focus', () => {
@@ -1332,9 +1347,9 @@ describe('CompareOverlay video wipe', () => {
   it('the previous and next frame buttons step both versions', () => {
     renderVideo()
     fireEvent.click(screen.getByLabelText('Next frame'))
-    expect(transportStepFrame).toHaveBeenLastCalledWith(1, 25)
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1)
     fireEvent.click(screen.getByLabelText('Previous frame'))
-    expect(transportStepFrame).toHaveBeenLastCalledWith(-1, 25)
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1)
   })
 
   it('an image still opens in wipe and never shows frame stepping', () => {

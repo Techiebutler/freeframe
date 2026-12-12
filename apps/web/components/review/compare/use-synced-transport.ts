@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useVideoPlayer } from '@/hooks/use-video-player'
 import {
-  driftedBeyond, frameMidTime, frameStep, frameStepTime, localTime, sideEnded, sideNotStarted, tMax, type SideTiming,
+  driftedBeyond, frameMiddle, frameMidTime, frameStep, frameStepTime, localTime, sideEnded, sideNotStarted, tMax, type SideTiming,
 } from '@/lib/compare-time'
 
 export interface SlavableVideo {
@@ -30,9 +30,11 @@ export function applySideState(
   const expected = localTime(t, side)
   if (sideNotStarted(t, side) || sideEnded(t, side) || !playing) {
     if (!video.paused) video.pause()
-    // A frame step asks for a specific frame: seek even when the move is
-    // within the one-frame tolerance below, which a one-frame step always is.
-    if (force) { video.currentTime = expected; return }
+    // A frame step or a pause asks for a specific frame: seek even when the
+    // move is within the one-frame tolerance below, which a one-frame step
+    // always is. Aim at the middle of this side's own frame (pausedTol is its
+    // frame length), never an edge, whatever frame rate the timecode follows.
+    if (force) { video.currentTime = frameMiddle(expected, pausedTol, side.duration); return }
     // Correct only past ~one frame. A paused seek snaps currentTime to the
     // nearest decodable frame, which is essentially never exactly `expected`;
     // a sub-frame threshold (the old 1ms) re-issued the seek on every rAF
@@ -90,6 +92,11 @@ interface UseSyncedTransportArgs {
   /** Each side's native frame rate sets its own paused drift tolerance. */
   fpsA?: number | null
   fpsB?: number | null
+  /**
+   * The frame rate the timecode shows, which frame steps and the pause snap
+   * follow. Defaults to B's, else A's.
+   */
+  fps?: number | null
 }
 
 /**
@@ -102,7 +109,8 @@ interface UseSyncedTransportArgs {
  * monotonicity. Both videos are slaved to T every frame via applySideState
  * (50ms drift rule).
  */
-export function useSyncedTransport({ urlA, urlB, timingA, timingB, audibleSide = null, fpsA = null, fpsB = null }: UseSyncedTransportArgs) {
+export function useSyncedTransport({ urlA, urlB, timingA, timingB, audibleSide = null, fpsA = null, fpsB = null, fps }: UseSyncedTransportArgs) {
+  const displayFps = fps ?? fpsB ?? fpsA
   const playerA = useVideoPlayer(urlA, { detached: true })
   const playerB = useVideoPlayer(urlB, { detached: true })
 
@@ -188,9 +196,7 @@ export function useSyncedTransport({ urlA, urlB, timingA, timingB, audibleSide =
     // both in the middle of the transport's current frame instead, so the
     // paused panes show the same frame. The end of the timeline stays put.
     if (pausing && tRef.current < totalRef.current) {
-      // Snap to the overlay's display rate (B, else A), the grid the
-      // timecode and the frame steps follow.
-      const next = frameMidTime(tRef.current, fpsB ?? fpsA, totalRef.current)
+      const next = frameMidTime(tRef.current, displayFps, totalRef.current)
       tRef.current = next
       setT(next)
       const a = playerA.videoRef.current
@@ -198,23 +204,22 @@ export function useSyncedTransport({ urlA, urlB, timingA, timingB, audibleSide =
       if (a) applySideState(a, next, timingARef.current, false, pausedTolARef.current, true)
       if (b) applySideState(b, next, timingBRef.current, false, pausedTolBRef.current, true)
     }
-  }, [playerA.videoRef, playerB.videoRef, fpsA, fpsB])
+  }, [playerA.videoRef, playerB.videoRef, displayFps])
 
   // Frame stepping: pause, then move both sides one frame and seek them
   // unconditionally, so the two panes always land on the same frame (offsets
   // kept), even when a step is smaller than a pane's paused tolerance.
-  // `fps` is the frame rate the steps follow (the overlay's display rate).
-  const stepFrame = React.useCallback((dir: -1 | 1, fps: number | null | undefined) => {
+  const stepFrame = React.useCallback((dir: -1 | 1) => {
     playingRef.current = false
     setIsPlaying(false)
-    const next = frameStepTime(tRef.current, dir, fps, totalRef.current)
+    const next = frameStepTime(tRef.current, dir, displayFps, totalRef.current)
     tRef.current = next
     setT(next)
     const a = playerA.videoRef.current
     const b = playerB.videoRef.current
     if (a) applySideState(a, next, timingARef.current, false, pausedTolARef.current, true)
     if (b) applySideState(b, next, timingBRef.current, false, pausedTolBRef.current, true)
-  }, [playerA.videoRef, playerB.videoRef])
+  }, [playerA.videoRef, playerB.videoRef, displayFps])
 
   // One-way pause requests can bubble through more than one click handler.
   // Read the live flag so repeated requests cannot toggle playback back on.

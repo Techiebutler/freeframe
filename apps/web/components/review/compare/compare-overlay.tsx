@@ -218,6 +218,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
     audibleSide: isVideo ? (audioSide === 'none' ? null : audioSide) : null,
     fpsA: mediaA.fps ?? null,
     fpsB: mediaB.fps ?? null,
+    fps,
   })
 
   // Reactive element-duration fallback: re-render when metadata loads (a render-time
@@ -410,6 +411,12 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   // divider is dragged across.
   const [videoSplit, setVideoSplit] = React.useState(50)
   const videoStageRef = React.useRef<HTMLDivElement>(null)
+  // Side by side each video renders at its own size when it fits (the HLS
+  // rung it is playing). A wipe overlays the two, so both must fill the same
+  // box: the stream rungs the panes pick on their own, or two versions of
+  // different resolutions, would otherwise overlay at different sizes.
+  // VideoFrameConstraint measures either box.
+  const videoClass = mode === 'wipe' ? 'h-full w-full object-contain' : 'max-h-full max-w-full'
 
   // ESC closes; space toggles play (video). Ignore keys typed into comment
   // inputs — same guard idiom as the page's global keydown handler.
@@ -427,12 +434,12 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           e.target.closest('[role="slider"], [role="listbox"], [role="menu"], [role="dialog"], select')
         ) return
         e.preventDefault()
-        transport.stepFrame(e.key === 'ArrowLeft' ? -1 : 1, fps)
+        transport.stepFrame(e.key === 'ArrowLeft' ? -1 : 1)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, isVideo, transport, fps])
+  }, [onClose, isVideo, transport])
 
   if (!left) return null
 
@@ -584,7 +591,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   )}
                 >
                   {/* Exclusive unmute: audioSide names the (at most one) audible side. */}
-                  <video ref={transport.playerA.videoRef} className="max-h-full max-w-full" playsInline muted={audioSide !== 'a'} />
+                  <video ref={transport.playerA.videoRef} className={videoClass} playsInline muted={audioSide !== 'a'} />
                   {/* Drawings are AUTHORED inside VideoFrameConstraint on the
                       normal player (video-frame coordinates, letterbox bars
                       excluded) — render them in the same space. The constraint
@@ -605,7 +612,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   )}
                   style={mode === 'wipe' ? { clipPath: `inset(0 0 0 ${videoSplit}%)` } : undefined}
                 >
-                  <video ref={transport.playerB.videoRef} className="max-h-full max-w-full" playsInline muted={audioSide !== 'b'} />
+                  <video ref={transport.playerB.videoRef} className={videoClass} playsInline muted={audioSide !== 'b'} />
                   <VideoFrameConstraint videoRef={transport.playerB.videoRef}>
                     <AnnotationOverlay key={`b-${focusedCommentId ?? 'none'}`} annotation={annotationB} />
                     {drawingSide === 'b' && <AnnotationCanvas />}
@@ -647,7 +654,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                 fps={fps}
                 onToggle={transport.toggle}
                 onSeek={transport.seekTo}
-                onStepFrame={(dir) => transport.stepFrame(dir, fps)}
+                onStepFrame={(dir) => transport.stepFrame(dir)}
                 markersA={markersA}
                 markersB={markersB}
                 timingA={timingA}

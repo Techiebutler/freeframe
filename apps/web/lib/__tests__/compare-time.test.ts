@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  canCompare, driftedBeyond, frameMidTime, frameStep, frameStepTime, localTime, markerPosition,
+  canCompare, driftedBeyond, frameMiddle, frameMidTime, frameStep, frameStepTime, localTime, markerPosition,
   offsetPairKey, parseOffsetParam, resolveOffsets, sideEnded, sideNotStarted, tMax,
 } from '../compare-time'
 
@@ -150,5 +150,21 @@ describe('frameMidTime', () => {
     expect(frameMidTime(60, 25, 60)).toBeCloseTo(59.98)
     expect(frameMidTime(-1, 25, 60)).toBeCloseTo(0.02)
     expect(frameMidTime(5, 25, 0)).toBe(0)
+  })
+})
+
+describe('frameMiddle', () => {
+  it('moves a time on a frame edge into that frame\'s middle', () => {
+    expect(frameMiddle(7 / 60, 1 / 60, 10)).toBeCloseTo(7.5 / 60, 9)
+    expect(frameMiddle(0, 1 / 24, 10)).toBeCloseTo(0.5 / 24, 9)
+  })
+
+  it('clamps to the last frame of the media', () => {
+    expect(frameMiddle(8, 0.04, 8)).toBeCloseTo(7.98, 9)
+  })
+
+  it('leaves the time alone without a usable frame length or duration', () => {
+    expect(frameMiddle(1.234, 0, 10)).toBe(1.234)
+    expect(frameMiddle(1.234, 0.04, 0)).toBe(0)
   })
 })

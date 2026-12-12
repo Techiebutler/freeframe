@@ -323,14 +323,14 @@ describe('useSyncedTransport frame stepping', () => {
     const seeksA = a.seeks.length
     const seeksB = b.seeks.length
 
-    act(() => transport.current.stepFrame(1, 25))
+    act(() => transport.current.stepFrame(1))
     expect(a.seeks.length).toBe(seeksA + 1)
     expect(b.seeks.length).toBe(seeksB + 1)
     expect(shown(a, 25)).toBe(101)
     expect(shown(b, 25)).toBe(101)
 
-    act(() => transport.current.stepFrame(-1, 25))
-    act(() => transport.current.stepFrame(-1, 25))
+    act(() => transport.current.stepFrame(-1))
+    act(() => transport.current.stepFrame(-1))
     expect(shown(a, 25)).toBe(99)
     expect(shown(b, 25)).toBe(99)
   })
@@ -355,18 +355,45 @@ describe('useSyncedTransport frame stepping', () => {
     const b = exact()
     players.a.videoRef.current = a
     players.b.videoRef.current = b
-    const transport = mountTransport(24, 24)
-    act(() => transport.current.stepFrame(1, 25))
-    act(() => transport.current.stepFrame(1, 25))
-    expect(a.currentTime).toBeCloseTo(0.1)
-    expect(b.currentTime).toBeCloseTo(0.1)
+    // Both panes 24fps; the timecode (and so the steps) at 25fps.
+    const transport = mountTransport(24, 24, { fps: 25 })
+    act(() => transport.current.stepFrame(1))
+    act(() => transport.current.stepFrame(1))
+    // t = 0.1s is 24fps frame 2: each pane is parked in that frame's middle.
+    expect(a.currentTime).toBeCloseTo(2.5 / 24, 9)
+    expect(b.currentTime).toBeCloseTo(2.5 / 24, 9)
     expect(a.seeks).toHaveLength(2)
     expect(b.seeks).toHaveLength(2)
   })
 
+  it('parks a pane at another frame rate in the middle of its own frame, not on an edge', () => {
+    // A 30fps timecode steps to the middle of a 30fps frame, which is exactly
+    // the edge between two 60fps frames.
+    const exact = () => {
+      let currentTime = 0
+      return {
+        get currentTime() { return currentTime },
+        set currentTime(time: number) { currentTime = time },
+        paused: true,
+        play() { this.paused = false; return Promise.resolve() },
+        pause() { this.paused = true },
+      }
+    }
+    const a = exact()
+    const b = exact()
+    players.a.videoRef.current = a
+    players.b.videoRef.current = b
+    const transport = mountTransport(30, 60, { fps: 30 })
+    for (let i = 0; i < 3; i++) act(() => transport.current.stepFrame(1))
+    // t = 3.5 / 30 = 7 / 60: A in the middle of its frame 3, B in the middle
+    // of its frame 7 (the 60fps frame that starts at t), never on its edge.
+    expect(a.currentTime).toBeCloseTo(3.5 / 30, 9)
+    expect(b.currentTime).toBeCloseTo(7.5 / 60, 9)
+  })
+
   it('keeps both sides on the same frame over many steps, with no drift', () => {
     const { a, b, transport } = mountPair(24)
-    for (let i = 0; i < 48; i++) act(() => transport.current.stepFrame(1, 24))
+    for (let i = 0; i < 48; i++) act(() => transport.current.stepFrame(1))
     frame()
     expect(shown(a, 24)).toBe(48)
     expect(shown(b, 24)).toBe(48)
@@ -380,7 +407,7 @@ describe('useSyncedTransport frame stepping', () => {
   it('holds the offset between sides: B shows the frame its offset says', () => {
     const { a, b, transport } = mountPair(25, { timingB: { offset: 0.4, duration: 60 } })
     act(() => transport.current.seekTo(2.02)) // frame 50 on the shared timeline
-    act(() => transport.current.stepFrame(1, 25))
+    act(() => transport.current.stepFrame(1))
     expect(shown(a, 25)).toBe(51)
     expect(shown(b, 25)).toBe(41) // 0.4s = 10 frames later start
   })
@@ -414,7 +441,7 @@ describe('useSyncedTransport frame stepping', () => {
     act(() => transport.current.toggle())
     frame()
     expect(a.paused).toBe(false)
-    act(() => transport.current.stepFrame(1, 25))
+    act(() => transport.current.stepFrame(1))
     expect(transport.current.isPlaying).toBe(false)
     expect(a.paused).toBe(true)
     expect(b.paused).toBe(true)

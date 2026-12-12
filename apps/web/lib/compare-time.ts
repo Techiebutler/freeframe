@@ -59,11 +59,20 @@ export function frameStepTime(t: number, dir: -1 | 1, fps: number | null | undef
  * frame apart as two independently running videos can be.
  */
 export function frameMidTime(t: number, fps: number | null | undefined, total: number): number {
-  const f = frameStep(fps)
-  if (total <= 0) return 0
-  const last = Math.max(Math.ceil(total / f - 1e-6) - 1, 0)
-  const index = Math.min(Math.max(Math.floor(t / f + 1e-6), 0), last)
-  return Math.min((index + 0.5) * f, total)
+  return frameMiddle(t, frameStep(fps), total)
+}
+
+/**
+ * The middle of the frame `time` falls in, for frames `frameDuration` long,
+ * clamped to [0, max]. The forced seeks use it per side, with each side's own
+ * frame length, so a version at another frame rate than the timecode's also
+ * lands mid-frame rather than on an edge.
+ */
+export function frameMiddle(time: number, frameDuration: number, max: number): number {
+  if (max <= 0 || frameDuration <= 0) return Math.max(Math.min(time, max), 0)
+  const last = Math.max(Math.ceil(max / frameDuration - 1e-6) - 1, 0)
+  const index = Math.min(Math.max(Math.floor(time / frameDuration + 1e-6), 0), last)
+  return Math.min((index + 0.5) * frameDuration, max)
 }
 
 /** True when a slaved video has drifted past the correction threshold. */
