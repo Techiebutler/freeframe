@@ -169,6 +169,16 @@ describe('Delete version on the review page', () => {
     expect(last.canDelete).toBe(allowed)
   })
 
+  // Download behind each version's ⋯ is for every role, as Download on the
+  // project page is; the server decides whether the original is offered (#671).
+  it.each(['owner', 'editor', 'reviewer', 'viewer'])('a %s may download a version', (role) => {
+    member.role = role
+    renderPage()
+
+    const last = switcherProps[switcherProps.length - 1]
+    expect(last.canDownload).toBe(true)
+  })
+
   it('refetches the versions and the comments once a version is deleted or restored', () => {
     member.role = 'editor'
     renderPage()
