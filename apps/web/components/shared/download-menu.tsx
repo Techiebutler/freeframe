@@ -148,31 +148,51 @@ export function DownloadMenu({
   )
 }
 
-/** The same choice as a submenu, for a "Download" entry in a larger menu --
- *  a ⋯ menu or a right-click one, whichever it is placed in. */
+/**
+ * The same choice as a submenu, for a "Download" entry in a larger menu --
+ * a ⋯ menu or a right-click one, whichever it is placed in.
+ *
+ * `label` heads the list of files. `overParent` lays the list over the menu
+ * it opens from, `overParent` pixels back from the far side of the entry, for
+ * a menu with no room beside it. It then opens on a click, Enter or the Right
+ * arrow only: on hover it would spring open over the entries below on the way
+ * to them.
+ */
 export function DownloadSubmenu({
   load,
   onPick,
+  label,
+  overParent,
 }: {
   load: () => Promise<DownloadOption[] | null>
   onPick: (rendition?: string) => void
+  label?: string
+  overParent?: number
 }) {
   const { options, state, refresh } = useDownloadOptions(load)
   const contentRef = React.useRef<HTMLDivElement>(null)
   useFocusFirstItemWhenLoaded(contentRef, state)
   return (
     <MenuSub onOpenChange={(open) => { if (open) void refresh() }}>
-      <MenuSubTrigger className={cn(menuItemClass, 'data-[state=open]:bg-bg-hover data-[state=open]:text-text-primary')}>
+      <MenuSubTrigger
+        className={cn(menuItemClass, 'data-[state=open]:bg-bg-hover data-[state=open]:text-text-primary')}
+        // For the menu beneath to hide itself while the list lies over it.
+        data-over-parent={overParent ? '' : undefined}
+        // Radix's hover handling, skipped as on the version switcher's ⋯.
+        onPointerMove={overParent ? (e) => e.preventDefault() : undefined}
+        onPointerLeave={overParent ? (e) => e.preventDefault() : undefined}
+      >
         <Download className="h-3.5 w-3.5 text-text-tertiary" />
         <span className="flex-1">Download</span>
         <ChevronRight className="h-3.5 w-3.5 text-text-tertiary" />
       </MenuSubTrigger>
       <MenuSubContent
         ref={contentRef}
-        sideOffset={6}
+        sideOffset={overParent ? -overParent : 6}
         className={contentClass}
         onClick={(e) => e.stopPropagation()}
       >
+        {label && <MenuLabel>{label}</MenuLabel>}
         <DownloadOptionItems options={options} state={state} onPick={onPick} />
       </MenuSubContent>
     </MenuSub>
