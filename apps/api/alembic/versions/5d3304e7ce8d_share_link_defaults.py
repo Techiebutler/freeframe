@@ -1,7 +1,7 @@
 """share link defaults: what the create dialog starts a new link on
 
 Revision ID: 5d3304e7ce8d
-Revises: d4a8e1c6b372
+Revises: 7c2e9b14d0a3
 Create Date: 2026-12-10
 
 Adds `instance_settings.share_link_defaults`, a nullable JSONB column (#704).
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = '5d3304e7ce8d'
-down_revision: Union[str, Sequence[str], None] = 'd4a8e1c6b372'
+down_revision: Union[str, Sequence[str], None] = '7c2e9b14d0a3'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
