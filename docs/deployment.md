@@ -1264,7 +1264,16 @@ An older API does not start on a database that a newer release has migrated: it 
 
 **Restore the backup you took before upgrading.** Follow [Database Backup](#database-backup): stop everything, recreate the database empty, restore, then set `FREEFRAME_VERSION` (or check out the older tag) and start. Anything written since the upgrade is lost.
 
-**Or migrate the database down while still on the new release.** This keeps what was written since the upgrade, minus what the older release cannot hold. For v1.23.x back to v1.22.x:
+**Or migrate the database down while still on the new release.** This keeps what was written since the upgrade, minus what the older release cannot hold. For v1.24.x back to v1.23.x:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-deps api \
+  sh -c "cd /workspace/apps/api && alembic downgrade 9d2e5b7c41a8-1 && alembic upgrade f236700f0707"
+```
+
+Then set `FREEFRAME_VERSION=1.23.1` (or check out `v1.23.1`) and `up -d`. Run both commands as written: `alembic downgrade f236700f0707` on its own leaves one of v1.24.0's migrations applied, and the v1.23.x API refuses to start on the database. If uploads of files that are not media were allowed, first hard-delete every `assets` row with `asset_type = 'file'` and every `media_files` row with `file_type = 'file'`; v1.23.x cannot read them. The downgrade forgets which version was set as an asset's current version, which thumbnails were chosen, and the share link defaults.
+
+For v1.23.x back to v1.22.x:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-deps api \
