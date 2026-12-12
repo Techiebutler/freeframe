@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  canCompare, driftedBeyond, frameStep, localTime, markerPosition,
+  canCompare, driftedBeyond, frameMiddle, frameMidTime, frameStep, frameStepTime, localTime, markerPosition,
   offsetPairKey, parseOffsetParam, resolveOffsets, sideEnded, sideNotStarted, tMax,
 } from '../compare-time'
 
@@ -110,5 +110,61 @@ describe('canCompare', () => {
     expect(canCompare('video', [ready, processing])).toBe(false)
     expect(canCompare('audio', [ready, ready])).toBe(false)
     expect(canCompare('image_carousel', [ready, ready])).toBe(false)
+  })
+})
+
+describe('frameStepTime', () => {
+  it('lands in the middle of the next or previous frame', () => {
+    expect(frameStepTime(0, 1, 25, 60)).toBeCloseTo(0.06) // frame 1
+    expect(frameStepTime(4.02, 1, 25, 60)).toBeCloseTo(4.06) // frame 100 -> 101
+    expect(frameStepTime(4.02, -1, 25, 60)).toBeCloseTo(3.98) // frame 100 -> 99
+  })
+
+  it('counts a time stored a hair low as the frame it is in', () => {
+    const mid = (100 + 0.5) / 25 - 1e-12
+    expect(frameStepTime(mid, 1, 25, 60)).toBeCloseTo(4.06)
+  })
+
+  it('stops at the first and last frame', () => {
+    expect(frameStepTime(0.02, -1, 25, 60)).toBeCloseTo(0.02)
+    expect(frameStepTime(59.98, 1, 25, 60)).toBeCloseTo(59.98)
+  })
+
+  it('uses the 25fps fallback when the frame rate is unknown', () => {
+    expect(frameStepTime(0, 1, null, 60)).toBeCloseTo(0.06)
+  })
+
+  it('returns 0 for an empty timeline', () => {
+    expect(frameStepTime(3, 1, 25, 0)).toBe(0)
+  })
+})
+
+describe('frameMidTime', () => {
+  it('returns the middle of the frame a time falls in', () => {
+    expect(frameMidTime(3.3479, 25, 60)).toBeCloseTo(3.34) // frame 83
+    expect(frameMidTime(3.3145, 25, 60)).toBeCloseTo(3.30) // frame 82
+    expect(frameMidTime(0, 25, 60)).toBeCloseTo(0.02)
+  })
+
+  it('clamps to the last frame and the timeline', () => {
+    expect(frameMidTime(60, 25, 60)).toBeCloseTo(59.98)
+    expect(frameMidTime(-1, 25, 60)).toBeCloseTo(0.02)
+    expect(frameMidTime(5, 25, 0)).toBe(0)
+  })
+})
+
+describe('frameMiddle', () => {
+  it('moves a time on a frame edge into that frame\'s middle', () => {
+    expect(frameMiddle(7 / 60, 1 / 60, 10)).toBeCloseTo(7.5 / 60, 9)
+    expect(frameMiddle(0, 1 / 24, 10)).toBeCloseTo(0.5 / 24, 9)
+  })
+
+  it('clamps to the last frame of the media', () => {
+    expect(frameMiddle(8, 0.04, 8)).toBeCloseTo(7.98, 9)
+  })
+
+  it('leaves the time alone without a usable frame length or duration', () => {
+    expect(frameMiddle(1.234, 0, 10)).toBe(1.234)
+    expect(frameMiddle(1.234, 0.04, 0)).toBe(0)
   })
 })
