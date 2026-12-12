@@ -470,10 +470,12 @@ export function VersionSwitcher({
 const ACTIONS_MENU_MIN_WIDTH = 190
 
 // While Download's list of files lies over this menu, the menu is hidden
-// rather than show round its edges. It stays in place, so its Download entry
-// keeps the focus it may have; what the list leaves uncovered of it is its
-// padding or a greyed-out Delete, which a click there does nothing with.
-const hiddenUnderFilesClass = '[&:has([data-over-parent][data-state=open])]:opacity-0'
+// rather than show round its edges, and takes no clicks, so nothing it leaves
+// uncovered (its padding, a Delete) can be hit unseen. The list is portaled,
+// so this does not reach it. The menu stays in place, so its Download entry
+// keeps the focus it may have.
+const hiddenUnderFilesClass =
+  '[&:has([data-over-parent][data-state=open])]:opacity-0 [&:has([data-over-parent][data-state=open])]:pointer-events-none'
 
 const actionsTriggerClass =
   'flex items-center justify-center h-8 w-7 shrink-0 rounded-lg text-text-tertiary outline-none cursor-pointer data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary'
