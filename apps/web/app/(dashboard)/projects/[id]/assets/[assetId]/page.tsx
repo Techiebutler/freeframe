@@ -720,6 +720,9 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
           <VersionSwitcher
             versions={versions}
             canDelete={canDeleteVersion}
+            // Every role, as Download on the project page: whoever can open the
+            // asset may download it, and the server decides about originals.
+            canDownload
             onVersionsChanged={() => {
               // Deleting, restoring or setting the current version produces no
               // event, so nothing else refetches.

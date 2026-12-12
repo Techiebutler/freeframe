@@ -36,7 +36,7 @@ FreeFrame gives production houses and creative teams a self-hosted platform for 
 
 ### Compare any two versions
 
-Put two cuts or revisions on screen at once and see exactly what changed. Video plays in frame-accurate sync with per-side audio and offset trim for re-edited cuts; images compare side-by-side or under a draggable wipe. Each version keeps its own comment thread and annotations, and the whole view is shareable by URL.
+Put two cuts or revisions on screen at once and see exactly what changed. Video plays in frame-accurate sync with per-side audio, frame-by-frame stepping and offset trim for re-edited cuts; both video and images compare side-by-side or under a draggable wipe. Each version keeps its own comment thread and annotations, and the whole view is shareable by URL.
 
 ![Version compare — two synced video versions side by side, each with its own timecoded comment thread, per-side audio, and frame-offset trim](docs/images/video-version-screen.png)
 
