@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Processing an upload reads only the upload.** ffmpeg and ffprobe picked how to read a file from its bytes, and some of the formats they recognise are playlists that name further URLs, which they then fetched. A project editor could upload such a file and make the worker, or the API while exporting comments or taking a chosen thumbnail frame, request addresses on the server's network, and get media served there back as their own asset. Every ffmpeg and ffprobe that reads an upload now accepts only the audio, video and image containers FreeFrame takes, and opens nothing but the upload itself. Files already uploaded keep working; a container added to the upload allowlist later must also be added to `packages/transcoder/input_policy.py`.
+
 ## [1.24.0] - 2026-12-13
 
 Wipe compare and frame stepping for video, a chosen thumbnail per video version, instance-wide defaults for new share links, uploads of files that are not media (off by default), an older version set as an asset's current version, Download from the version switcher, and clickable links in comments, with fixes for the comment export, the Uploads panel, stuck transcodes and dropped database connections.
@@ -57,9 +60,6 @@ Wipe compare and frame stepping for video, a chosen thumbnail per video version,
 ### Contributors
 
 Thank you to @RembrandtZ4 (a first contribution), @Darsh-Techiebutler, @Lennart-Pingpong, @jdanna, @NopeCharon, @jay23606, @ColumbusLabs, @nickgnat, @jeremy-pixelated, @danceballos, @Zikk-Jay, @sandhyabontu and @srikanth808 (first contributions, all four) for the pull requests in this release, to @RembrandtZ4 for the requests behind thumbnails, share link defaults and the transcoder backend log (#703, #704, #707), to @Lennart-Pingpong for #671 and #672, and to @bobeglz for reporting #591.
-
-### Security
-- **Processing an upload reads only the upload.** ffmpeg and ffprobe picked how to read a file from its bytes, and some of the formats they recognise are playlists that name further URLs, which they then fetched. A project editor could upload such a file and make the worker, or the API during a comment export, request addresses on the server's network, and get media served there back as their own asset. Every ffmpeg and ffprobe that reads an upload now accepts only the audio, video and image containers FreeFrame takes, and opens nothing but the upload itself. Files already uploaded keep working; a container added to the upload allowlist later must also be added to `packages/transcoder/input_policy.py`.
 
 ## [1.23.1] - 2026-11-29
 

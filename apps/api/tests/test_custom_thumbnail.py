@@ -344,7 +344,7 @@ def test_render_frame_takes_the_frame_and_fits_the_box(tmp_path):
         check=True,
     )
     out = tmp_path / "t.jpg"
-    render_frame(str(clip), 1.5, out)
+    render_frame(str(clip), 1.5, out, local=True)
     dims = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(out)],
         capture_output=True, text=True, check=True,
@@ -365,7 +365,7 @@ def test_render_frame_past_the_end_takes_the_last_frame(tmp_path):
         check=True,
     )
     out = tmp_path / "t.jpg"
-    render_frame(str(clip), 30, out)
+    render_frame(str(clip), 30, out, local=True)
     assert out.stat().st_size > 0
 
 
@@ -470,7 +470,7 @@ def test_render_frame_returns_the_frame_a_paused_player_shows(tmp_path, time_sec
     clip = tmp_path / "stepped.mp4"
     _make_stepped_clip(clip)
     out = tmp_path / "t.jpg"
-    render_frame(str(clip), time_seconds, out)
+    render_frame(str(clip), time_seconds, out, local=True)
     assert _frame_number(out, clip) == frame % 40
 
 
@@ -481,7 +481,7 @@ def test_render_frame_at_the_end_returns_the_last_frame(tmp_path):
     clip = tmp_path / "stepped.mp4"
     _make_stepped_clip(clip)
     out = tmp_path / "t.jpg"
-    render_frame(str(clip), 2.0, out)
+    render_frame(str(clip), 2.0, out, local=True)
     assert _frame_number(out, clip) == 49 % 40  # luma wraps every 40 frames
 
 
@@ -496,7 +496,7 @@ def test_render_frame_in_mpeg_ts_returns_the_right_frame(tmp_path, time_seconds)
     clip = tmp_path / "camera.mts"
     _make_stepped_clip(clip, container_args=("-f", "mpegts"), duration=30, gop=250)
     out = tmp_path / "t.jpg"
-    render_frame(str(clip), time_seconds, out)
+    render_frame(str(clip), time_seconds, out, local=True)
     assert _frame_number(out, clip) == math.floor(time_seconds * 25) % 40
 
 
