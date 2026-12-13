@@ -20,6 +20,7 @@ from .ffmpeg_transcoder import (
     _dovi_profile,
     _thumbnail_filter,
 )
+from .input_policy import upload_input_args
 from .redact import redact_presigned_urls
 
 log = logging.getLogger(__name__)
@@ -96,8 +97,14 @@ def frame_start(time_seconds: float, fps: float, duration: float) -> float:
     return frame / fps
 
 
-def render_frame(input_url: str, time_seconds: float, out_path: str | Path) -> None:
+def render_frame(
+    input_url: str, time_seconds: float, out_path: str | Path, *, local: bool = False,
+) -> None:
     """Write the frame shown at `time_seconds` of the video at `input_url` as a thumbnail JPEG.
+
+    `input_url` is a presigned URL of the original; `local` is for a path on
+    disk instead (the tests). Either way ffmpeg reads it under the upload
+    input policy, since the original is the uploader's bytes.
 
     HDR and Dolby Vision profile 5 are mapped to SDR exactly as the automatic
     thumbnail is, so a chosen frame looks like the one it replaces.
@@ -106,7 +113,7 @@ def render_frame(input_url: str, time_seconds: float, out_path: str | Path) -> N
         [
             "ffprobe", "-v", "error", "-print_format", "json",
             "-show_format", "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
-            input_url,
+            *upload_input_args(local=local), input_url,
         ],
         timeout=_FRAME_TIMEOUT_SECONDS,
         failure="The original could not be read",
@@ -132,8 +139,11 @@ def render_frame(input_url: str, time_seconds: float, out_path: str | Path) -> N
     # decoding everything up to the frame, and decodes from the keyframe
     # before it. After -i: decode from the start and drop frames until the
     # time, slower but right in a file without an index.
-    input_seek = ["ffmpeg", "-y", "-v", "error", "-ss", at, "-i", input_url, *tail]
-    output_seek = ["ffmpeg", "-y", "-v", "error", "-i", input_url, "-ss", at, *tail]
+    # The original is the uploader's bytes, so ffmpeg may open it only through
+    # the containers the upload allowlist admits (see input_policy).
+    read = [*upload_input_args(local=local), "-i", input_url]
+    input_seek = ["ffmpeg", "-y", "-v", "error", "-ss", at, *read, *tail]
+    output_seek = ["ffmpeg", "-y", "-v", "error", *read, "-ss", at, *tail]
 
     format_names = set((fmt.get("format_name") or "").split(","))
     attempts = (
