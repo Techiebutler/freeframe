@@ -481,6 +481,37 @@ def validate_share_link_endpoint(
     return _build_share_validate_response(db, link, current_user, log_open=log_open)
 
 
+@router.get(
+    "/share/{token}/preview-image",
+    response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND,
+    dependencies=[Depends(rate_limit("share_preview_image", 30, 60))],
+)
+def get_share_preview_image(token: str, db: Session = Depends(get_db)):
+    link = validate_share_link(db, token)
+    if link.password_hash or link.visibility == "secure":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview image not found")
+
+    project_id = link.project_id
+    if link.asset_id is not None:
+        project_id = db.query(Asset.project_id).filter(
+            Asset.id == link.asset_id, Asset.deleted_at.is_(None),
+        ).scalar()
+    elif link.folder_id is not None:
+        project_id = db.query(Folder.project_id).filter(
+            Folder.id == link.folder_id, Folder.deleted_at.is_(None),
+        ).scalar()
+
+    branding = _share_branding(db, project_id) if project_id else None
+    if branding is None or not branding.logo_url:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview image not found")
+    return RedirectResponse(
+        branding.logo_url,
+        status_code=status.HTTP_302_FOUND,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @router.post(
     "/share/{token}/verify",
     response_model=ShareLinkValidateResponse,
