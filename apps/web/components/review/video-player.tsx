@@ -297,6 +297,33 @@ export function VideoPlayer({
     toggleFullscreen,
   } = player;
 
+  // The poster is for a first look only. A <video> keeps showing it until it
+  // plays or seeks, not until it loads, so a reviewer who comments, draws or
+  // takes "Use current frame" before playing would see the thumbnail while
+  // the timecode says 00:00 and the work lands on the frame actually there.
+  // The first interaction anywhere on the page (a click, a key, focus moving
+  // to the comment box) or turning on drawing mode drops it; a seek to where
+  // the playhead is then paints the real frame.
+  const [posterTouched, setPosterTouched] = useState(false);
+  if (poster && isDrawingMode && !posterTouched) setPosterTouched(true);
+  const showPoster = !!poster && !posterTouched;
+  useEffect(() => {
+    if (!showPoster) return;
+    const touch = () => setPosterTouched(true);
+    const events = ["pointerdown", "keydown", "focusin"] as const;
+    for (const e of events) document.addEventListener(e, touch, true);
+    return () => {
+      for (const e of events) document.removeEventListener(e, touch, true);
+    };
+  }, [showPoster]);
+  useEffect(() => {
+    if (!posterTouched) return;
+    const video = videoRef.current;
+    // Without a seek the browser keeps the poster up even once the attribute
+    // is gone. HAVE_METADATA is enough for a seek.
+    if (video && video.readyState >= 1) video.currentTime = video.currentTime;
+  }, [posterTouched, videoRef]);
+
   // J/K/L shuttle. Its togglePlay and pause also stop reverse playback, so
   // every play control goes through it rather than the player's own.
   const {
@@ -521,7 +548,7 @@ export function VideoPlayer({
           )}
           playsInline
           preload="metadata"
-          poster={poster ?? undefined}
+          poster={showPoster ? poster : undefined}
         />
 
         {/* Loading spinner */}
