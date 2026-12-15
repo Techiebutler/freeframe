@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Share links show the project's logo and the link's title in link previews.** Pasting a share link into chat or social media now previews it with the link's title (or the asset, folder or project name) and the project's logo, through new `og:` and Twitter tags on the share page and a new `GET /share/{token}/preview-image` route that redirects to a freshly signed logo. Password-protected and secure links reveal nothing but the instance name, and a link whose project has no logo previews without an image. (#TBD by @jeremy-pixelated)
+
 ## [1.24.1] - 2026-12-13
 
 Security release: fixes [GHSA-grx3-2xjg-4xpr](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-grx3-2xjg-4xpr). A project editor could upload a media playlist as a video and make the server request addresses on its own network, and get media served there back as their own asset. Upgrading is strongly recommended. It contains only this fix on top of v1.24.0, and no migrations.
