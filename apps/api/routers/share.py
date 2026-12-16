@@ -61,6 +61,7 @@ from ..services.downloads import (
 from ..services.crypto_service import encrypt_password, decrypt_password
 from .hls_proxy import create_hls_token
 from ..models.project import Project, ProjectRole
+from ..models.instance_settings import InstanceSettings
 from ..tasks.email_tasks import send_share_email
 from ..tasks.celery_app import send_task_safe
 from ..config import settings
@@ -403,6 +404,14 @@ def _build_share_validate_response(
 
     branding_data = _share_branding(db, branding_project_id) if branding_project_id else None
 
+    # What GET /share/{token}/preview-image answers with, for the share page's
+    # link-preview tags. Decided by the same helpers as that route.
+    preview_image = None
+    if _preview_thumbnail_key(db, link):
+        preview_image = "thumbnail"
+    elif _link_previews_anything(link) and branding_data is not None and branding_data.logo_url:
+        preview_image = "logo"
+
     # Resolve creator name
     creator = db.query(User).filter(User.id == link.created_by).first()
     created_by_name = creator.name if creator else None
@@ -431,6 +440,7 @@ def _build_share_validate_response(
         viewer_avatar_color=current_user.avatar_color if current_user else None,
         asset=asset_data,
         branding=branding_data,
+        preview_image=preview_image,
         share_session=session_id,
     )
 
@@ -481,6 +491,40 @@ def validate_share_link_endpoint(
     return _build_share_validate_response(db, link, current_user, log_open=log_open)
 
 
+# The asset types whose thumbnail is a picture. An audio version's
+# `thumbnail_key` is its waveform JSON, and a file that is not media has none.
+_PREVIEW_THUMBNAIL_TYPES = (AssetType.video, AssetType.image)
+
+
+def _link_previews_anything(link: ShareLink) -> bool:
+    """Whether a link preview may show anything about the link's content.
+
+    A crawler never has the password or a sign-in, so a password-protected or
+    secure link previews as the instance alone, whoever asks.
+    """
+    return not link.password_hash and link.visibility != "secure"
+
+
+def _preview_thumbnail_key(db: Session, link: ShareLink) -> Optional[str]:
+    """The thumbnail a link preview shows: an asset link's own, else None.
+
+    The one the share page shows for that asset (its current ready version's,
+    a chosen thumbnail included), and only while the instance allows it. A
+    folder or project link has no single asset to show, so it keeps the
+    project logo.
+    """
+    if link.asset_id is None or not _link_previews_anything(link):
+        return None
+    settings_row = db.query(InstanceSettings).first()
+    if settings_row is not None and not settings_row.share_preview_thumbnails:
+        return None
+    asset = db.query(Asset).filter(Asset.id == link.asset_id, Asset.deleted_at.is_(None)).first()
+    if asset is None or asset.asset_type not in _PREVIEW_THUMBNAIL_TYPES:
+        return None
+    media_file = _get_latest_media_file(db, asset.id)
+    return media_file.thumbnail_key if media_file else None
+
+
 @router.get(
     "/share/{token}/preview-image",
     response_class=RedirectResponse,
@@ -489,8 +533,16 @@ def validate_share_link_endpoint(
 )
 def get_share_preview_image(token: str, db: Session = Depends(get_db)):
     link = validate_share_link(db, token)
-    if link.password_hash or link.visibility == "secure":
+    if not _link_previews_anything(link):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview image not found")
+
+    thumbnail_key = _preview_thumbnail_key(db, link)
+    if thumbnail_key:
+        return RedirectResponse(
+            generate_presigned_get_url(thumbnail_key),
+            status_code=status.HTTP_302_FOUND,
+            headers={"Cache-Control": "public, max-age=300"},
+        )
 
     project_id = link.project_id
     if link.asset_id is not None:

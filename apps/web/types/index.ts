@@ -80,6 +80,12 @@ export interface InstanceSettings {
   /** Admins only. Whether people outside a project may download originals. */
   allow_original_downloads?: boolean;
   /**
+   * Admins only. Whether the link preview of an asset share link (in a chat
+   * app or on social media) shows the asset's thumbnail rather than the
+   * project logo. On unless an admin turned it off.
+   */
+  share_preview_thumbnails?: boolean;
+  /**
    * Admins only. How hard review streams are compressed, 1 (highest quality) to
    * 5 (smallest files). Absent when nobody has chosen one, in which case the
    * server is following its TRANSCODER_CRF_OFFSET environment variable.

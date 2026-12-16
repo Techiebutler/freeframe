@@ -23,6 +23,8 @@ class InstanceSettings(Base):
     quality) to 5 (smallest files); see packages.transcoder.base.
     share_link_defaults is what the create dialog starts a new share link on
     (schemas.share.ShareLinkDefaults); NULL means the built-in defaults.
+    share_preview_thumbnails lets the link preview of an asset share link show
+    the asset's thumbnail rather than the project logo (routers/share.py).
     """
     __tablename__ = "instance_settings"
 
@@ -40,5 +42,7 @@ class InstanceSettings(Base):
     # the built-in values then come from the schema, not from a copy stored
     # here, so they can never drift from what ShareLinkCreate starts on.
     share_link_defaults: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # On by default: a public link already shows the asset to whoever has it.
+    share_preview_thumbnails: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => {
           upload_part_size_bytes?: number
           allow_original_downloads?: boolean
           allow_non_media_uploads?: boolean
+          share_preview_thumbnails?: boolean
           compression_level?: number | null
           compression_crf_offset?: number
           compression_level_effective?: number
@@ -333,6 +334,63 @@ describe('InstanceSettingsTab', () => {
       h.data = undefined
       render(<InstanceSettingsTab />)
       expect(originalsSelect()).toBeDisabled()
+    })
+  })
+
+  describe('link preview thumbnails', () => {
+    const thumbsBox = () =>
+      screen.getByRole('checkbox', { name: /thumbnail in link previews/i }) as HTMLInputElement
+
+    // On by default, as the server reads a missing row.
+    it('is checked when the server sends nothing for it', () => {
+      render(<InstanceSettingsTab />)
+      expect(thumbsBox()).toBeChecked()
+    })
+
+    it('says a chat app may keep a copy', () => {
+      render(<InstanceSettingsTab />)
+      expect(thumbsBox()).toHaveAccessibleDescription(/may\s+keep a copy/i)
+    })
+
+    it('shows a saved off, and saves only this setting when checked', async () => {
+      h.data = { ...h.DEFAULT, share_preview_thumbnails: false }
+      render(<InstanceSettingsTab />)
+      expect(thumbsBox()).not.toBeChecked()
+
+      fireEvent.click(thumbsBox())
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith('/instance/settings', { share_preview_thumbnails: true }),
+      )
+      expect(settingsPuts()).toHaveLength(1)
+    })
+
+    it('saves false when unchecked and keeps the answer in the shared cache', async () => {
+      const answer = { ...h.DEFAULT, share_preview_thumbnails: false }
+      put.mockResolvedValue(answer)
+      render(<InstanceSettingsTab />)
+      fireEvent.click(thumbsBox())
+
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith('/instance/settings', { share_preview_thumbnails: false }),
+      )
+      await waitFor(() =>
+        expect(mutate).toHaveBeenCalledWith('/instance/settings', answer, { revalidate: false }),
+      )
+    })
+
+    it('shows the value being saved and is disabled while the save is in flight', async () => {
+      const d = deferred()
+      put.mockReturnValue(d.promise)
+      render(<InstanceSettingsTab />)
+      fireEvent.click(thumbsBox())
+
+      await waitFor(() => expect(thumbsBox()).toBeDisabled())
+      expect(thumbsBox()).not.toBeChecked()
+
+      await act(async () => {
+        d.resolve({})
+      })
+      expect(thumbsBox()).not.toBeDisabled()
     })
   })
 

@@ -24,6 +24,7 @@ def _folder_link():
         description=None,
         permission=SharePermission.comment,
         visibility="public",
+        password_hash=None,
         allow_download=False,
         show_versions=True,
         show_watermark=False,
