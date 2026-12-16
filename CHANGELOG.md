@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Videos show their thumbnail before playback.** On the review page and on share links the player shows the asset's thumbnail as its poster, a chosen one included, rather than the first frame, which is often black or a slate, while the version on screen is the asset's current one, which the thumbnail belongs to. After the thumbnail is set or reset on the review page, the poster follows at once. The poster is for a first look only: the first click, key or focus on the page, or turning on drawing mode, replaces it with the frame at the playhead, so a comment, a drawing or **Use current frame** before playback is made on the frame you see. (#703)
 
+### Fixed
+- **The hidden version menu no longer takes clicks under Download's list of files.** While Download's list of files lies over the version **⋯** menu, the menu is hidden, but where the list was shorter than the menu (a file with only its original, or while the list loads) a click on the uncovered spot could still hit the invisible **Delete version** and open its confirmation. The hidden menu now takes no clicks; the list stays clickable. (#718 by @Lennart-Pingpong)
+
 ## [1.24.1] - 2026-12-13
 
 Security release: fixes [GHSA-grx3-2xjg-4xpr](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-grx3-2xjg-4xpr). A project editor could upload a media playlist as a video and make the server request addresses on its own network, and get media served there back as their own asset. Upgrading is strongly recommended. It contains only this fix on top of v1.24.0, and no migrations.
