@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as React from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(async () => ({ data: {} })) } }))
 vi.mock('../review-provider', () => ({
@@ -26,6 +26,7 @@ vi.mock('@/hooks/use-video-player', () => ({
 }))
 
 import { VideoPlayer } from '../video-player'
+import { useReviewStore } from '@/stores/review-store'
 
 /**
  * `use-media-query` caches each MediaQueryList at module scope, which is right
@@ -88,5 +89,76 @@ describe('extra transport controls', () => {
     stubWidth(1024)
     render(<VideoPlayer {...props} />)
     expect(screen.queryByLabelText(/^extra/)).toBeNull()
+  })
+})
+
+// Before playback the player shows the version's thumbnail rather than the
+// first frame, which is often black or a slate (#703).
+describe('poster', () => {
+  afterEach(() => useReviewStore.setState({ isDrawingMode: false }))
+
+  /** The <video>, with a readyState and a currentTime that records seeks. */
+  function renderWithPoster() {
+    stubWidth(1024)
+    const utils = render(<VideoPlayer {...props} poster="https://s3/thumb.jpg" />)
+    const video = utils.container.querySelector('video')!
+    const seeks: number[] = []
+    let time = 12.5
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => 1 })
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (t: number) => { seeks.push(t); time = t },
+    })
+    return { ...utils, video, seeks }
+  }
+
+  it('shows the thumbnail before anything happens', () => {
+    const { video } = renderWithPoster()
+    expect(video.getAttribute('poster')).toBe('https://s3/thumb.jpg')
+  })
+
+  it('leaves the browser default without one', () => {
+    stubWidth(1024)
+    const { container } = render(<VideoPlayer {...props} poster={null} />)
+    expect(container.querySelector('video')!.hasAttribute('poster')).toBe(false)
+  })
+
+  it('drops it at the first click anywhere and paints the frame at the playhead', () => {
+    const { video, seeks } = renderWithPoster()
+    fireEvent.pointerDown(document.body)
+    expect(video.hasAttribute('poster')).toBe(false)
+    // A seek to where the playhead already is: the browser otherwise keeps
+    // the poster up.
+    expect(seeks).toEqual([12.5])
+  })
+
+  it('drops it when focus moves to the comment box', () => {
+    const { video } = renderWithPoster()
+    const input = document.createElement('textarea')
+    document.body.appendChild(input)
+    fireEvent.focusIn(input)
+    expect(video.hasAttribute('poster')).toBe(false)
+    input.remove()
+  })
+
+  it('drops it at the first key, as for a shortcut', () => {
+    const { video } = renderWithPoster()
+    fireEvent.keyDown(document, { key: 'c' })
+    expect(video.hasAttribute('poster')).toBe(false)
+  })
+
+  it('drops it when drawing mode turns on', () => {
+    const { video, seeks } = renderWithPoster()
+    act(() => useReviewStore.setState({ isDrawingMode: true }))
+    expect(video.hasAttribute('poster')).toBe(false)
+    expect(seeks).toEqual([12.5])
+  })
+
+  it('stays gone after it was dropped, a new thumbnail URL included', () => {
+    const { video, rerender } = renderWithPoster()
+    fireEvent.pointerDown(document.body)
+    rerender(<VideoPlayer {...props} poster="https://s3/thumbnail-custom-new.jpg" />)
+    expect(video.hasAttribute('poster')).toBe(false)
   })
 })

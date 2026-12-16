@@ -444,6 +444,9 @@ function ShareReviewInner({
               comments={comments}
               className="flex-1"
               initialStreamUrl={(asset as any).stream_url}
+              // The asset's thumbnail belongs to its current version, so it is
+              // the poster only while that version is the one on screen (#703).
+              poster={currentVersion?.is_current ? (asset as { thumbnail_url?: string | null }).thumbnail_url : undefined}
               overlay={
                 <>
                   {AnnotationOverlay && <AnnotationOverlay key={focusedCommentId ?? 'none'} />}
