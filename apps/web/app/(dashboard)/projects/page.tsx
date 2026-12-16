@@ -12,12 +12,16 @@ import {
   Users,
   Share2,
   Globe,
+  Shield,
 } from "lucide-react";
 import { cn, formatBytes } from "@/lib/utils";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segment } from "@/components/ui/setting-controls";
 import { ProjectCard } from "@/components/projects/project-card";
+import { useProjectMenu } from "@/components/projects/menus/project-menu";
+import { ContextMenuArea } from "@/components/shared/item-menu";
 import { ProjectPoster } from "@/components/projects/project-poster";
 import { ProjectsAppearancePopover } from "@/components/projects/projects-appearance-popover";
 import { ProjectsSortPopover } from "@/components/projects/projects-sort-popover";
@@ -45,10 +49,14 @@ interface CreateProjectForm {
 function ProjectListRow({
   project,
   showRole,
+  isOwner,
 }: {
   project: Project;
   showRole?: boolean;
+  isOwner?: boolean;
 }) {
+  // The card's menu, on right-click: a list row has no ⋯ button.
+  const { items: menuItems } = useProjectMenu(project, { isOwner });
   const roleName =
     project.role === "owner"
       ? "Owner"
@@ -61,6 +69,8 @@ function ProjectListRow({
             : "Member";
 
   return (
+    <>
+    <ContextMenuArea items={menuItems}>
     <Link
       href={`/projects/${project.id}`}
       className="flex items-center gap-4 px-4 py-3 hover:bg-bg-hover transition-colors border-b border-border last:border-b-0"
@@ -107,6 +117,8 @@ function ProjectListRow({
         </span>
       )}
     </Link>
+    </ContextMenuArea>
+    </>
   );
 }
 
@@ -122,7 +134,6 @@ function ProjectSection({
   showNewButton,
   showRole,
   userId,
-  onMutate,
 }: {
   title: string;
   icon?: React.ReactNode;
@@ -135,7 +146,6 @@ function ProjectSection({
   showNewButton?: boolean;
   showRole?: boolean;
   userId?: string;
-  onMutate?: () => void;
 }) {
   if (projects.length === 0 && !showNewButton) {
     return null;
@@ -156,7 +166,7 @@ function ProjectSection({
           onClick={onNewProject}
           className="group flex w-full items-center gap-4 rounded-xl border-2 border-dashed border-border bg-bg-secondary/30 px-5 py-8 hover:border-accent/40 hover:bg-bg-secondary/60 transition-all duration-200"
         >
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary group-hover:bg-accent group-hover:text-white transition-colors">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary group-hover:bg-accent group-hover:text-accent-foreground transition-colors">
             <Plus className="h-5 w-5" />
           </div>
           <div className="text-left">
@@ -177,7 +187,6 @@ function ProjectSection({
               showRole={showRole}
               isOwner={!!userId && project.created_by === userId}
               showInfo={showCardInfo}
-              onMutate={onMutate}
             />
           ))}
           {showNewButton && onNewProject && (
@@ -185,7 +194,7 @@ function ProjectSection({
               onClick={onNewProject}
               className="group flex flex-col items-center justify-center gap-2.5 rounded-xl border-2 border-dashed border-border bg-bg-secondary/30 aspect-square hover:border-accent/40 hover:bg-bg-secondary/60 transition-all duration-200"
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary group-hover:bg-accent group-hover:text-white transition-colors">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary group-hover:bg-accent group-hover:text-accent-foreground transition-colors">
                 <Plus className="h-5 w-5" />
               </div>
               <span className="text-sm text-text-secondary group-hover:text-text-primary transition-colors">
@@ -201,6 +210,7 @@ function ProjectSection({
               key={project.id}
               project={project}
               showRole={showRole}
+              isOwner={!!userId && project.created_by === userId}
             />
           ))}
           {showNewButton && onNewProject && (
@@ -223,7 +233,7 @@ function ProjectSection({
 export default function ProjectsPage() {
   usePageTitle("Projects");
   const router = useRouter();
-  const { user } = useAuthStore();
+  const { user, isSuperAdmin } = useAuthStore();
   const {
     layout: viewMode,
     cardSize,
@@ -238,17 +248,26 @@ export default function ProjectsPage() {
   const [isCreating, setIsCreating] = React.useState(false);
   const [formError, setFormError] = React.useState("");
 
+  // Instance administrators can look past their own memberships. Not persisted:
+  // "every project on the instance" is a thing you reach for, not a default to
+  // come back to, and `mine` is what the page has always shown.
+  const [scope, setScope] = React.useState<"mine" | "all">("mine");
+  // Falls back the moment the flag goes away, so a demoted admin's next fetch
+  // is the ordinary one rather than a 403.
+  const effectiveScope = isSuperAdmin ? scope : "mine";
+
   const [form, setForm] = React.useState<CreateProjectForm>({
     name: "",
     description: "",
     project_type: "personal",
   });
 
+  const listKey = effectiveScope === "all" ? "/projects?scope=all" : "/projects";
   const {
     data: projects,
     isLoading,
     mutate,
-  } = useSWR<Project[]>("/projects", () => api.get<Project[]>("/projects"));
+  } = useSWR<Project[]>(listKey, (key: string) => api.get<Project[]>(key));
 
   const sortedProjects = React.useMemo(
     () => sortProjects(projects ?? [], sortKey, sortDirection),
@@ -333,6 +352,21 @@ export default function ProjectsPage() {
           <ProjectsAppearancePopover />
           <div className="h-4 w-px bg-border mx-0.5" />
           <ProjectsSortPopover />
+          {isSuperAdmin && (
+            <>
+              <div className="h-4 w-px bg-border mx-0.5" />
+              {/* The same segmented control the appearance popovers use. */}
+              <Segment<"mine" | "all">
+                label="Which projects"
+                value={scope}
+                onChange={setScope}
+                options={[
+                  { value: "mine", label: "Mine" },
+                  { value: "all", label: "All projects" },
+                ]}
+              />
+            </>
+          )}
         </div>
 
         <div className="ml-auto flex items-center gap-2">
@@ -367,6 +401,7 @@ export default function ProjectsPage() {
                 <form onSubmit={handleCreate} className="mt-5 space-y-4">
                   <Input
                     label="Project name"
+                    maxLength={255}
                     placeholder="e.g. Brand Campaign 2025"
                     value={form.name}
                     onChange={(e) =>
@@ -459,45 +494,61 @@ export default function ProjectsPage() {
         </div>
       ) : (
         <div className="space-y-8">
-          <ProjectSection
-            title="My Projects"
-            icon={<FolderOpen className="h-4 w-4 text-text-tertiary" />}
-            projects={myProjects}
-            viewMode={viewMode}
-            cardSize={cardSize}
-            showCardInfo={showCardInfo}
-            emptyMessage="You haven't created any projects yet."
-            onNewProject={() => setDialogOpen(true)}
-            showNewButton
-            userId={user?.id}
-            onMutate={() => mutate()}
-          />
-          {sharedProjects.length > 0 && (
+          {effectiveScope === "all" ? (
+            // One flat list: in this scope most projects belong to nobody the
+            // signed-in admin has a relationship with, so the three
+            // relationship sections would leave them in no section at all.
             <ProjectSection
-              title="Shared with Me"
-              icon={<Share2 className="h-4 w-4 text-text-tertiary" />}
-              projects={sharedProjects}
+              title="All projects on this instance"
+              icon={<Shield className="h-4 w-4 text-text-tertiary" />}
+              projects={sortedProjects}
               viewMode={viewMode}
               cardSize={cardSize}
               showCardInfo={showCardInfo}
-              emptyMessage=""
+              emptyMessage="This instance has no projects yet."
               showRole
               userId={user?.id}
-              onMutate={() => mutate()}
             />
-          )}
-          {publicProjects.length > 0 && (
-            <ProjectSection
-              title="Public Projects"
-              icon={<Globe className="h-4 w-4 text-text-tertiary" />}
-              projects={publicProjects}
-              viewMode={viewMode}
-              cardSize={cardSize}
-              showCardInfo={showCardInfo}
-              emptyMessage=""
-              userId={user?.id}
-              onMutate={() => mutate()}
-            />
+          ) : (
+            <>
+              <ProjectSection
+                title="My Projects"
+                icon={<FolderOpen className="h-4 w-4 text-text-tertiary" />}
+                projects={myProjects}
+                viewMode={viewMode}
+                cardSize={cardSize}
+                showCardInfo={showCardInfo}
+                emptyMessage="You haven't created any projects yet."
+                onNewProject={() => setDialogOpen(true)}
+                showNewButton
+                userId={user?.id}
+              />
+              {sharedProjects.length > 0 && (
+                <ProjectSection
+                  title="Shared with Me"
+                  icon={<Share2 className="h-4 w-4 text-text-tertiary" />}
+                  projects={sharedProjects}
+                  viewMode={viewMode}
+                  cardSize={cardSize}
+                  showCardInfo={showCardInfo}
+                  emptyMessage=""
+                  showRole
+                  userId={user?.id}
+                />
+              )}
+              {publicProjects.length > 0 && (
+                <ProjectSection
+                  title="Public Projects"
+                  icon={<Globe className="h-4 w-4 text-text-tertiary" />}
+                  projects={publicProjects}
+                  viewMode={viewMode}
+                  cardSize={cardSize}
+                  showCardInfo={showCardInfo}
+                  emptyMessage=""
+                  userId={user?.id}
+                />
+              )}
+            </>
           )}
         </div>
       )}

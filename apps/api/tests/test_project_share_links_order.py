@@ -14,6 +14,7 @@ def _row(title, created_at, id=None):
     return SimpleNamespace(
         id=id or uuid.uuid4(),
         token=f"tok-{title}",
+        short_code=None,
         title=title,
         description=None,
         is_enabled=True,
@@ -23,6 +24,7 @@ def _row(title, created_at, id=None):
         view_count=0,
         last_viewed_at=None,
         created_at=created_at,
+        expires_at=None,
     )
 
 

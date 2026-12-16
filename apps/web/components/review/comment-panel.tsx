@@ -28,7 +28,7 @@ import {
   Lock,
   Download,
 } from "lucide-react";
-import { cn, formatTime, formatRelativeTime } from "@/lib/utils";
+import { cn, copyToClipboard, formatTime, formatRelativeTime } from "@/lib/utils";
 import { useReviewStore } from "@/stores/review-store";
 import type { Asset } from "@/types";
 import type { CommentWithReplies } from "@/hooks/use-comments";
@@ -39,6 +39,7 @@ import {
 } from "@/lib/export-comments";
 import { FpsPromptDialog } from "@/components/review/fps-prompt-dialog";
 import { Avatar } from "@/components/shared/avatar";
+import { CommentBody } from "@/lib/linkify";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -79,6 +80,13 @@ interface CommentPanelProps {
    * present and guaranteed to fail.
    */
   canExport?: boolean;
+  /**
+   * Whether the viewer may delete other people's comments. Defaults to false.
+   *
+   * Mirrors `delete_comment`, which lets a project owner delete any comment on
+   * the project, guests' included. Delete only: editing stays with the author.
+   */
+  canModerate?: boolean;
   className?: string;
 }
 
@@ -181,12 +189,14 @@ function Dropdown({
 
 function CommentMenu({
   isOwn,
+  canModerate,
   commentId,
   assetId,
   onEdit,
   onDelete,
 }: {
   isOwn: boolean;
+  canModerate?: boolean;
   commentId: string;
   assetId?: string;
   onEdit: () => void;
@@ -194,13 +204,14 @@ function CommentMenu({
 }) {
   const [open, setOpen] = React.useState(false);
 
-  // Only show menu for own comments — others only get emoji reactions
-  if (!isOwn) return null;
+  // Own comments, or any comment for a moderator. Everyone else only gets emoji reactions.
+  if (!isOwn && !canModerate) return null;
 
   return (
     <div className="relative">
       <button
         onClick={() => setOpen((p) => !p)}
+        aria-label="Comment actions"
         className="h-7 w-7 flex items-center justify-center rounded-full text-text-tertiary hover:text-text-secondary hover:bg-bg-tertiary transition-colors"
       >
         <MoreHorizontal className="h-4 w-4" />
@@ -211,13 +222,15 @@ function CommentMenu({
         align="right"
         className="w-44"
       >
-        <button
-          className="flex w-full items-center gap-2.5 px-3 py-2 text-[13px] text-text-secondary hover:bg-bg-tertiary transition-colors"
-          onClick={() => { onEdit(); setOpen(false) }}
-        >
-          <Pencil className="h-3.5 w-3.5" />
-          Edit
-        </button>
+        {isOwn && (
+          <button
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-[13px] text-text-secondary hover:bg-bg-tertiary transition-colors"
+            onClick={() => { onEdit(); setOpen(false) }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </button>
+        )}
         <button
           className="flex w-full items-center gap-2.5 px-3 py-2 text-[13px] text-text-secondary hover:bg-bg-tertiary transition-colors"
           onClick={() => {
@@ -228,7 +241,7 @@ function CommentMenu({
               url = new URL(window.location.href)
             }
             url.searchParams.set('commentId', commentId)
-            navigator.clipboard.writeText(url.toString())
+            void copyToClipboard(url.toString())
             setOpen(false)
           }}
         >
@@ -387,6 +400,7 @@ interface CommentItemProps {
   commentNumber?: number;
   depth?: number;
   currentUserId?: string;
+  canModerate?: boolean;
   replyingTo?: string | null;
   isFocused?: boolean;
   onResolve: (commentId: string) => Promise<void>;
@@ -405,6 +419,7 @@ function CommentItem({
   commentNumber,
   depth = 0,
   currentUserId,
+  canModerate,
   replyingTo,
   isFocused,
   onResolve,
@@ -605,7 +620,7 @@ function CommentItem({
                     } catch { /* silent */ }
                     finally { setSaving(false); }
                   }}
-                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent/90 disabled:opacity-50 transition-colors"
+                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground hover:bg-accent/90 disabled:opacity-50 transition-colors"
                 >
                   {saving ? 'Saving...' : 'Save'}
                 </button>
@@ -619,7 +634,7 @@ function CommentItem({
             </div>
           ) : (
             <p className="mt-1 text-[13px] text-text-secondary leading-relaxed break-words">
-              {comment.body}
+              <CommentBody body={comment.body} />
             </p>
           )}
 
@@ -686,6 +701,7 @@ function CommentItem({
               <div className="opacity-0 group-hover/comment:opacity-100 transition-opacity">
                 <CommentMenu
                   isOwn={isOwn}
+                  canModerate={canModerate}
                   commentId={comment.id}
                   assetId={comment.asset_id}
                   onEdit={() => { setEditing(true); setEditBody(comment.body); }}
@@ -750,6 +766,7 @@ function CommentItem({
                   comment={reply}
                   depth={depth + 1}
                   currentUserId={currentUserId}
+                  canModerate={canModerate}
                   replyingTo={replyingTo}
                   onResolve={onResolve}
                   onDelete={onDelete}
@@ -810,6 +827,7 @@ export function CommentPanel({
   exportVersionId,
   exportAsset,
   canExport = true,
+  canModerate = false,
   className,
 }: CommentPanelProps) {
   const focusedCommentId = useReviewStore((s) => s.focusedCommentId);
@@ -1366,6 +1384,7 @@ export function CommentPanel({
                 comment={comment}
                 commentNumber={index + 1}
                 currentUserId={currentUserId}
+                canModerate={canModerate}
                 replyingTo={replyingTo}
                 isFocused={focusedCommentId === comment.id}
                 onResolve={onResolve}

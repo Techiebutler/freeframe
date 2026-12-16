@@ -1,8 +1,26 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import uuid
 from datetime import datetime
 from typing import Optional, Literal
 from ..models.share import SharePermission, ShareVisibility
+
+
+# A link's password is kept twice: a bcrypt hash that guests are checked against,
+# and an encrypted copy so the settings panel can show it to the link's managers.
+# The copy grows with the password and has to fit share_links.password_encrypted
+# (String(512)), which holds about 319 bytes of password. The limit counts UTF-8
+# bytes, not characters, since that is what the column fills up with.
+SHARE_PASSWORD_MAX_BYTES = 128
+# Verifying only reads the hash, and links made before the limit can hold longer
+# passwords, so verify gets a looser bound that still refuses absurd bodies.
+SHARE_VERIFY_PASSWORD_MAX_BYTES = 1024
+
+
+def _bounded_password(value: Optional[str], limit: int) -> Optional[str]:
+    # The message must not quote the value: it is returned in the 422 body.
+    if value is not None and len(value.encode("utf-8")) > limit:
+        raise ValueError(f"Password must be at most {limit} bytes")
+    return value
 
 
 class ShareLinkAppearance(BaseModel):
@@ -17,6 +35,48 @@ class ShareLinkAppearance(BaseModel):
     show_card_info: bool = True
 
 
+class ShareLinkDefaultsAppearance(BaseModel):
+    """The part of a link's appearance an instance can preset (#704).
+
+    Everything a link's Appearance holds except the accent colour: a colour
+    stamped into every new link would override each project's own branding
+    colour, and the instance branding colour already covers "the same colour
+    everywhere", since a link without an accent of its own falls back to it.
+    """
+    layout: Literal["grid", "list"] = "grid"
+    theme: Literal["dark", "light"] = "dark"
+    open_in_viewer: bool = True
+    sort_by: Literal["name", "created_at", "file_size"] = "created_at"
+    card_size: Literal["s", "m", "l"] = "m"
+    aspect_ratio: Literal["landscape", "square", "portrait"] = "landscape"
+    thumbnail_scale: Literal["fit", "fill"] = "fill"
+    show_card_info: bool = True
+
+
+# The longest expiry a default can ask for, ten years: past that a number of
+# days is almost certainly a typo, and "no expiry" is its own choice.
+SHARE_DEFAULT_MAX_EXPIRY_DAYS = 3650
+
+
+class ShareLinkDefaults(BaseModel):
+    """What the create dialog starts a new share link on (#704).
+
+    Every field defaults to the built-in value a link started on before
+    defaults existed (see ShareLinkCreate), so an instance that never sets them
+    behaves exactly as before. They are copied into a link when it is created;
+    changing them later leaves existing links alone. A password is never a
+    default, and neither is the watermark while the switch has no effect
+    (#705).
+    """
+    permission: SharePermission = SharePermission.comment
+    allow_download: bool = False
+    # Days after the link is created; null means no expiry.
+    expires_in_days: Optional[int] = Field(
+        default=None, ge=1, le=SHARE_DEFAULT_MAX_EXPIRY_DAYS
+    )
+    appearance: ShareLinkDefaultsAppearance = ShareLinkDefaultsAppearance()
+
+
 class ShareLinkCreate(BaseModel):
     # Commenting is the core loop of a review link: a viewer who cannot comment
     # needs a deliberately read-only link, which is the niche case rather than the
@@ -29,17 +89,22 @@ class ShareLinkCreate(BaseModel):
     expires_at: Optional[datetime] = None
     password: Optional[str] = None
     allow_download: bool = False
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=255)
     description: Optional[str] = None
     show_versions: bool = True
     show_watermark: bool = False
     appearance: ShareLinkAppearance = ShareLinkAppearance()
 
+    @field_validator("password")
+    @classmethod
+    def _password_size(cls, v: Optional[str]) -> Optional[str]:
+        return _bounded_password(v, SHARE_PASSWORD_MAX_BYTES)
+
 
 class MultiShareCreate(BaseModel):
     asset_ids: list[uuid.UUID] = []
     folder_ids: list[uuid.UUID] = []
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=255)
     # Same default as ShareLinkCreate; see the note there. (#266)
     permission: SharePermission = SharePermission.comment
     visibility: str = "public"
@@ -50,6 +115,11 @@ class MultiShareCreate(BaseModel):
     show_watermark: bool = False
     appearance: ShareLinkAppearance = ShareLinkAppearance()
 
+    @field_validator("password")
+    @classmethod
+    def _password_size(cls, v: Optional[str]) -> Optional[str]:
+        return _bounded_password(v, SHARE_PASSWORD_MAX_BYTES)
+
 
 class ShareLinkResponse(BaseModel):
     id: uuid.UUID
@@ -57,6 +127,7 @@ class ShareLinkResponse(BaseModel):
     folder_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
     token: str
+    short_code: Optional[str] = None
     title: str
     description: Optional[str] = None
     is_enabled: bool
@@ -69,8 +140,18 @@ class ShareLinkResponse(BaseModel):
     expires_at: Optional[datetime] = None
     created_at: datetime
     has_password: bool = False
-    password_value: Optional[str] = None  # Decrypted password for admin display only
+    # The link's password, set only for callers who manage the link (editor or
+    # owner); everyone else gets None and reads has_password.
+    password_value: Optional[str] = None
     model_config = {"from_attributes": True}
+
+
+class ShareBranding(BaseModel):
+    """The project's branding, as a share page shows it. A null field means
+    the page falls back to the instance's own (logo, accent) or shows none."""
+    logo_url: Optional[str] = None  # loadable link: the cover or the uploaded logo
+    primary_color: Optional[str] = None
+    custom_footer: Optional[str] = None
 
 
 class ShareLinkValidateResponse(BaseModel):
@@ -95,7 +176,7 @@ class ShareLinkValidateResponse(BaseModel):
     viewer_avatar_url: Optional[str] = None  # Logged-in user's picture, already signed
     viewer_avatar_color: Optional[str] = None  # Logged-in user's circle colour
     asset: Optional[dict] = None  # Full asset details for asset shares
-    branding: Optional[dict] = None  # Project branding info
+    branding: Optional[ShareBranding] = None  # Set on every full response, for every link type
     share_session: Optional[str] = None  # Session token for password-protected links
 
 
@@ -109,9 +190,14 @@ class ShareVerifyRequest(BaseModel):
     password: str
     log_open: bool = False
 
+    @field_validator("password")
+    @classmethod
+    def _password_size(cls, v: str) -> str:
+        return _bounded_password(v, SHARE_VERIFY_PASSWORD_MAX_BYTES)
+
 
 class ShareLinkUpdate(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=255)
     description: Optional[str] = None
     permission: Optional[SharePermission] = None
     visibility: Optional[str] = None
@@ -123,10 +209,16 @@ class ShareLinkUpdate(BaseModel):
     expires_at: Optional[datetime] = None
     allow_download: Optional[bool] = None
 
+    @field_validator("password")
+    @classmethod
+    def _password_size(cls, v: Optional[str]) -> Optional[str]:
+        return _bounded_password(v, SHARE_PASSWORD_MAX_BYTES)
+
 
 class ShareLinkListItem(BaseModel):
     id: uuid.UUID
     token: str
+    short_code: Optional[str] = None
     title: str
     description: Optional[str] = None
     is_enabled: bool
@@ -136,6 +228,13 @@ class ShareLinkListItem(BaseModel):
     view_count: int = 0
     last_viewed_at: Optional[datetime] = None
     created_at: datetime
+    expires_at: Optional[datetime] = None
+    # True once expires_at has passed: the share page no longer opens the link.
+    is_expired: bool = False
+    # Set only when the list is asked about one asset (`?asset_id=`): "direct" when the
+    # link is that asset or lists it, "indirect" when it shows it through a folder or the
+    # whole project, None when it does not show it.
+    contains_asset: Optional[Literal["direct", "indirect"]] = None
     model_config = {"from_attributes": True}
 
 
@@ -160,6 +259,9 @@ class FolderShareAssetItem(BaseModel):
     thumbnail_url: Optional[str] = None
     file_size: Optional[int] = None
     duration_seconds: Optional[float] = None
+    # Only for a file that is not media: its extension without the dot, lower
+    # case ("zip"), for the icon. The rest of the file's name is not sent.
+    file_extension: Optional[str] = None
     comment_count: int = 0
     version_count: int = 1
     created_by_name: Optional[str] = None
@@ -187,21 +289,9 @@ class ShareAssetVersionItem(BaseModel):
     version_number: int
     processing_status: str
     created_at: datetime
+    # The version the link opens with: the one set as current, else the newest.
+    is_current: bool = False
     model_config = {"from_attributes": True}
-
-
-class SharePreviewResponse(BaseModel):
-    """The only share data link crawlers may see (GET /share/{token}/preview).
-
-    Returned ONLY for links that pass the strict preview gate
-    (`_validate_share_link_for_preview`), so every field here is publishable:
-    no requires_password/requires_auth markers and no thumbnail/s3 keys —
-    just the card text and whether the image endpoint will serve a real
-    thumbnail (`has_image`; otherwise it streams the static fallback logo).
-    """
-    title: str
-    description: Optional[str] = None
-    has_image: bool = False
 
 
 class DirectShareCreate(BaseModel):

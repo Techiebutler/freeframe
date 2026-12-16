@@ -13,6 +13,9 @@ DEFAULT_S3_ENDPOINT = "http://minio:9000"
 # token rather than at startup.
 JWT_ALGORITHMS = ("HS256", "HS384", "HS512")
 
+# Storage classes whose objects cannot be read until they are restored.
+ARCHIVE_STORAGE_CLASSES = ("GLACIER", "DEEP_ARCHIVE")
+
 
 def _is_aws_endpoint(url: str) -> bool:
     """True if `url`'s host is an AWS S3 endpoint (an ``*.amazonaws.com`` host)."""
@@ -50,6 +53,11 @@ class Settings(BaseSettings):
     s3_secret_key: str = "minioadmin"
     s3_region: str = "us-east-1"
     s3_public_endpoint: str | None = None  # External URL for presigned URLs (e.g. http://localhost:9000 when S3_ENDPOINT is http://minio:9000)
+    # Storage class for media: uploaded originals and every transcoder output.
+    # Sent when the object is created (CreateMultipartUpload for an original),
+    # never by the browser. Unset sends no class, so the bucket default applies;
+    # MinIO and Silo refuse everything but STANDARD and REDUCED_REDUNDANCY.
+    s3_storage_class: str | None = None
     jwt_secret: str
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
@@ -88,11 +96,17 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 0
 
     # Reaper: uploads stuck in `uploading`/`failed` longer than this are reclaimed. Hours.
+    # A `failed` version whose master is still in storage (a transcode that failed)
+    # is kept.
     # A version claimed as `processing` whose transcode never ran is re-dispatched
     # after this long. It must stay comfortably above the transcoder's own 4-hour
     # ceiling, or a legitimately slow encode gets a second worker on top of it.
     # 0 disables the sweep.
     stuck_processing_timeout_hours: int = 6
+    # How many times the stuck-processing sweep will re-dispatch one version.
+    # Once the cap is reached the version is marked failed, because nothing
+    # re-queues a failed version. 0 disables the cap (the previous behaviour).
+    stuck_processing_max_requeues: int = 3
     stale_upload_timeout_hours: int = 24
 
     # Retention GC: rows soft-deleted (deleted_at) longer than this are hard-deleted and their
@@ -125,7 +139,17 @@ class Settings(BaseSettings):
     # services/branding_service.resolve_org_name). Set it to pin a fixed
     # display name regardless of branding.
     mail_from_name: str = ""
-    
+
+    # Outgoing webhook (tasks/webhook_tasks.py). Unset WEBHOOK_URL = off. Set by
+    # whoever controls the instance's environment, never by a user, so it is not
+    # a request-forgery primitive for an ordinary account.
+    webhook_url: str = ""
+    # HMAC-SHA256 key for the X-FreeFrame-Signature header. Blank sends no
+    # signature header.
+    webhook_secret: str = ""
+    # Comma-separated event names to send; see tasks.webhook_tasks.WEBHOOK_EVENT_NAMES.
+    webhook_events: str = "transcode_complete,transcode_failed"
+
     # AWS SES settings
     aws_mail_access_key_id: str | None = None
     aws_mail_secret_access_key: str | None = None
@@ -137,6 +161,27 @@ class Settings(BaseSettings):
     smtp_user: str | None = None
     smtp_password: str | None = None
     smtp_use_tls: bool = True
+
+    @field_validator("s3_storage_class")
+    @classmethod
+    def _check_s3_storage_class(cls, value: str | None) -> str | None:
+        """Normalise S3_STORAGE_CLASS, and refuse a class FreeFrame cannot read.
+
+        Only the archive classes are refused: every object is streamed or
+        downloaded directly, and these need a restore before any read. Anything
+        else is passed through, because providers name their own tiers.
+        """
+        value = (value or "").strip().upper()
+        if not value:
+            return None
+        if value in ARCHIVE_STORAGE_CLASSES:
+            raise ValueError(
+                f"S3_STORAGE_CLASS={value} is an archive class. FreeFrame reads "
+                f"media directly, and objects in {value} need a restore before "
+                f"they can be read. Leave it unset or pick a class that can be "
+                f"read immediately."
+            )
+        return value
 
     @field_validator("jwt_secret")
     @classmethod

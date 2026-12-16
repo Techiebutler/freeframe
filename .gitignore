@@ -68,6 +68,8 @@ db.sqlite3-journal
 
 # Flask stuff:
 instance/
+# ...but not the web app's Settings > Instance routes.
+!apps/web/app/**/instance/
 .webassets-cache
 
 # Scrapy stuff:
@@ -222,6 +224,15 @@ skills-lock.json
 # Internal dev planning docs
 docs/superpowers/
 CLAUDE.md
+
+# Playwright end-to-end suite (e2e/): installs, outputs, and the accounts and
+# sessions it caches, which hold passwords and tokens.
+e2e/node_modules
+e2e/test-results
+e2e/playwright-report
+e2e/.accounts.json
+e2e/.auth/
+e2e/.live-files/
 
 .DS_Store
 .worktrees/

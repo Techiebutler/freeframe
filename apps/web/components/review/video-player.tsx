@@ -19,6 +19,7 @@ import { renderedMediaBox } from "@/lib/media-frame";
 import { api } from "@/lib/api";
 import { useReviewStore, type TimeFormat } from "@/stores/review-store";
 import { useVideoPlayer } from "@/hooks/use-video-player";
+import { useShuttle } from "@/hooks/use-shuttle";
 import { useMediaQuery, MEDIA_SM } from "@/hooks/use-media-query";
 import { useReview } from "./review-provider";
 import { ProgressBar } from "./progress-bar";
@@ -37,6 +38,19 @@ interface VideoPlayerProps {
   className?: string;
   /** Pre-fetched stream URL (for share mode — skips authenticated API call) */
   initialStreamUrl?: string | null;
+  /**
+   * Extra controls for the transport bar, left of the quality selector: the
+   * review page puts the Thumbnail menu here (#703), next to the playhead it
+   * reads. Hidden in fullscreen, where a menu that portals to the document
+   * body would open behind the fullscreen element.
+   */
+  transportExtra?: (opts: { compact: boolean }) => React.ReactNode;
+  /**
+   * The picture shown before playback starts: the version's thumbnail, chosen
+   * or automatic (#703). Without it the browser shows the first frame, which
+   * is often black or a slate.
+   */
+  poster?: string | null;
 }
 
 // ─── Video frame constraint ──────────────────────────────────────────────────
@@ -53,7 +67,7 @@ export function VideoFrameConstraint({
   videoRef,
   children,
 }: {
-  videoRef: React.RefObject<HTMLVideoElement>;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
   children: React.ReactNode;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -130,14 +144,23 @@ export function VideoPlayer({
   overlay,
   className,
   initialStreamUrl,
+  transportExtra,
+  poster,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [loop, setLoop] = useState(false);
 
-  const { isDrawingMode, timeFormat, setTimeFormat, setPlayheadTime, currentVersion } =
-    useReviewStore();
-  const { registerPauseHandler } = useReview();
+  const {
+    isDrawingMode,
+    timeFormat,
+    setTimeFormat,
+    setPlayheadTime,
+    setActiveAnnotation,
+    seekTarget,
+    currentVersion,
+  } = useReviewStore();
+  const { registerPauseHandler, registerTogglePlayHandler } = useReview();
   const [timeFormatOpen, setTimeFormatOpen] = useState(false);
   // The media's own width/height ratio, used to size the stage on a portrait
   // phone. 16/9 until `loadedmetadata` lands, so nothing jumps in the common
@@ -267,15 +290,53 @@ export function VideoPlayer({
     isLoading,
     isFullscreen,
     error,
-    pause,
-    togglePlay,
     seek,
-    setPlaybackRate,
     setQuality,
     setVolume,
     toggleMute,
     toggleFullscreen,
   } = player;
+
+  // The poster is for a first look only. A <video> keeps showing it until it
+  // plays or seeks, not until it loads, so a reviewer who comments, draws or
+  // takes "Use current frame" before playing would see the thumbnail while
+  // the timecode says 00:00 and the work lands on the frame actually there.
+  // The first interaction anywhere on the page (a click, a key, focus moving
+  // to the comment box) or turning on drawing mode drops it; a seek to where
+  // the playhead is then paints the real frame.
+  const [posterTouched, setPosterTouched] = useState(false);
+  if (poster && isDrawingMode && !posterTouched) setPosterTouched(true);
+  const showPoster = !!poster && !posterTouched;
+  useEffect(() => {
+    if (!showPoster) return;
+    const touch = () => setPosterTouched(true);
+    const events = ["pointerdown", "keydown", "focusin"] as const;
+    for (const e of events) document.addEventListener(e, touch, true);
+    return () => {
+      for (const e of events) document.removeEventListener(e, touch, true);
+    };
+  }, [showPoster]);
+  useEffect(() => {
+    if (!posterTouched) return;
+    const video = videoRef.current;
+    // Without a seek the browser keeps the poster up even once the attribute
+    // is gone. HAVE_METADATA is enough for a seek.
+    if (video && video.readyState >= 1) video.currentTime = video.currentTime;
+  }, [posterTouched, videoRef]);
+
+  // J/K/L shuttle. Its togglePlay and pause also stop reverse playback, so
+  // every play control goes through it rather than the player's own.
+  const {
+    reverseRate,
+    shuttleForward,
+    shuttleReverse,
+    togglePlay,
+    pause,
+    setPlaybackRate,
+    cycleReverseRate,
+  } = useShuttle(player);
+  const playing = isPlaying || reverseRate > 0;
+  const speedLabel = reverseRate ? `-${reverseRate}x` : `${playbackRate}x`;
 
   const currentQualityLabel = qualityLevels.find((level) => level.index === currentQuality)?.label;
   const autoQualityLabel = currentQualityLabel ? "Auto (" + currentQualityLabel + ")" : "Auto";
@@ -308,6 +369,21 @@ export function VideoPlayer({
     registerPauseHandler(pause);
   }, [registerPauseHandler, pause]);
 
+  // A seek that pauses (clicking a comment) lands and holds; the player pauses
+  // the element, but reverse keeps it paused anyway and would walk on from
+  // the comment's time.
+  // Once per seek, by its id, so it never pauses playback that started after.
+  const handledSeekRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!seekTarget?.pause || handledSeekRef.current === seekTarget.id) return;
+    handledSeekRef.current = seekTarget.id;
+    pause();
+  }, [seekTarget, pause]);
+
+  // And the toggle, for the mobile comment sheet's play/pause button, so it
+  // gets the same first-tap retry and pause disarm as this player's own.
+  useEffect(() => registerTogglePlayHandler(togglePlay), [registerTogglePlayHandler, togglePlay]);
+
   // Sync video currentTime to review store so comment input shows same timecode
   const lastSyncRef = useRef(0);
   useEffect(() => {
@@ -319,6 +395,14 @@ export function VideoPlayer({
   }, [currentTime, setPlayheadTime]);
 
   // Keyboard shortcuts
+  //
+  // The arrow keys read the time through a ref, not from the effect's scope:
+  // the display now updates once per presented frame, and `currentTime` in
+  // the dependency list rebound the window listener on every one of them.
+  const currentTimeRef = useRef(currentTime);
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
@@ -328,6 +412,14 @@ export function VideoPlayer({
       ) {
         return;
       }
+      // Keys pressed in an open menu or dialog are theirs: Right and Left open
+      // and close a submenu, Space picks an item, letters jump to one.
+      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return;
+
+      // Shuttle keys: each press of J or L is one step faster in that
+      // direction, so a held key's auto-repeat is ignored, and so is a
+      // browser or app shortcut such as Cmd+K or Ctrl+L.
+      const shuttleKey = !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey;
 
       switch (e.code) {
         case "Space":
@@ -336,27 +428,32 @@ export function VideoPlayer({
           break;
         case "ArrowLeft":
           e.preventDefault();
-          seek(currentTime - 5);
+          seek(currentTimeRef.current - 5);
           break;
         case "ArrowRight":
           e.preventDefault();
-          seek(currentTime + 5);
+          seek(currentTimeRef.current + 5);
           break;
         case "KeyJ":
-          seek(currentTime - 10);
+          if (shuttleKey) {
+            shuttleReverse();
+            // As forward playback does, so a comment's drawing doesn't sit
+            // over frames it wasn't drawn on.
+            setActiveAnnotation(null);
+          }
           break;
         case "KeyK":
-          togglePlay();
+          if (shuttleKey) togglePlay();
           break;
         case "KeyL":
-          seek(currentTime + 10);
+          if (shuttleKey) shuttleForward();
           break;
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [togglePlay, seek, currentTime, isDrawingMode]);
+  }, [togglePlay, shuttleForward, shuttleReverse, setActiveAnnotation, seek, isDrawingMode]);
 
   const handleContainerClick = useCallback(() => {
     if (swallowStageClickRef.current) {
@@ -374,13 +471,18 @@ export function VideoPlayer({
     }
   }, [toggleFullscreen]);
 
+  // In reverse the button shows, and so steps, the reverse speed.
   const handleSpeedCycle = useCallback(() => {
+    if (reverseRate) {
+      cycleReverseRate();
+      return;
+    }
     const idx = SPEED_OPTIONS.indexOf(
       playbackRate as (typeof SPEED_OPTIONS)[number],
     );
     const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
     setPlaybackRate(next);
-  }, [playbackRate, setPlaybackRate]);
+  }, [reverseRate, cycleReverseRate, playbackRate, setPlaybackRate]);
 
   return (
     <div
@@ -446,6 +548,7 @@ export function VideoPlayer({
           )}
           playsInline
           preload="metadata"
+          poster={showPoster ? poster : undefined}
         />
 
         {/* Loading spinner */}
@@ -498,9 +601,9 @@ export function VideoPlayer({
           <button
             onClick={togglePlay}
             className={cn("flex items-center justify-center rounded text-text-primary hover:bg-bg-hover transition-colors", compact ? "h-11 w-11" : "h-7 w-7")}
-            aria-label={isPlaying ? "Pause" : "Play"}
+            aria-label={playing ? "Pause" : "Play"}
           >
-            {isPlaying ? (
+            {playing ? (
               <Pause className="h-4 w-4" />
             ) : (
               <Play className="h-4 w-4" />
@@ -527,7 +630,7 @@ export function VideoPlayer({
               className="flex h-7 items-center justify-center rounded px-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors tabular-nums"
               aria-label="Playback speed"
             >
-              {playbackRate}x
+              {speedLabel}
             </button>
   
             <button
@@ -604,8 +707,9 @@ export function VideoPlayer({
           )}
         </div>
 
-        {/* Right: Quality, Fullscreen */}
+        {/* Right: extra controls, Quality, Fullscreen */}
         <div className="flex items-center gap-2">
+          {transportExtra && !isFullscreen && transportExtra({ compact })}
           {compact && (
             <div className="relative" ref={overflowRef}>
               <button
@@ -653,7 +757,7 @@ export function VideoPlayer({
                         className="flex h-11 w-full items-center justify-between px-3 text-[13px] text-text-secondary hover:bg-bg-hover transition-colors"
                       >
                         Speed
-                        <span className="tabular-nums text-text-tertiary">{playbackRate}x</span>
+                        <span className="tabular-nums text-text-tertiary">{speedLabel}</span>
                       </button>
                       <button
                         onClick={() => { toggleMute(); setOverflowOpen(false); }}

@@ -29,22 +29,20 @@ RUN if [ "$ENABLE_HWACCEL" = "true" ]; then \
 
 RUN apt-get update && apt-get install -y \
     ffmpeg \
-    imagemagick \
-    fonts-dejavu-core \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install API dependencies
+# Install API dependencies. gunicorn is in requirements.txt, so it is pinned and
+# Dependabot sees it; this image must not install it again.
 COPY apps/api/requirements.txt /workspace/apps/api/requirements.txt
 RUN pip install --no-cache-dir -r /workspace/apps/api/requirements.txt
-RUN pip install --no-cache-dir gunicorn
 
 # Copy transcoder package and API
 COPY packages/transcoder /workspace/packages/transcoder
 COPY apps/api /workspace/apps/api
 
 # Create non-root user
-RUN adduser --disabled-password --no-create-home appuser
+RUN adduser --disabled-password appuser
 
 WORKDIR /workspace
 
@@ -62,4 +60,5 @@ CMD ["gunicorn", "apps.api.main:app", \
      "-k", "uvicorn.workers.UvicornWorker", \
      "--bind", "0.0.0.0:8000", \
      "--timeout", "120", \
-     "--graceful-timeout", "30"]
+     "--graceful-timeout", "30", \
+     "--access-logfile", "-"]

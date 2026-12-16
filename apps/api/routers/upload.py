@@ -1,8 +1,12 @@
 import logging
 import math
 import os
+import ssl
 import time
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError, ClientError, HTTPClientError, SSLError,
+    ConnectionError as BotoConnectionError,
+)
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 import uuid
@@ -20,16 +24,20 @@ from ..services.s3_service import (
     list_upload_parts, head_object_size, UPLOAD_GONE_CODES,
     MultipartUploadGone, MultipartListingUnsupported,
 )
-from ..services.permissions import get_project_member, require_project_role
+from ..services.permissions import (
+    asset_project_is_live, get_project_member, require_asset_project_live, require_project_role,
+)
 from ..models.project import ProjectRole
 from ..schemas.upload import (
     InitiateUploadRequest, InitiateUploadResponse,
     PresignPartRequest, PresignPartResponse,
     CompleteUploadRequest, CompleteUploadResponse, AbortUploadRequest,
     ResumeUploadResponse,
-    ALLOWED_MIME_TYPES, CHUNK_SIZE_BYTES, _format_bytes, mime_to_asset_type,
+    CHUNK_SIZE_BYTES, NON_MEDIA_CONTENT_TYPE, _format_bytes,
+    file_type_for, is_media_mime, mime_to_asset_type, non_media_mime, normalize_mime,
+    version_type_error,
 )
-from ..services.storage import choose_part_size, upload_guard_error
+from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
 from ..services.versions import next_version_number
 
 logger = logging.getLogger(__name__)
@@ -47,9 +55,15 @@ def initiate_upload(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Validate mime type
-    if body.mime_type not in ALLOWED_MIME_TYPES:
+    # Validate mime type. A type that is not media is accepted only where the
+    # instance allows files that are not media, and never reaches the transcoder.
+    # Every check below and the stored value read the normalized type, so
+    # `Video/MP4` and `video/mp4; codecs=avc1` are the `video/mp4` they mean.
+    declared = normalize_mime(body.mime_type)
+    media = is_media_mime(declared)
+    if not media and not get_allow_non_media_uploads(db):
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {body.mime_type}")
+    mime_type = declared if media else non_media_mime(declared)
     guard_error = upload_guard_error(db, body.file_size_bytes)
     if guard_error:
         raise HTTPException(status_code=400, detail=guard_error)
@@ -70,6 +84,9 @@ def initiate_upload(
             raise HTTPException(status_code=404, detail="Asset not found")
         if asset.project_id != body.project_id:
             raise HTTPException(status_code=400, detail="Asset does not belong to the specified project")
+        type_error = version_type_error(asset.asset_type, declared)
+        if type_error:
+            raise HTTPException(status_code=400, detail=type_error)
     else:
         # Validate the target folder for a new asset: it must exist, belong to this project, and not
         # be soft-deleted -- otherwise a live asset could be placed under a trashed folder and later
@@ -84,7 +101,7 @@ def initiate_upload(
             if not folder:
                 raise HTTPException(status_code=404, detail="Folder not found")
 
-        asset_type = mime_to_asset_type(body.mime_type)
+        asset_type = mime_to_asset_type(declared)
         asset = Asset(
             project_id=body.project_id,
             name=body.asset_name,
@@ -110,8 +127,16 @@ def initiate_upload(
     ext = os.path.splitext(body.original_filename)[1].lower()
     s3_key = f"raw/{body.project_id}/{asset.id}/{version.id}/original{ext}"
 
-    # Initiate S3 multipart upload
-    upload_id = create_multipart_upload(s3_key, body.mime_type)
+    # Initiate S3 multipart upload. A file that is not media is stored under a
+    # fixed Content-Type, never the declared one: see NON_MEDIA_CONTENT_TYPE.
+    try:
+        upload_id = create_multipart_upload(s3_key, mime_type if media else NON_MEDIA_CONTENT_TYPE)
+    except Exception as exc:  # noqa: BLE001 - classified by storage_initiate_error
+        err = storage_initiate_error(exc)
+        if err is None:
+            raise
+        db.rollback()
+        raise err from exc
 
     # Record which S3 upload backs this version. Without it nothing server-side can
     # map a version to its multipart upload, so the reaper has to sweep the whole
@@ -125,17 +150,16 @@ def initiate_upload(
     version.chunk_size_bytes = part_size
 
     # Create MediaFile record
-    file_type_map = {AssetType.image: FileType.image, AssetType.audio: FileType.audio, AssetType.video: FileType.video, AssetType.image_carousel: FileType.image}
     media_file = MediaFile(
         version_id=version.id,
-        file_type=file_type_map.get(asset.asset_type, FileType.video),
+        file_type=file_type_for(asset.asset_type),
         original_filename=body.original_filename,
-        mime_type=body.mime_type,
+        mime_type=mime_type,
         file_size_bytes=body.file_size_bytes,
         s3_key_raw=s3_key,
     )
     db.add(media_file)
-    db.commit()
+    commit_initiated_upload(db, s3_key, upload_id)
 
     return InitiateUploadResponse(
         upload_id=upload_id,
@@ -144,6 +168,15 @@ def initiate_upload(
         version_id=version.id,
         chunk_size_bytes=part_size,
     )
+
+
+def _require_upload_project_live(db: Session, version: AssetVersion) -> None:
+    """404 "Project not found" once the upload's project is deleted, so no more
+    bytes go into it and nothing in it is transcoded. Abort is left open: it is what
+    the client's Cancel sends, and it disposes of the upload's bytes now instead of
+    leaving them to the reaper. Abort never promotes an upload into a deleted
+    project either: it records it failed even when the object is assembled."""
+    require_asset_project_live(db, version.asset_id)
 
 
 @router.post("/presign-part", response_model=PresignPartResponse)
@@ -176,6 +209,7 @@ def presign_part(
     # already in flight across the upgrade.
     if version.upload_id is not None and version.upload_id != body.upload_id:
         raise HTTPException(status_code=403, detail="Not authorized for this upload")
+    _require_upload_project_live(db, version)
 
     url = presign_upload_part(body.s3_key, body.upload_id, body.part_number)
 
@@ -187,16 +221,174 @@ def presign_part(
     return PresignPartResponse(presigned_url=url, part_number=body.part_number)
 
 
+# Codes S3 and its clones use for "try again shortly", throttling included. Some
+# stores answer them with a 4xx, so the code is checked as well as the status.
+_TRANSIENT_STORAGE_CODES = frozenset({
+    "SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout",
+    "Throttling", "ThrottlingException", "TooManyRequests", "RequestThrottled",
+})
+
+
+# What a TLS failure says when the TLS setup itself is wrong: a certificate that
+# does not validate, a protocol version the two ends do not share, or TLS spoken
+# to a port that does not speak it. Matched lowercase against the whole error
+# chain. Anything else -- the peer closing the connection or resetting it during
+# the handshake, which a TCP proxy in front of restarting storage does -- is an
+# outage like any dropped connection.
+_TLS_CONFIG_MARKERS = (
+    "certificate",
+    "wrong version number",
+    "unsupported protocol",
+    "protocol version",
+    "no protocols available",
+    "unknown ca",
+    "hostname",
+)
+
+
+def _tls_misconfigured(exc: BaseException) -> bool:
+    """Whether an SSLError is a configuration fault that waiting will not fix.
+
+    botocore raises its SSLError around urllib3's, around the `ssl` module's, so
+    the whole chain is read: the wrapped error, causes and contexts, and their
+    text. The endpoint URL botocore puts in its message is left out, so a host
+    that happens to be called "certificates" decides nothing.
+    """
+    texts: list[str] = []
+    urls: list[str] = []
+    stack: list[object] = [exc]
+    seen: set[int] = set()
+    while stack:
+        e = stack.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        if isinstance(e, ssl.SSLCertVerificationError):
+            return True
+        texts.append(str(e))
+        if not isinstance(e, BaseException):
+            continue
+        kwargs = getattr(e, "kwargs", None)
+        if isinstance(kwargs, dict):
+            stack.append(kwargs.get("error"))
+            if isinstance(kwargs.get("endpoint_url"), str):
+                urls.append(kwargs["endpoint_url"])
+        stack.extend([e.__cause__, e.__context__])
+        stack.extend(a for a in e.args if isinstance(a, BaseException))
+    text = " ".join(texts)
+    for url in urls:
+        text = text.replace(url, " ")
+    return any(marker in text.lower() for marker in _TLS_CONFIG_MARKERS)
+
+
+def storage_initiate_error(exc: Exception) -> HTTPException | None:
+    """The coded answer for a storage failure while an upload is being started.
+
+    503 `storage_unavailable` (with `Retry-After`) when waiting could help: storage
+    could not be reached, timed out, cut a TLS handshake short, or is shedding load
+    or throttling (a 429, or a throttling code on any status). 500 `storage_error`
+    when it answered and refused (a 4xx, or a 501 for a call it does not
+    implement), or its TLS setup is wrong (a certificate that does not validate, a
+    protocol version mismatch): waiting will not fix either, and the admin has to.
+    None for everything else, which the caller re-raises: a bad argument or a bug
+    is not a storage outage and must stay loud.
+
+    The web queue keys off `code` to decide between backing off and giving up.
+    """
+    transient = False
+    if isinstance(exc, SSLError):
+        # botocore files SSLError under ConnectionError, so this has to come first.
+        transient = not _tls_misconfigured(exc)
+    elif isinstance(exc, (BotoConnectionError, HTTPClientError)):
+        transient = True
+    elif isinstance(exc, ClientError):
+        status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        code = exc.response.get("Error", {}).get("Code")
+        # 429 is throttling whatever the code says. 501 is the store saying it
+        # does not implement the call: a 5xx, but no wait will change it.
+        transient = (
+            (isinstance(status_code, int) and (status_code == 429 or (status_code >= 500 and status_code != 501)))
+            or code in _TRANSIENT_STORAGE_CODES
+        )
+    else:
+        return None
+
+    # Handled here, so nothing else will record why storage failed.
+    logger.warning("Storage failed while starting an upload: %r", exc)
+    if transient:
+        return HTTPException(
+            status_code=503,
+            detail={
+                "code": "storage_unavailable",
+                "message": "Could not reach storage to start this upload. Please retry.",
+                "retry_after": 5,
+            },
+            headers={"Retry-After": "5"},
+        )
+    return HTTPException(
+        status_code=500,
+        detail={
+            "code": "storage_error",
+            "message": "Storage refused the upload. Ask your admin to check the storage settings.",
+        },
+    )
+
+
+def commit_initiated_upload(db: Session, s3_key: str, upload_id: str) -> None:
+    """Commit the version an initiate route just started a multipart upload for.
+
+    CreateMultipartUpload has already succeeded by the time this runs, so a
+    commit that fails would otherwise leave that upload in the bucket with no row
+    naming it, and the client's retries add one more each time (#637: seven for
+    one file on R2). Abort it before failing the request. Best-effort: an abort
+    that fails is logged and the original error is what the caller gets, and the
+    stale-upload reaper's bucket sweep is the backstop for what is left.
+
+    The rollback comes first. Until it runs, PostgreSQL holds the failed
+    transaction open, along with the key-share locks its inserts took on the
+    rows they reference, and the abort is a storage call that can take as long
+    as its retries do. A rollback that fails too (the connection is gone) is
+    logged and does not replace the commit's error either.
+    """
+    try:
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception as rollback_exc:  # noqa: BLE001 - must not mask the commit's error
+            logger.warning(
+                "could not roll back after the version for %s failed to save: %r",
+                s3_key, rollback_exc,
+            )
+        try:
+            abort_multipart_upload(s3_key, upload_id)
+        except Exception as abort_exc:  # noqa: BLE001 - must not mask the commit's error
+            logger.warning(
+                "could not abort multipart upload for %s after its version failed to "
+                "save: %r", s3_key, abort_exc,
+            )
+        raise
+
+
 def _storage_unreachable(what: str = "check") -> HTTPException:
     """The answer to "could not find out" on every path that has to give one.
 
     Never 409. A conflict says the request can never succeed, and this client
     treats it as final -- it marks the upload failed and fires /upload/abort -- so
     answering a storage hiccup that way destroys a version that may be complete.
+
+    Coded the way `storage_initiate_error` codes its 503, so the web queue reads
+    a `/parts` that cannot reach storage as a storage hold ("Waiting for
+    storage") rather than as the user's connection. `message` is the sentence
+    the string detail used to be, which is what a client shows.
     """
     return HTTPException(
         status_code=503,
-        detail=f"Could not reach storage to {what} this upload. Please retry.",
+        detail={
+            "code": "storage_unavailable",
+            "message": f"Could not reach storage to {what} this upload. Please retry.",
+            "retry_after": 5,
+        },
         headers={"Retry-After": "5"},
     )
 
@@ -213,8 +405,8 @@ def _already_assembled(s3_key: str, expected_bytes: int, version_id) -> bool | N
     user-visible with a False -- marks a version failed and hands it to the reaper,
     or tells a client its upload is not there -- and a failed lookup is not
     evidence of absence. Collapsing the two loses finished uploads: a HeadObject
-    that times out during an abort would write off a fully transferred master,
-    which the reaper then deletes a day later.
+    that times out during an abort would write off a fully transferred master as
+    `failed`, and nothing ever transcodes a failed version.
     """
     try:
         return head_object_size(s3_key) == expected_bytes
@@ -256,9 +448,9 @@ def _held_part_numbers(stored: list[dict], chunk_size: int, total_bytes: int) ->
 
     Size, not ETag. ETag-as-MD5 holds on S3, MinIO and Garage, but it is a
     convention rather than a guarantee: bucket-level default encryption changes
-    it invisibly -- create_multipart_upload passes only Bucket, Key and
-    ContentType, so an operator's SSE-KMS default is not something this code can
-    see -- and rclone ships `use_multipart_etag: false` for R2 and SeaweedFS,
+    it invisibly -- create_multipart_upload passes no encryption settings, so
+    an operator's SSE-KMS default is not something this code can see -- and
+    rclone ships `use_multipart_etag: false` for R2 and SeaweedFS,
     which is the reference client saying the vendor docs are wrong. Size is
     reported by every backend and means the same thing on all of them.
 
@@ -323,6 +515,7 @@ def list_held_parts(
         raise HTTPException(status_code=404, detail="Version not found")
     if version.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized for this upload")
+    _require_upload_project_live(db, version)
     if version.processing_status != ProcessingStatus.uploading:
         # Nothing to resume: the version has either finished, been resolved as
         # failed, or been completed by another tab. The client shows the real
@@ -373,6 +566,7 @@ def list_held_parts(
             mime_type=media_file.mime_type,
             held_part_numbers=[],
             last_activity_at=previous_activity,
+            server_time=datetime.now(timezone.utc),
         )
     except MultipartListingUnsupported:
         # No listing, so nothing is known to be held and every part is sent
@@ -416,6 +610,7 @@ def list_held_parts(
         mime_type=media_file.mime_type,
         held_part_numbers=held,
         last_activity_at=previous_activity,
+        server_time=datetime.now(timezone.utc),
     )
 
 
@@ -498,6 +693,7 @@ def complete_upload(
         raise HTTPException(status_code=404, detail="Version not found")
     if version.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized for this upload")
+    _require_upload_project_live(db, version)
 
     # Same reasoning as the key below, for the id nothing downstream questions:
     # `_trigger_processing` hands this straight to `process_asset`, which resolves
@@ -626,7 +822,16 @@ def complete_upload(
         # Read the ids before the commit: `expire_on_commit` is on, so touching
         # them afterwards costs a fresh SELECT per completion.
         asset_id, version_id = version.asset_id, version.id
+        # A file that is not media has nothing to transcode: the object the
+        # upload assembled is the whole of the version. It goes straight to
+        # `ready` and is never dispatched, so only media reaches the transcoder.
+        plain_file = media_file.file_type == FileType.file
+        landed = ProcessingStatus.ready if plain_file else ProcessingStatus.processing
         _reconcile_size()
+        if plain_file:
+            # Measured, and nothing: no job will ever write output for it. Left
+            # NULL, the storage overview would count it as unmeasured for good.
+            media_file.derived_size_bytes = 0
 
         # Claim the version rather than assigning to it. The status check above is
         # an unsynchronised read, so two concurrent completions can both pass it:
@@ -646,7 +851,7 @@ def complete_upload(
                 AssetVersion.processing_status == ProcessingStatus.uploading,
             )
             .update(
-                {AssetVersion.processing_status: ProcessingStatus.processing},
+                {AssetVersion.processing_status: landed},
                 synchronize_session=False,
             )
         )
@@ -656,12 +861,18 @@ def complete_upload(
             # The bulk UPDATE does not touch the instance already loaded in this
             # session, so without this the row says `processing` while the object
             # in hand still says `uploading`.
-            version.processing_status = ProcessingStatus.processing
-            # The rows, not the request. The guard above makes these equal, but
-            # reading them from the version keeps the dispatch correct on its own
-            # rather than by way of a check thirty lines up that a later edit
-            # could move.
-            background_tasks.add_task(_trigger_processing, asset_id, version_id)
+            version.processing_status = landed
+            if plain_file:
+                # Read here, not in the task: the request's session is closed
+                # by the time a background task runs.
+                project_id = db.query(Asset.project_id).filter(Asset.id == asset_id).scalar()
+                background_tasks.add_task(_announce_file_ready, project_id, asset_id, version_id)
+            else:
+                # The rows, not the request. The guard above makes these equal, but
+                # reading them from the version keeps the dispatch correct on its own
+                # rather than by way of a check thirty lines up that a later edit
+                # could move.
+                background_tasks.add_task(_trigger_processing, asset_id, version_id)
         else:
             # Someone else moved it off `uploading` first. Dispatching again would
             # be the double transcode this guard exists to prevent. A version that
@@ -674,7 +885,7 @@ def complete_upload(
             )
 
         return CompleteUploadResponse(
-            status="processing", asset_id=asset_id, version_id=version_id
+            status=landed.value, asset_id=asset_id, version_id=version_id
         )
 
     # Read before anything commits: `expire_on_commit` would turn each into a
@@ -801,6 +1012,26 @@ def _trigger_processing(asset_id: uuid.UUID, version_id: uuid.UUID):
     send_task_safe(process_asset, str(asset_id), str(version_id))
 
 
+def _announce_file_ready(project_id, asset_id: uuid.UUID, version_id: uuid.UUID) -> None:
+    """Tell the project's open pages that a file that is not media is ready.
+
+    The event a finished transcode sends, because it means the same thing to a
+    page: this version can now be shown, so read the listing again. Nothing
+    was transcoded, so no webhook goes out. Best effort: the upload already
+    succeeded, and a page that misses the event shows the file on its next load.
+    """
+    try:
+        from ..services import event_service
+        if project_id is None:
+            return
+        event_service.publish_sync(str(project_id), "transcode_complete", {
+            "asset_id": str(asset_id),
+            "version_id": str(version_id),
+        })
+    except Exception:  # noqa: BLE001 - an announcement must never fail an upload
+        logger.warning("could not announce that file version %s is ready", version_id, exc_info=True)
+
+
 def _may_remove_asset(db: Session, asset_id: uuid.UUID, user: User) -> bool:
     """Whether `user` holds the role that deleting this asset requires."""
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
@@ -909,17 +1140,36 @@ def abort_upload(
             _dispose_version_files, _strip_asset_with_no_versions,
         )
         asset_id = version.asset_id
+        last_version = db.query(AssetVersion).filter(
+            AssetVersion.asset_id == asset_id,
+            AssetVersion.id != version.id,
+            AssetVersion.deleted_at.is_(None),
+        ).first() is None
+        # Removing the asset is authorized the way deleting an asset is
+        # everywhere else, by a live role on a live project. `created_by` only
+        # says who started the upload, and survives that person being taken off
+        # the project; and nothing in a project in the trash is changed, so a
+        # restore brings it back as it was.
+        #
+        # Without that, an upload that is the asset's last version is not
+        # disposed of here: the version alone would go, and the asset would be
+        # left with none, a card in the grid that cannot be opened, which no
+        # sweep ever collects (the reaper strips only the assets of versions it
+        # reaps itself). Its multipart upload is already aborted above, so its
+        # bytes are gone now; the version stays `uploading` for the reaper, which
+        # takes it and the asset together once it has been idle for the window,
+        # as it did for every upload before Discard existed.
+        if last_version and not _may_remove_asset(db, asset_id, current_user):
+            db.commit()
+            logger.info(
+                "upload %s discarded by user %s; its multipart is aborted and the "
+                "version is left to the reaper with asset %s",
+                version.id, current_user.id, asset_id,
+            )
+            return
         _dispose_version_files(db, version)
         db.flush()
-        # Removing the asset is authorized the way deleting an asset is
-        # everywhere else, by a live role on the project. `created_by` only says
-        # who started the upload, and survives that person being taken off the
-        # project. Without the role the version still goes, since it is theirs,
-        # and an asset left with no versions is the reaper's to collect.
-        stripped = (
-            _may_remove_asset(db, asset_id, current_user)
-            and _strip_asset_with_no_versions(db, asset_id)
-        )
+        stripped = last_version and _strip_asset_with_no_versions(db, asset_id)
         db.commit()
         logger.info(
             "upload %s discarded by user %s; asset %s %s",
@@ -935,14 +1185,25 @@ def abort_upload(
         # Still `uploading` does not prove the upload failed. CompleteMultipartUpload
         # can have succeeded with the process dying before the status was committed,
         # which leaves a finished object and a version that still looks in-flight.
-        # Marking that failed hands it to the reaper, which deletes the finished file
-        # a day later -- so ask storage what actually happened before deciding.
+        # Marking that failed leaves a finished file that is never transcoded, since
+        # nothing re-queues a failed version -- so ask storage what actually
+        # happened before deciding.
         assembled = _already_assembled(s3_key, media_file.file_size_bytes, version.id)
         # Only a confirmed object promotes the version. "Could not find out" is
-        # recorded as failed exactly like "not there", because the two have the
-        # same consequence: `_reap_stale_uploads` sweeps `uploading` and `failed`
-        # on identical criteria, so leaving it `uploading` saves no bytes and only
-        # parks the row in the panel's Active tab instead of Failed.
+        # recorded as failed exactly like "not there". `_reap_stale_uploads` asks
+        # storage again before it reclaims a `failed` version and keeps one whose
+        # object is there, whereas it takes an `uploading` one without asking, so
+        # leaving it `uploading` would put the bytes at more risk, not less, and
+        # park the row in the panel's Active tab instead of Failed.
+        # An assembled object in a deleted project is recorded failed too, as
+        # /upload/complete refuses it: nothing in a deleted project is transcoded,
+        # and the project's purge removes it.
+        if assembled and not asset_project_is_live(db, version.asset_id):
+            logger.info(
+                "abort called for assembled upload %s in a deleted project; "
+                "recording it as failed", version.id,
+            )
+            assembled = False
         if assembled:
             logger.warning(
                 "abort called for upload %s but the object is already complete; "

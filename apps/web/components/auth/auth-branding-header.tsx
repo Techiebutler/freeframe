@@ -35,7 +35,7 @@ export function AuthBrandingHeader() {
       ) : (
         <ThemedDefaultLogo
           variant="full"
-          alt="FreeFrame"
+          alt={orgName}
           className="h-12 mx-auto mb-3 object-contain"
         />
       )}

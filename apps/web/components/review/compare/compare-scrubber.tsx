@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { Pause, Play, RotateCcw } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { cn, formatTimecode } from '@/lib/utils'
 import { frameStep, markerPosition, type SideTiming } from '@/lib/compare-time'
 import { getAvatarColor } from '@/components/review/progress-bar'
@@ -25,6 +25,8 @@ interface CompareScrubberProps {
   fps?: number | null
   onToggle(): void
   onSeek(t: number): void
+  /** Step both versions one frame back (-1) or forward (1). Buttons hidden without it. */
+  onStepFrame?(dir: -1 | 1): void
   markersA: ScrubberMarker[]
   markersB: ScrubberMarker[]
   timingA: SideTiming
@@ -61,7 +63,7 @@ function ScrubberCommentMarker({
   onLeave: () => void
   onClick: () => void
 }) {
-  const markerRef = React.useRef<HTMLDivElement>(null)
+  const markerRef = React.useRef<HTMLButtonElement>(null)
   const [tooltipPos, setTooltipPos] = React.useState<{ left: number; top: number } | null>(null)
   const color = getAvatarColor(marker.authorName)
 
@@ -83,18 +85,31 @@ function ScrubberCommentMarker({
     setTooltipPos({ left, top })
   }, [isHovered])
 
+  // A native button, so Tab reaches it and Enter/Space fire onClick.
   return (
-    <div
+    <button
       ref={markerRef}
+      type="button"
       data-testid={`marker-${side}-${marker.id}`}
+      aria-label={`Comment by ${marker.authorName} at ${formatTimecode(marker.tc, fps ?? 24)}`}
       className={cn(
-        'absolute -translate-x-1/2 cursor-pointer pointer-events-auto',
+        'absolute -translate-x-1/2 cursor-pointer pointer-events-auto rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         side === 'a' ? 'top-0' : 'bottom-0',
       )}
       style={{ left: `${leftPercent}%` }}
       onMouseEnter={onHover}
       onMouseLeave={onLeave}
-      onClick={onClick}
+      onClick={(e) => {
+        onClick()
+        // A mouse click (detail > 0; keyboard activation is 0) leaves focus
+        // here in Chromium, and the next Space would re-activate the marker
+        // instead of reaching the overlay's play/pause. Drop it, as the old
+        // div marker never took focus.
+        if (e.detail > 0) e.currentTarget.blur()
+      }}
+      // The overlay plays/pauses on a window-level Space; this one is the
+      // button's own activation key, so keep it from reaching that handler.
+      onKeyDown={(e) => { if (e.key === ' ') e.stopPropagation() }}
     >
       {/* Avatar dot */}
       <Avatar
@@ -139,7 +154,7 @@ function ScrubberCommentMarker({
         </div>,
         document.body,
       )}
-    </div>
+    </button>
   )
 }
 
@@ -163,7 +178,7 @@ function OffsetStepper({ side, label, offset, fps, onOffsetChange }: {
 }
 
 export function CompareScrubber(props: CompareScrubberProps) {
-  const { t, total, isPlaying, fps, onToggle, onSeek, markersA, markersB, timingA, timingB, onMarkerClick, onOffsetChange, labelA, labelB, onResetOffsets } = props
+  const { t, total, isPlaying, fps, onToggle, onSeek, onStepFrame, markersA, markersB, timingA, timingB, onMarkerClick, onOffsetChange, labelA, labelB, onResetOffsets } = props
   const trackRef = React.useRef<HTMLDivElement>(null)
   const activePointerIdRef = React.useRef<number | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
@@ -228,14 +243,38 @@ export function CompareScrubber(props: CompareScrubberProps) {
 
   return (
     <div className="flex items-center gap-4 border-t border-border bg-bg-primary px-4 py-2">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-label={isPlaying ? 'Pause' : 'Play'}
-        className="flex h-8 w-8 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-      >
-        {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-      </button>
+      <div className="flex items-center gap-0.5">
+        {onStepFrame && (
+          <button
+            type="button"
+            onClick={() => onStepFrame(-1)}
+            aria-label="Previous frame"
+            title="Previous frame (Left arrow)"
+            className="flex h-8 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={isPlaying ? 'Pause' : 'Play'}
+          className="flex h-8 w-8 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+        >
+          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+        </button>
+        {onStepFrame && (
+          <button
+            type="button"
+            onClick={() => onStepFrame(1)}
+            aria-label="Next frame"
+            title="Next frame (Right arrow)"
+            className="flex h-8 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        )}
+      </div>
 
       <div className="relative flex-1 py-6">
         {/* Track — handlers live here; the invisible hit-area extension below

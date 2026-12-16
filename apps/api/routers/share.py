@@ -1,13 +1,13 @@
+import logging
+import os
 import secrets
 import uuid
-from itertools import chain
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Optional
 import bcrypt
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import RedirectResponse
 import sqlalchemy
 from sqlalchemy import func as sa_func, case
 from sqlalchemy.orm import Session
@@ -21,7 +21,6 @@ from ..models.folder import Folder
 from ..models.share import AssetShare, ShareLink, ShareLinkItem, SharePermission, ShareLinkActivity, ShareActivityAction
 from ..models.activity import ActivityLog, ActivityAction
 from ..models.branding import ProjectBranding
-from ..models.instance_settings import InstanceSettings
 from ..models.asset import AssetVersion, AssetType, MediaFile, ProcessingStatus
 from ..models.comment import Comment, COMMENT_TREE_MAX_DEPTH
 from ..schemas.share import (
@@ -31,6 +30,7 @@ from ..schemas.share import (
     FolderShareAssetsResponse,
     FolderShareSubfolder,
     ShareAssetVersionItem,
+    ShareBranding,
     MultiShareCreate,
     ShareLinkActivityResponse,
     ShareLinkCreate,
@@ -38,29 +38,25 @@ from ..schemas.share import (
     ShareLinkResponse,
     ShareLinkUpdate,
     ShareLinkValidateResponse,
-    SharePreviewResponse,
     ShareVerifyRequest,
 )
 from ..services.permissions import (
     require_project_role, validate_share_link, validate_share_link_with_session,
-    validate_asset_in_share, enforce_share_link_visibility, _is_descendant_of,
+    creator_skips_link_password,
+    validate_asset_in_share, enforce_share_link_visibility, _is_descendant_of, folder_chain_is_live,
 )
 from ..services.auth_service import bcrypt_password_bytes
-from ..services.redis_service import create_share_session
+from ..services.redis_service import create_share_session, delete_share_sessions
 from ..services.search import escape_like
-from ..services.owned_keys import is_project_logo_key
+from ..services.versions import current_version
+from ..services.owned_keys import is_project_logo_key, sign_if_owned
 from ..services.avatar_keys import sign_avatar
-from ..services.share_preview_image import MAX_PREVIEW_IMAGE_BYTES, compose_preview_image
-from ..services.s3_service import (
-    generate_presigned_get_url,
-    build_download_filename,
-    get_s3_client,
-    get_content_type,
-)
+from ..services.s3_service import generate_presigned_get_url, build_download_filename
 from ..schemas.asset import DownloadOption
+from ..schemas.upload import NON_MEDIA_CONTENT_TYPE
 from ..services.downloads import (
     describe_choices, download_choices, download_filename, may_download_original,
-    original_allowed_for_download, pick_or_refuse,
+    original_allowed_for_download, pick_or_refuse, version_in_name,
 )
 from ..services.crypto_service import encrypt_password, decrypt_password
 from .hls_proxy import create_hls_token
@@ -68,8 +64,46 @@ from ..models.project import Project, ProjectRole
 from ..tasks.email_tasks import send_share_email
 from ..tasks.celery_app import send_task_safe
 from ..config import settings
+from ..utils.short_code import generate_short_code
 
 router = APIRouter(tags=["sharing"])
+logger = logging.getLogger(__name__)
+
+MAX_SHORT_CODE_RETRIES = 3
+
+
+def _frontend_base() -> str:
+    """FRONTEND_URL without a trailing slash, so joining paths never doubles it."""
+    return settings.frontend_url.rstrip("/")
+
+
+def _generate_unique_short_code(db: Session) -> str:
+    for _ in range(MAX_SHORT_CODE_RETRIES):
+        code = generate_short_code()
+        if not db.query(ShareLink).filter(ShareLink.short_code == code).first():
+            return code
+    raise RuntimeError(f"Failed to generate unique short code after {MAX_SHORT_CODE_RETRIES} attempts")
+
+
+def _short_share_url(link: ShareLink) -> str:
+    """Preferred public URL for a share link: the short code when available.
+
+    Short codes live under the frontend's `/s/` prefix — the web app serves
+    `{FRONTEND_URL}/s/{code}` and looks the code up via `/resolve/{short_code}`
+    — so sub-path deployments get `https://host/freeframe/s/AbC12345` and need
+    no proxy rule of their own. Falls back to the full token URL otherwise.
+    """
+    frontend = _frontend_base()
+    if link.short_code:
+        return f"{frontend}/s/{link.short_code}"
+    return f"{frontend}/share/{link.token}"
+
+
+def _link_by_token(db: Session, token: str) -> Optional[ShareLink]:
+    return db.query(ShareLink).filter(
+        ShareLink.token == token,
+        ShareLink.deleted_at.is_(None),
+    ).first()
 
 
 def _get_asset(db: Session, asset_id: uuid.UUID) -> Asset:
@@ -140,25 +174,35 @@ def _log_share_activity(
         db.rollback()
 
 
+def _current_ready_version(db: Session, asset_id: uuid.UUID) -> Optional[AssetVersion]:
+    """The ready version a link shows by default: the one set as current, else the newest."""
+    return current_version(db, asset_id, AssetVersion.processing_status == ProcessingStatus.ready)
+
+
 def _get_latest_media_file(db: Session, asset_id: uuid.UUID) -> Optional[MediaFile]:
-    """Get the first media file from the latest ready version of an asset."""
-    version = db.query(AssetVersion).filter(
-        AssetVersion.asset_id == asset_id,
-        AssetVersion.deleted_at.is_(None),
-        AssetVersion.processing_status == ProcessingStatus.ready,
-    ).order_by(AssetVersion.version_number.desc()).first()
+    """Get the first media file from the current ready version of an asset."""
+    version = _current_ready_version(db, asset_id)
     if not version:
         return None
     return db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
 
 
+def _file_extension(asset, media_file: Optional[MediaFile]) -> Optional[str]:
+    """The extension a file that is not media was uploaded with, lower case
+    and without the dot, for its icon. None for media, and for a file with no
+    extension. A guest gets this much of the name and no more."""
+    if media_file is None or asset.asset_type != AssetType.file:
+        return None
+    name = media_file.original_filename
+    if not isinstance(name, str):
+        return None
+    ext = os.path.splitext(name)[1].lstrip(".").lower()
+    return ext[:16] or None
+
+
 def _latest_version_comment_count(db: Session, asset_id: uuid.UUID) -> int:
     """Count public comments rendered in the asset's share-grid preview."""
-    version = db.query(AssetVersion).filter(
-        AssetVersion.asset_id == asset_id,
-        AssetVersion.deleted_at.is_(None),
-        AssetVersion.processing_status == ProcessingStatus.ready,
-    ).order_by(AssetVersion.version_number.desc()).first()
+    version = _current_ready_version(db, asset_id)
     if not version:
         return 0
 
@@ -201,307 +245,6 @@ def _ready_version_count(db: Session, asset_id: uuid.UUID) -> int:
     ).scalar() or 0
 
 
-# ── Share preview (link crawlers) ─────────────────────────────────────────────
-#
-# Unfurling endpoints for Telegram/WhatsApp/Slack link previews. They answer
-# ONLY for shares a logged-out visitor could already open — the preview gate
-# below is STRICTLY stricter than validate_share_link, because the existing
-# GET /share/{token} cannot be reused: it answers 200 (with the private title)
-# for password-protected and login-required links, because its own client needs
-# that to render the sign-in prompt. Crawlers must never see that.
-#
-# Nothing here touches ShareLinkActivity: a preview is not a share "open", and
-# it must not pollute view counts with bot visits. Both endpoints share their
-# own generous rate-limit bucket, NOT the per-IP share_validate limiter — the
-# web app resolves metadata server-side from one IP, so a shared bucket would
-# 429 the tenant's own link previews.
-
-#: How long crawlers may cache a preview image (thumbnail or fallback).
-PREVIEW_IMAGE_CACHE_SECONDS = 10800  # 3 hours — presigned URLs alone live 1 h
-
-#: Static fallback served when a share is gated or has no thumbnail yet.
-PREVIEW_FALLBACK_LOGO_PATH = Path(__file__).resolve().parent.parent / "static" / "logo-full.png"
-
-
-def _validate_share_link_for_preview(db: Session, token: str) -> Optional[ShareLink]:
-    """The link this token refers to, if — and only if — a preview of it may
-    be published. None otherwise.
-
-    One uniform verdict for every refusing case (unknown / soft-deleted token,
-    disabled, expired, login-required, password-protected,
-    or the shared target gone): callers get a bare 404 / the static
-    fallback image and MUST NOT be able to distinguish *why* from the answer.
-    """
-    link = db.query(ShareLink).filter(
-        ShareLink.token == token,
-        ShareLink.deleted_at.is_(None),
-    ).first()
-    if link is None:
-        return None
-    if not link.is_enabled:
-        return None
-    if link.expires_at and link.expires_at < datetime.now(timezone.utc):
-        return None
-    if link.visibility != "public":
-        return None
-    if link.password_hash:
-        return None
-    # Check the actual target, not only its project ID: links may carry both,
-    # and _get_project_id_from_link returns project_id without a DB lookup.
-    if link.asset_id:
-        target = db.query(Asset).filter(
-            Asset.id == link.asset_id, Asset.deleted_at.is_(None),
-        ).first()
-    elif link.folder_id:
-        target = db.query(Folder).filter(
-            Folder.id == link.folder_id, Folder.deleted_at.is_(None),
-        ).first()
-    elif link.project_id:
-        target = db.query(Project).filter(
-            Project.id == link.project_id, Project.deleted_at.is_(None),
-        ).first()
-    else:
-        return None
-    return link if target is not None else None
-
-
-def _preview_thumbnails_enabled(db: Session) -> bool:
-    """The instance switch controls frames, not public title/description."""
-    row = db.query(InstanceSettings).first()
-    return row is None or bool(row.share_previews_enabled)
-
-
-def _asset_thumbnail_key(db: Session, asset: Asset) -> Optional[str]:
-    """The latest ready version's thumbnail key for an asset, or None."""
-    media_file = _get_latest_media_file(db, asset.id)
-    if media_file and media_file.s3_key_thumbnail:
-        return media_file.s3_key_thumbnail
-    return None
-
-
-def _folder_assets_with_thumbnails(db: Session, folder_id: uuid.UUID):
-    """Assets directly inside `folder_id`, newest first — the order the share
-    page lists them, so the preview shows what a visitor sees first."""
-    return db.query(Asset).filter(
-        Asset.folder_id == folder_id,
-        Asset.deleted_at.is_(None),
-    ).order_by(Asset.created_at.desc()).all()
-
-
-def _asset_thumbnail_preview(db: Session, asset: Asset) -> Optional[tuple[str, str]]:
-    key = _asset_thumbnail_key(db, asset)
-    return (key, asset.name) if key else None
-
-
-def _resolve_share_thumbnail(db: Session, link: ShareLink) -> Optional[tuple[str, str]]:
-    """The thumbnail key AND displayed name of the same selected asset.
-
-    Asset shares use the latest ready version (the same rule the share page's
-    player follows). Folder and project shares show their first item's
-    thumbnail — the multi-item loop mirrors `add_asset_to_share_link`'s item
-    order and the folder walk mirrors `get_folder_share_assets`'s listing
-    (direct assets first, then subfolders), newest first.
-    """
-    if link.asset_id:
-        asset = db.query(Asset).filter(
-            Asset.id == link.asset_id,
-            Asset.deleted_at.is_(None),
-        ).first()
-        return _asset_thumbnail_preview(db, asset) if asset else None
-
-    if link.folder_id:
-        for asset in _folder_assets_with_thumbnails(db, link.folder_id):
-            return _asset_thumbnail_preview(db, asset)
-        subfolders = db.query(Folder).filter(
-            Folder.parent_id == link.folder_id,
-            Folder.deleted_at.is_(None),
-        ).order_by(Folder.name).all()
-        for subfolder in subfolders:
-            for asset in _folder_assets_with_thumbnails(db, subfolder.id):
-                return _asset_thumbnail_preview(db, asset)
-        return None
-
-    if link.project_id:
-        multi_items = db.query(ShareLinkItem).filter(
-            ShareLinkItem.share_link_id == link.id,
-        ).all()
-        if multi_items:
-            # Multi-share: walk the explicitly chosen items — assets in
-            # selection order, then the selected folders' contents — exactly
-            # the order the share page's own grid presents them.
-            for item in multi_items:
-                if item.asset_id:
-                    asset = db.query(Asset).filter(
-                        Asset.id == item.asset_id,
-                        Asset.deleted_at.is_(None),
-                    ).first()
-                    if asset is not None:
-                        return _asset_thumbnail_preview(db, asset)
-            for item in multi_items:
-                if item.folder_id:
-                    for asset in _folder_assets_with_thumbnails(db, item.folder_id):
-                        return _asset_thumbnail_preview(db, asset)
-            return None
-        # Plain project-root share: root-level assets, then root subfolders —
-        # what `get_folder_share_assets` shows at project root.
-        for asset in db.query(Asset).filter(
-            Asset.folder_id.is_(None),
-            Asset.project_id == link.project_id,
-            Asset.deleted_at.is_(None),
-        ).order_by(Asset.created_at.desc()).all():
-            return _asset_thumbnail_preview(db, asset)
-        subfolders = db.query(Folder).filter(
-            Folder.parent_id.is_(None),
-            Folder.project_id == link.project_id,
-            Folder.deleted_at.is_(None),
-        ).order_by(Folder.name).all()
-        for subfolder in subfolders:
-            for asset in _folder_assets_with_thumbnails(db, subfolder.id):
-                return _asset_thumbnail_preview(db, asset)
-    return None
-
-
-def _resolve_share_thumbnail_key(db: Session, link: ShareLink) -> Optional[str]:
-    preview = _resolve_share_thumbnail(db, link)
-    return preview[0] if preview else None
-
-
-def _share_preview_title(db: Session, link: ShareLink) -> str:
-    """The share link's title, falling back to the shared target's name."""
-    title = (link.title or "").strip()
-    if title:
-        return title
-    if link.asset_id:
-        asset = db.query(Asset).filter(Asset.id == link.asset_id, Asset.deleted_at.is_(None)).first()
-        if asset:
-            return asset.name
-    elif link.folder_id:
-        folder = db.query(Folder).filter(Folder.id == link.folder_id, Folder.deleted_at.is_(None)).first()
-        if folder:
-            return folder.name
-    elif link.project_id:
-        project = db.query(Project).filter(Project.id == link.project_id, Project.deleted_at.is_(None)).first()
-        if project:
-            return project.name
-    return ""
-
-
-@router.get(
-    "/share/{token}/preview",
-    response_model=SharePreviewResponse,
-    dependencies=[Depends(rate_limit("share_preview", 240, 60))],
-)
-def get_share_preview(token: str, db: Session = Depends(get_db)):
-    """Card data for link crawlers — title, description, has_image. Nothing else.
-
-    Answers with a uniform 404 for anything that does not pass the preview
-    gate (`_validate_share_link_for_preview`), including password-protected,
-    login-required, disabled, expired and unknown links: the response body
-    carries no link-specific text in any refusing case, not even the title.
-    Never logs a share "open" and never rate-limited by `share_validate`.
-    """
-    link = _validate_share_link_for_preview(db, token)
-    if link is None:
-        raise HTTPException(status_code=404, detail="Share link not found")
-    thumbnail_key = _resolve_share_thumbnail_key(db, link) if _preview_thumbnails_enabled(db) else None
-    return SharePreviewResponse(
-        title=_share_preview_title(db, link),
-        description=link.description,
-        has_image=bool(thumbnail_key),
-    )
-
-
-@router.get(
-    "/share/{token}/preview.jpg",
-    dependencies=[Depends(rate_limit("share_preview", 240, 60))],
-)
-def get_share_preview_image(token: str, db: Session = Depends(get_db)):
-    """The share card's image, as a stable crawler-facing URL.
-
-    Adds the selected asset's filename to its thumbnail, without changing
-    stored thumbnails or the share title. Composition failures serve the
-    original image. Storage keys and presigned URLs never reach the crawler.
-    Gated, unknown or thumbnail-less links stream the static `logo-full.png`
-    instead, indistinguishably. Cacheable for a few hours either way.
-    """
-    link = _validate_share_link_for_preview(db, token)
-    preview = (
-        _resolve_share_thumbnail(db, link)
-        if link is not None and _preview_thumbnails_enabled(db) else None
-    )
-    headers = {"Cache-Control": f"public, max-age={PREVIEW_IMAGE_CACHE_SECONDS}"}
-
-    if preview:
-        thumbnail_key, filename = preview
-        content_type, _ = get_content_type(thumbnail_key)
-        if not content_type.startswith("image/"):
-            content_type = "image/png"
-        try:
-            s3 = get_s3_client()
-            obj = s3.get_object(Bucket=settings.s3_bucket, Key=thumbnail_key)
-        except Exception:
-            # Storage hiccup, missing object — degrade to the fallback logo,
-            # never to a 500 the unfurl would remember.
-            return _preview_fallback_response(headers)
-        return _preview_thumbnail_response(obj, filename, content_type, headers)
-    return _preview_fallback_response(headers)
-
-
-def _preview_thumbnail_response(obj: dict, filename: str, content_type: str, headers: dict):
-    body = obj["Body"]
-    chunks = body.iter_chunks(chunk_size=65536) if hasattr(body, "iter_chunks") else iter(body)
-
-    def stream(parts):
-        try:
-            yield from parts
-        finally:
-            close = getattr(body, "close", None)
-            if close:
-                close()
-
-    # Large originals bypass decoding and buffering, but remain streamable.
-    if obj.get("ContentLength", 0) > MAX_PREVIEW_IMAGE_BYTES:
-        return StreamingResponse(stream(chunks), media_type=content_type, headers=headers)
-    buffered = []
-    size = 0
-    try:
-        for chunk in chunks:
-            buffered.append(chunk)
-            size += len(chunk)
-            if size > MAX_PREVIEW_IMAGE_BYTES:
-                return StreamingResponse(stream(chain(buffered, chunks)), media_type=content_type, headers=headers)
-        data = b"".join(buffered)
-    except Exception:
-        close = getattr(body, "close", None)
-        if close:
-            close()
-        return _preview_fallback_response(headers)
-    close = getattr(body, "close", None)
-    if close:
-        close()
-    try:
-        composed = compose_preview_image(data, filename)
-    except Exception:
-        composed = None
-    return StreamingResponse(
-        iter([composed if composed is not None else data]),
-        media_type="image/jpeg" if composed is not None else content_type,
-        headers=headers,
-    )
-
-
-def _preview_fallback_response(headers: dict) -> FileResponse:
-    if not PREVIEW_FALLBACK_LOGO_PATH.is_file():
-        # The static asset ships with the API (apps/api/static/logo-full.png);
-        # a broken deployment must not 500 a crawler either.
-        raise HTTPException(status_code=404, detail="No preview image")
-    return FileResponse(
-        PREVIEW_FALLBACK_LOGO_PATH,
-        media_type="image/png",
-        headers=headers,
-    )
-
-
 # ── Share links ───────────────────────────────────────────────────────────────
 
 @router.post("/assets/{asset_id}/share", response_model=ShareLinkResponse, status_code=status.HTTP_201_CREATED)
@@ -539,12 +282,13 @@ def create_share_link(
         show_versions=body.show_versions,
         show_watermark=body.show_watermark,
         appearance=body.appearance.model_dump(),
+        short_code=_generate_unique_short_code(db),
     )
     db.add(link)
     db.add(ActivityLog(user_id=current_user.id, asset_id=asset_id, action=ActivityAction.shared))
     db.commit()
     db.refresh(link)
-    return link
+    return _share_link_response(link)
 
 
 @router.get("/assets/{asset_id}/shares", response_model=list[ShareLinkResponse])
@@ -555,10 +299,41 @@ def list_share_links(
 ):
     asset = _get_asset(db, asset_id)
     require_project_role(db, asset.project_id, current_user, ProjectRole.editor)
-    return db.query(ShareLink).filter(
+    links = db.query(ShareLink).filter(
         ShareLink.asset_id == asset_id,
         ShareLink.deleted_at.is_(None),
     ).all()
+    return [_share_link_response(link) for link in links]
+
+
+def _share_branding(db: Session, project_id: uuid.UUID) -> Optional[ShareBranding]:
+    """The project branding a share page shows, the same for every link type.
+
+    The logo is a link the browser can load, never a storage key: the project's
+    cover when the owner chose it and there is one, otherwise the project's own
+    uploaded logo, otherwise null so the page falls back to the instance logo.
+    """
+    project = db.query(Project).filter(Project.id == project_id, Project.deleted_at.is_(None)).first()
+    if project is None:
+        return None
+    branding = db.query(ProjectBranding).filter(ProjectBranding.project_id == project_id).first()
+    if branding is None:
+        return ShareBranding()
+
+    logo_url = None
+    if branding.use_cover_as_logo and project.poster_s3_key:
+        try:
+            logo_url = generate_presigned_get_url(project.poster_s3_key)
+        except Exception:
+            logo_url = None
+    if logo_url is None:
+        # Only this project's own uploaded logo, the rule GET /projects/{id}/branding applies.
+        logo_url = sign_if_owned(is_project_logo_key(project_id, branding.logo_s3_key), branding.logo_s3_key)
+    return ShareBranding(
+        logo_url=logo_url,
+        primary_color=branding.primary_color,
+        custom_footer=branding.custom_footer,
+    )
 
 
 def _build_share_validate_response(
@@ -576,10 +351,12 @@ def _build_share_validate_response(
     # Resolve folder / project names
     folder_name = None
     project_name = None
+    branding_project_id = link.project_id
     if link.folder_id:
         folder = db.query(Folder).filter(Folder.id == link.folder_id, Folder.deleted_at.is_(None)).first()
         if folder:
             folder_name = folder.name
+            branding_project_id = folder.project_id
     if link.project_id:
         project = db.query(Project).filter(Project.id == link.project_id, Project.deleted_at.is_(None)).first()
         if project:
@@ -592,17 +369,18 @@ def _build_share_validate_response(
 
     # Build asset details for asset shares
     asset_data = None
-    branding_data = None
     if link.asset_id:
         asset = _get_asset(db, link.asset_id)
         # Get thumbnail URL
         media_file = _get_latest_media_file(db, asset.id)
         thumbnail_url = None
-        if media_file and media_file.s3_key_thumbnail:
-            thumbnail_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+        if media_file and media_file.thumbnail_key:
+            thumbnail_url = generate_presigned_get_url(media_file.thumbnail_key)
         # Get stream URL
         stream_url = None
-        if media_file:
+        # A file that is not media has no stream: it is downloaded, never
+        # opened from storage in the page (see routers/assets.py).
+        if media_file and asset.asset_type != AssetType.file:
             if media_file.s3_key_processed:
                 if asset.asset_type == AssetType.video:
                     # Route through /stream/hls so S3 can stay private (#51)
@@ -621,21 +399,9 @@ def _build_share_validate_response(
             "thumbnail_url": thumbnail_url,
             "stream_url": stream_url,
         }
-        # Get project branding
-        branding = db.query(ProjectBranding).filter(
-            ProjectBranding.project_id == asset.project_id
-        ).first()
-        if branding:
-            branding_data = {
-                # A key, not a link, and only when it is this project's own
-                # uploaded logo, the same rule GET /projects/{id}/branding applies.
-                "logo_url": (branding.logo_s3_key
-                             if is_project_logo_key(asset.project_id, branding.logo_s3_key)
-                             else None),
-                "primary_color": branding.primary_color,
-                "custom_title": branding.custom_title,
-                "custom_footer": branding.custom_footer,
-            }
+        branding_project_id = asset.project_id
+
+    branding_data = _share_branding(db, branding_project_id) if branding_project_id else None
 
     # Resolve creator name
     creator = db.query(User).filter(User.id == link.created_by).first()
@@ -701,9 +467,10 @@ def validate_share_link_endpoint(
             )
 
     # Password-protected links: short-circuit and request POST /verify.
-    # Authenticated link creator bypasses the password (dashboard preview).
+    # The link's creator bypasses the password (dashboard preview) while they
+    # still manage links in its project.
     if link.password_hash:
-        if current_user and link.created_by == current_user.id:
+        if creator_skips_link_password(db, link, current_user):
             return _build_share_validate_response(db, link, current_user, log_open=log_open)
         return ShareLinkValidateResponse(
             requires_password=True,
@@ -712,6 +479,37 @@ def validate_share_link_endpoint(
         )
 
     return _build_share_validate_response(db, link, current_user, log_open=log_open)
+
+
+@router.get(
+    "/share/{token}/preview-image",
+    response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND,
+    dependencies=[Depends(rate_limit("share_preview_image", 30, 60))],
+)
+def get_share_preview_image(token: str, db: Session = Depends(get_db)):
+    link = validate_share_link(db, token)
+    if link.password_hash or link.visibility == "secure":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview image not found")
+
+    project_id = link.project_id
+    if link.asset_id is not None:
+        project_id = db.query(Asset.project_id).filter(
+            Asset.id == link.asset_id, Asset.deleted_at.is_(None),
+        ).scalar()
+    elif link.folder_id is not None:
+        project_id = db.query(Folder.project_id).filter(
+            Folder.id == link.folder_id, Folder.deleted_at.is_(None),
+        ).scalar()
+
+    branding = _share_branding(db, project_id) if project_id else None
+    if branding is None or not branding.logo_url:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview image not found")
+    return RedirectResponse(
+        branding.logo_url,
+        status_code=status.HTTP_302_FOUND,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.post(
@@ -741,8 +539,9 @@ def verify_share_link_password(
     # the login requirement.
     enforce_share_link_visibility(link, current_user)
 
-    # Authenticated link creator bypasses the password (dashboard preview)
-    if not (current_user and link.created_by == current_user.id):
+    # The link's creator bypasses the password (dashboard preview) while they
+    # still manage links in its project.
+    if not creator_skips_link_password(db, link, current_user):
         if not link.password_hash:
             # No password set — nothing to verify. Return the validate response.
             return _build_share_validate_response(db, link, current_user)
@@ -764,16 +563,71 @@ def verify_share_link_password(
     )
 
 
-def _share_link_response(link: ShareLink) -> ShareLinkResponse:
-    """Build ShareLinkResponse from ORM model, computing has_password and decrypting password."""
+def _share_link_response(link: ShareLink, *, reveal_password: bool = False) -> ShareLinkResponse:
+    """Build ShareLinkResponse from the ORM row, with has_password computed.
+
+    The password itself (`password_value`) is decrypted only when the caller
+    passes `reveal_password=True`, which is for people who manage the link
+    (editor or owner). Everyone else who can read the link, a viewer or a
+    reviewer among them, gets None and reads has_password instead.
+    """
     response = ShareLinkResponse.model_validate(link)
     response.has_password = link.password_hash is not None and link.password_hash != ''
-    if link.password_encrypted:
+    response.password_value = None
+    if reveal_password and link.password_encrypted:
         try:
             response.password_value = decrypt_password(link.password_encrypted)
         except Exception:
             response.password_value = None
     return response
+
+
+def _manages_links(member) -> bool:
+    """Whether a project member may change share links, and so see their passwords."""
+    return member.role in (ProjectRole.owner, ProjectRole.editor)
+
+
+# ── Short share code resolution ───────────────────────────────────────────────
+
+@router.get(
+    "/resolve/{short_code}",
+    dependencies=[Depends(rate_limit("share_resolve", 30, 60))],
+)
+def resolve_short_code(
+    short_code: str,
+    db: Session = Depends(get_db),
+):
+    """Resolve a short code to its share page.
+
+    Called server-side by the web app's `/s/[code]` route (a reverse-proxy rule
+    can call it too). A code that does not exist, belongs to a deleted link, or
+    points into trashed content answers 404 so the route can show the share
+    page's "Link not found" state; a known code 302s to the share page. The rate
+    limit keeps the code space from being enumerated.
+
+    A code must resolve by the same live-content rule as the share page it
+    redirects to, so this runs `validate_share_link` after the lookup. Its 404
+    (trashed project, asset, folder or folder above) is re-raised; its 403
+    (disabled) and 410 (expired) are left to the share page, which explains
+    them, so those codes still redirect.
+
+    The Location is a path, not a FRONTEND_URL-prefixed URL: the visitor stays
+    on the origin they used (LAN and multi-host installs included), and the web
+    app's redirect adds any basePath itself.
+    """
+    link = db.query(ShareLink).filter(
+        ShareLink.short_code == short_code,
+        ShareLink.deleted_at.is_(None),
+    ).first()
+    if not link:
+        raise HTTPException(status_code=404, detail="Share link not found")
+
+    try:
+        validate_share_link(db, link.token)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise
+    return RedirectResponse(url=f"/share/{link.token}", status_code=302)
 
 
 # ── Authenticated share link details (for settings panel) ────────────────────
@@ -792,8 +646,8 @@ def get_share_link_details(
     if not link:
         raise HTTPException(status_code=404, detail="Share link not found")
     project_id = _get_project_id_from_link(db, link)
-    require_project_role(db, project_id, current_user, ProjectRole.viewer)
-    return _share_link_response(link)
+    member = require_project_role(db, project_id, current_user, ProjectRole.viewer)
+    return _share_link_response(link, reveal_password=_manages_links(member))
 
 
 # ── PATCH share link ─────────────────────────────────────────────────────────
@@ -812,6 +666,9 @@ def update_share_link(
     require_project_role(db, project_id, current_user, ProjectRole.editor)
 
     updates = body.model_dump(exclude_unset=True)
+    # A session is granted under the password and the link being on. When either
+    # changes, the sessions from before end with it (see delete_share_sessions).
+    ends_sessions = "password" in updates or updates.get("is_enabled") is False
 
     # Handle password separately — hash + encrypt for reversible admin display
     if "password" in updates:
@@ -834,7 +691,10 @@ def update_share_link(
 
     db.commit()
     db.refresh(link)
-    return _share_link_response(link)
+    if ends_sessions:
+        delete_share_sessions(link.token)
+    # Editor-gated above, so the caller manages the link.
+    return _share_link_response(link, reveal_password=True)
 
 
 @router.delete("/share/{token}", status_code=status.HTTP_204_NO_CONTENT)
@@ -850,6 +710,7 @@ def revoke_share_link(
     require_project_role(db, project_id, current_user, ProjectRole.editor)
     link.deleted_at = datetime.now(timezone.utc)
     db.commit()
+    delete_share_sessions(token)
 
 
 # ── Folder share links ───────────────────────────────────────────────────────
@@ -889,11 +750,12 @@ def create_folder_share_link(
         show_versions=body.show_versions,
         show_watermark=body.show_watermark,
         appearance=body.appearance.model_dump(),
+        short_code=_generate_unique_short_code(db),
     )
     db.add(link)
     db.commit()
     db.refresh(link)
-    return link
+    return _share_link_response(link)
 
 
 @router.post("/projects/{project_id}/share", response_model=ShareLinkResponse, status_code=status.HTTP_201_CREATED)
@@ -934,11 +796,12 @@ def create_project_share_link(
         show_versions=body.show_versions,
         show_watermark=body.show_watermark,
         appearance=body.appearance.model_dump(),
+        short_code=_generate_unique_short_code(db),
     )
     db.add(link)
     db.commit()
     db.refresh(link)
-    return link
+    return _share_link_response(link)
 
 
 @router.post("/projects/{project_id}/share/user", response_model=DirectShareResponse, status_code=status.HTTP_201_CREATED)
@@ -971,9 +834,10 @@ def share_project_with_user(
     shared_user = db.query(User).filter(User.id == user_id).first()
     if shared_user:
         if body.share_token:
-            project_link = f"{settings.frontend_url}/share/{body.share_token}"
+            link = _link_by_token(db, body.share_token)
+            project_link = _short_share_url(link) if link else f"{_frontend_base()}/share/{body.share_token}"
         else:
-            project_link = f"{settings.frontend_url}/projects/{project_id}"
+            project_link = f"{_frontend_base()}/projects/{project_id}"
         send_task_safe(send_share_email,
             to_email=shared_user.email,
             sharer_name=current_user.name or current_user.email,
@@ -1002,10 +866,11 @@ def list_folder_share_links(
 ):
     folder = _get_folder(db, folder_id)
     require_project_role(db, folder.project_id, current_user, ProjectRole.viewer)
-    return db.query(ShareLink).filter(
+    links = db.query(ShareLink).filter(
         ShareLink.folder_id == folder_id,
         ShareLink.deleted_at.is_(None),
     ).all()
+    return [_share_link_response(link) for link in links]
 
 
 # ── Folder direct user/team sharing ──────────────────────────────────────────
@@ -1061,9 +926,10 @@ def share_folder_with_user(
     shared_user = db.query(User).filter(User.id == user_id).first()
     if shared_user:
         if body.share_token:
-            folder_link = f"{settings.frontend_url}/share/{body.share_token}"
+            link = _link_by_token(db, body.share_token)
+            folder_link = _short_share_url(link) if link else f"{_frontend_base()}/share/{body.share_token}"
         else:
-            folder_link = f"{settings.frontend_url}/projects/{folder.project_id}?folder={folder_id}"
+            folder_link = f"{_frontend_base()}/projects/{folder.project_id}?folder={folder_id}"
         send_task_safe(send_share_email,
             to_email=shared_user.email,
             sharer_name=current_user.name or current_user.email,
@@ -1226,9 +1092,10 @@ def share_with_user(
     if shared_user:
         # Use share link URL if token provided, otherwise internal URL
         if body.share_token:
-            asset_link = f"{settings.frontend_url}/share/{body.share_token}"
+            link = _link_by_token(db, body.share_token)
+            asset_link = _short_share_url(link) if link else f"{_frontend_base()}/share/{body.share_token}"
         else:
-            asset_link = f"{settings.frontend_url}/projects/{asset.project_id}/assets/{asset_id}"
+            asset_link = f"{_frontend_base()}/projects/{asset.project_id}/assets/{asset_id}"
         send_task_safe(send_share_email,
             to_email=shared_user.email,
             sharer_name=current_user.name or current_user.email,
@@ -1285,10 +1152,19 @@ def share_with_team(
 def list_project_share_links(
     project_id: uuid.UUID,
     search: Optional[str] = Query(default=None),
+    asset_id: Optional[uuid.UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     require_project_role(db, project_id, current_user, ProjectRole.viewer)
+
+    asset = None
+    if asset_id:
+        asset = db.query(Asset).filter(
+            Asset.id == asset_id, Asset.project_id == project_id, Asset.deleted_at.is_(None),
+        ).first()
+        if not asset:
+            raise HTTPException(status_code=404, detail="Asset not found")
 
     # Subquery for view_count and last_viewed_at
     activity_stats = db.query(
@@ -1302,6 +1178,7 @@ def list_project_share_links(
         db.query(
             ShareLink.id,
             ShareLink.token,
+            ShareLink.short_code,
             ShareLink.title,
             ShareLink.description,
             ShareLink.is_enabled,
@@ -1311,6 +1188,7 @@ def list_project_share_links(
             sa_func.coalesce(activity_stats.c.view_count, 0).label("view_count"),
             activity_stats.c.last_viewed_at,
             ShareLink.created_at,
+            ShareLink.expires_at,
         )
         .join(Asset, ShareLink.asset_id == Asset.id)
         .outerjoin(activity_stats, ShareLink.id == activity_stats.c.share_link_id)
@@ -1326,6 +1204,7 @@ def list_project_share_links(
         db.query(
             ShareLink.id,
             ShareLink.token,
+            ShareLink.short_code,
             ShareLink.title,
             ShareLink.description,
             ShareLink.is_enabled,
@@ -1335,6 +1214,7 @@ def list_project_share_links(
             sa_func.coalesce(activity_stats.c.view_count, 0).label("view_count"),
             activity_stats.c.last_viewed_at,
             ShareLink.created_at,
+            ShareLink.expires_at,
         )
         .join(Folder, ShareLink.folder_id == Folder.id)
         .outerjoin(activity_stats, ShareLink.id == activity_stats.c.share_link_id)
@@ -1350,6 +1230,7 @@ def list_project_share_links(
         db.query(
             ShareLink.id,
             ShareLink.token,
+            ShareLink.short_code,
             ShareLink.title,
             ShareLink.description,
             ShareLink.is_enabled,
@@ -1365,6 +1246,7 @@ def list_project_share_links(
             sa_func.coalesce(activity_stats.c.view_count, 0).label("view_count"),
             activity_stats.c.last_viewed_at,
             ShareLink.created_at,
+            ShareLink.expires_at,
         )
         .outerjoin(activity_stats, ShareLink.id == activity_stats.c.share_link_id)
         .filter(
@@ -1385,10 +1267,19 @@ def list_project_share_links(
     # adaptation on a legacy Query union.
     results = sorted(results, key=lambda row: (row.created_at, str(row.id)), reverse=True)
 
+    # Same rule validate_share_link applies, so "expired" here means the share page refuses it.
+    now = datetime.now(timezone.utc)
+
+    contains: dict[uuid.UUID, Optional[str]] = {}
+    if asset is not None and results:
+        links = db.query(ShareLink).filter(ShareLink.id.in_([row.id for row in results])).all()
+        contains = {link.id: _link_shows_asset(db, link, asset) for link in links}
+
     return [
         ShareLinkListItem(
             id=row.id,
             token=row.token,
+            short_code=row.short_code,
             title=row.title,
             description=row.description,
             is_enabled=row.is_enabled,
@@ -1398,6 +1289,9 @@ def list_project_share_links(
             view_count=row.view_count,
             last_viewed_at=row.last_viewed_at,
             created_at=row.created_at,
+            expires_at=row.expires_at,
+            is_expired=bool(row.expires_at and row.expires_at < now),
+            contains_asset=contains.get(row.id),
         )
         for row in results
     ]
@@ -1427,6 +1321,29 @@ def get_share_link_activity(
 
 
 # ── Add asset to existing share link ──────────────────────────────────────────
+
+def _link_shows_asset(db: Session, link: ShareLink, asset: Asset) -> Optional[str]:
+    """How a share link shows an asset: "direct" when the link is that asset or lists it as
+    an item, "indirect" when it reaches it through a folder or the whole project, None when
+    it does not show it.
+
+    "indirect" is whatever validate_asset_in_share accepts beyond that, so the answer agrees
+    with what the share page actually serves.
+    """
+    if link.asset_id == asset.id:
+        return "direct"
+    listed = db.query(ShareLinkItem.id).filter(
+        ShareLinkItem.share_link_id == link.id,
+        ShareLinkItem.asset_id == asset.id,
+    ).first()
+    if listed:
+        return "direct"
+    try:
+        validate_asset_in_share(db, link, asset)
+    except HTTPException:
+        return None
+    return "indirect"
+
 
 @router.post("/share/{token}/add-asset/{asset_id}", status_code=status.HTTP_200_OK)
 def add_asset_to_share_link(
@@ -1458,17 +1375,11 @@ def add_asset_to_share_link(
     if link_project_id and asset.project_id != link_project_id:
         raise HTTPException(status_code=403, detail="Asset does not belong to this share link's project")
 
-    # Check if asset is already the direct target
-    if link.asset_id == asset_id:
-        return {"detail": "Asset already included in this share link"}
-
-    # Check if asset is already in share_link_items
-    existing_item = db.query(ShareLinkItem).filter(
-        ShareLinkItem.share_link_id == link.id,
-        ShareLinkItem.asset_id == asset_id,
-    ).first()
-    if existing_item:
-        return {"detail": "Asset already included in this share link"}
+    # A link that already shows the asset is left alone. Through a folder or the whole
+    # project counts too: adding an item there would convert a folder link, or shrink a
+    # whole-project link to the items it lists.
+    if _link_shows_asset(db, link, asset) is not None:
+        return {"detail": "Asset already included in this share link", "added": False}
 
     # If this is a single-asset share link, migrate to multi-item mode
     if link.asset_id and not link.project_id:
@@ -1496,7 +1407,7 @@ def add_asset_to_share_link(
     # Add the new asset
     db.add(ShareLinkItem(share_link_id=link.id, asset_id=asset_id))
     db.commit()
-    return {"detail": "Asset added to share link"}
+    return {"detail": "Asset added to share link", "added": True}
 
 
 @router.post("/projects/{project_id}/share/multi", response_model=ShareLinkResponse, status_code=status.HTTP_201_CREATED)
@@ -1541,8 +1452,12 @@ def create_multi_share_link(
         password_hash = bcrypt.hashpw(plain_bytes, bcrypt.gensalt()).decode("utf-8")
         try:
             password_encrypted = encrypt_password(body.password)
-        except Exception:
-            pass
+        except Exception as exc:
+            # The hash above is what guests are checked against, so the link is
+            # still protected; only the settings panel cannot show the password.
+            logger.warning(
+                "Could not encrypt a share link password for display: %s", type(exc).__name__,
+            )
 
     link = ShareLink(
         project_id=project_id,
@@ -1560,6 +1475,7 @@ def create_multi_share_link(
         expires_at=body.expires_at,
         appearance=body.appearance.model_dump(),
         created_by=current_user.id,
+        short_code=_generate_unique_short_code(db),
     )
     db.add(link)
     db.flush()
@@ -1572,7 +1488,7 @@ def create_multi_share_link(
 
     db.commit()
     db.refresh(link)
-    return link
+    return _share_link_response(link)
 
 
 # ── Folder share public endpoints ─────────────────────────────────────────────
@@ -1627,8 +1543,8 @@ def get_folder_share_assets(
                 ).order_by(Asset.created_at.desc()).limit(4).all()
                 for pa in preview_assets:
                     mf = _get_latest_media_file(db, pa.id)
-                    if mf and mf.s3_key_thumbnail:
-                        thumb_urls.append(generate_presigned_get_url(mf.s3_key_thumbnail))
+                    if mf and mf.thumbnail_key:
+                        thumb_urls.append(generate_presigned_get_url(mf.thumbnail_key))
                 subfolder_items.append(FolderShareSubfolder(
                     id=sf.id, name=sf.name, item_count=asset_count + child_folder_count, thumbnail_urls=thumb_urls,
                 ))
@@ -1643,13 +1559,14 @@ def get_folder_share_assets(
             ).order_by(Asset.created_at.desc()).offset(offset).limit(per_page).all()
             for a in shared_assets:
                 mf = _get_latest_media_file(db, a.id)
-                thumbnail_url = generate_presigned_get_url(mf.s3_key_thumbnail) if mf and mf.s3_key_thumbnail else None
+                thumbnail_url = generate_presigned_get_url(mf.thumbnail_key) if mf and mf.thumbnail_key else None
                 comment_count = _latest_version_comment_count(db, a.id)
                 asset_items.append(FolderShareAssetItem(
                     id=a.id, name=a.name, asset_type=a.asset_type.value if hasattr(a.asset_type, 'value') else str(a.asset_type),
                     thumbnail_url=thumbnail_url, created_at=a.created_at.isoformat() if a.created_at else "",
                     file_size=mf.file_size_bytes if mf else None,
                     duration_seconds=mf.duration_seconds if mf else None,
+                    file_extension=_file_extension(a, mf),
                     comment_count=comment_count,
                     version_count=(_ready_version_count(db, a.id) if link.show_versions else 1),
                 ))
@@ -1667,7 +1584,7 @@ def get_folder_share_assets(
         if is_project_share:
             # Project share: validate folder belongs to this project
             f = db.query(Folder).filter(Folder.id == folder_id, Folder.deleted_at.is_(None)).first()
-            if not f or f.project_id != link.project_id:
+            if not f or f.project_id != link.project_id or not folder_chain_is_live(db, folder_id):
                 raise HTTPException(status_code=403, detail="Folder is not within the shared project")
             # Multi-share: only the shared folders and their descendants, the same rule
             # validate_asset_in_share applies to assets
@@ -1713,8 +1630,8 @@ def get_folder_share_assets(
         ).order_by(Asset.created_at.desc()).limit(4).all()
         for pa in preview_assets:
             mf = _get_latest_media_file(db, pa.id)
-            if mf and mf.s3_key_thumbnail:
-                thumb_urls.append(generate_presigned_get_url(mf.s3_key_thumbnail))
+            if mf and mf.thumbnail_key:
+                thumb_urls.append(generate_presigned_get_url(mf.thumbnail_key))
             if len(thumb_urls) >= 4:
                 break
 
@@ -1752,8 +1669,8 @@ def get_folder_share_assets(
         duration_seconds = None
         media_file = _get_latest_media_file(db, asset.id)
         if media_file:
-            if media_file.s3_key_thumbnail:
-                thumbnail_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+            if media_file.thumbnail_key:
+                thumbnail_url = generate_presigned_get_url(media_file.thumbnail_key)
             file_size = media_file.file_size_bytes
             duration_seconds = media_file.duration_seconds
 
@@ -1769,6 +1686,7 @@ def get_folder_share_assets(
             thumbnail_url=thumbnail_url,
             file_size=file_size,
             duration_seconds=duration_seconds,
+            file_extension=_file_extension(asset, media_file),
             comment_count=comment_count,
             version_count=(_ready_version_count(db, asset.id) if link.show_versions else 1),
             created_by_name=creator.name if creator else None,
@@ -1888,12 +1806,27 @@ def get_share_stream_url(
             prefer_original=prefer_original,
         )
         url = generate_presigned_get_url(
-            choice.s3_key, download_filename=download_filename(asset, media_file, choice),
+            choice.s3_key,
+            download_filename=download_filename(
+                asset, media_file, choice,
+                # Only the versions the link shows, so a link that hides the
+                # history does not give it away in a file name.
+                version_in_name(shown_versions(db, link, asset), media_file.version_id),
+            ),
+            # Not left to the stored type: see NON_MEDIA_CONTENT_TYPE.
+            response_content_type=(
+                NON_MEDIA_CONTENT_TYPE if asset.asset_type == AssetType.file else None
+            ),
         )
     elif asset.asset_type == AssetType.video and media_file.s3_key_processed:
         # Route through /stream/hls so S3 can stay private (#51)
         hls_token = create_hls_token(media_file.s3_key_processed)
         url = f"/stream/hls/master.m3u8?token={hls_token}"
+    elif asset.asset_type == AssetType.file:
+        # Nothing to play, and the object is never handed out to be opened in
+        # a page (see routers/assets.py). The review screen shows the file's
+        # name and icon, and a download is the only way to its bytes.
+        url = None
     else:
         url = generate_presigned_get_url(media_file.s3_key_processed or media_file.s3_key_raw)
 
@@ -1910,8 +1843,8 @@ def get_share_stream_url(
 
     # Get thumbnail URL
     thumb_url = None
-    if media_file.s3_key_thumbnail:
-        thumb_url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+    if media_file.thumbnail_key:
+        thumb_url = generate_presigned_get_url(media_file.thumbnail_key)
 
     return {
         "url": url,
@@ -1920,6 +1853,9 @@ def get_share_stream_url(
         "version_id": str(media_file.version_id) if media_file.version_id else None,
         "thumbnail_url": thumb_url,
         "duration_seconds": media_file.duration_seconds,
+        # Only for a file that is not media, for its icon and its size line.
+        "file_extension": _file_extension(asset, media_file),
+        "file_size": media_file.file_size_bytes if asset.asset_type == AssetType.file else None,
     }
 
 
@@ -1943,10 +1879,10 @@ def get_share_thumbnail_url(
     validate_asset_in_share(db, link, asset)
 
     media_file = _get_latest_media_file(db, asset.id)
-    if not media_file or not media_file.s3_key_thumbnail:
+    if not media_file or not media_file.thumbnail_key:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
 
-    url = generate_presigned_get_url(media_file.s3_key_thumbnail)
+    url = generate_presigned_get_url(media_file.thumbnail_key)
     return {"url": url}
 
 
@@ -1961,13 +1897,27 @@ def get_share_asset_versions(
     """Public endpoint — optional auth. Lists a shared asset's ready versions for the viewer.
 
     Only returns multiple versions when the share link enables "Show all versions"; otherwise
-    only the latest ready version is exposed to the guest.
+    only the latest ready version is exposed to the guest. `is_current` marks the one the
+    link opens with: the one set as current, else the newest ready one.
     """
     link = validate_share_link_with_session(db, token, share_session=share_session, current_user=current_user)
 
     asset = _get_asset(db, asset_id)
     validate_asset_in_share(db, link, asset)
 
+    versions = shown_versions(db, link, asset)
+    current = next((v for v in versions if v.id == asset.current_version_id), versions[0] if versions else None)
+    return [
+        ShareAssetVersionItem.model_validate(v).model_copy(update={"is_current": v is current})
+        for v in versions
+    ]
+
+
+def shown_versions(db: Session, link: ShareLink, asset: Asset) -> list[AssetVersion]:
+    """The versions of `asset` a holder of `link` may see, newest first: every ready
+    version when the link has "Show all versions" on, otherwise only the latest
+    ready one. The share versions listing and the share verdict routes both go by
+    this, so a guest can only judge a version they can open."""
     versions = db.query(AssetVersion).filter(
         AssetVersion.asset_id == asset.id,
         AssetVersion.deleted_at.is_(None),
@@ -1975,7 +1925,10 @@ def get_share_asset_versions(
     ).order_by(AssetVersion.version_number.desc()).all()
 
     if not link.show_versions:
-        # Version history hidden — expose only the latest ready version.
-        versions = versions[:1]
+        # Version history hidden — expose only the current ready version: the
+        # one set as current, else the newest. `versions` holds exactly the
+        # candidates `current_version` would choose from, newest first.
+        pinned = [v for v in versions if v.id == asset.current_version_id]
+        versions = pinned or versions[:1]
 
     return versions

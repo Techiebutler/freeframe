@@ -38,7 +38,7 @@ FreeFrame is a monorepo with two main applications and supporting infrastructure
 
 | Component | Role |
 |-----------|------|
-| **Traefik** | Reverse proxy, automatic SSL via Let's Encrypt, routes `/api/*` to backend and `/` to frontend |
+| **Traefik** | Reverse proxy, opt-in SSL via Let's Encrypt (`docker-compose.https.yml`), routes `/api/*` to backend and `/` to frontend |
 | **Next.js** | Server-rendered frontend, handles UI, auth cookies, client-side media playback |
 | **FastAPI** | REST API, auth, business logic, SSE events, S3 presigned URLs |
 | **PostgreSQL** | Primary datastore for all entities (users, projects, assets, comments, etc.) |
@@ -176,22 +176,106 @@ Share Link (unauthenticated access, by token)
 └── view     ── read-only
 ```
 
-`User.is_superadmin` is a separate, instance-level flag covering user administration only:
-invite, deactivate, role change, first-run setup. It grants **no** content access and is not
-consulted when resolving asset permissions.
+`User.is_superadmin` is the one instance-level role: the account the first-run setup creates,
+shown as **Admin** in the dashboard. It covers user administration (invite, deactivate, role
+change), instance settings and branding, the Storage page under Settings → Instance, where it lists every
+project's files by name and size, moves them to the trash, restores them and deletes them
+permanently, **and instance-wide project access** — a superadmin may see, open, upload to and
+change every live project without being a member of it.
 
-**Asset access** is resolved by `can_access_asset` in `apps/api/services/permissions.py`, which
-returns true on the first of these that matches:
+That last part lives in exactly one place, `apps/api/services/permissions.py`, in the
+following access checks:
+
+| Function | What a superadmin gets |
+|---|---|
+| `require_project_role` | passes every tier (viewer to owner) on any live project |
+| `require_project_visible` | visible on any live project, not only a public one |
+| `require_asset_access` | reaches any asset whose project is live, and logs it |
+| `can_access_asset` | the same answer as a boolean, for filtering a list; never logs |
+| `can_access_asset_audited` | the same boolean, and logs an access the Admin role alone allowed; for a request that names the asset ids |
+| `project_events_denial` | may subscribe to any live project's event stream |
+
+No router repeats the rule, so a new endpoint that calls one of these inherits it rather than
+having to remember it. `routers/comments.py` was the last router with a membership query of its
+own (editing and deleting someone else's comment, and deleting an attachment); it now goes
+through `require_project_role` as well, with the refusal wording those routes always gave.
+The membership a superadmin is answered with is a **transient**
+`ProjectMember` that is never added to the session: the project's member list, its member count
+and its emails keep saying they are not a member.
+
+What this deliberately does **not** change:
+
+- **Project roles.** owner > editor > reviewer > viewer behaves exactly as before, and a
+  project owner still has no access to a project they are not in.
+- **Share links and the customer-facing viewer.** Share-link validation reads nothing off a
+  signed-in user, so the flag cannot change which links resolve or what a guest sees.
+- **Original downloads.** With original downloads disabled, `may_download_original` still
+  checks real membership or asset authorship, not the Admin role. Where a transcode exists,
+  a non-member admin gets that file and a 403 for `rendition=original`. To get the master,
+  they can add themselves to the project or enable original downloads. The helper is shared with
+  share-link downloads and does not grant an admin exception.
+- **A deleted project.** Still 404 for everyone, superadmin included.
+
+**Auditing.** Every path that the Admin role **alone** allowed is logged, reads included: an
+`ActivityLog` row with
+`action="admin_project_access"` and a payload naming `via: "superadmin"`, the role they actually
+held (`membership`, or `"none"`), the `scope` that let them in and the `required_role` where the
+scope is a tier. `scope` is a role tier for the project gate, `"asset"` for the asset, version,
+comment and attachment path (`GET /assets/batch` included, so one batch read logs what the
+per-asset reads it replaces would have), and `"events"` for the live stream at connect.
+
+What a **public project** already opens to every signed-in account is therefore not logged, and
+that is the rule working rather than a gap: the Admin role allowed nothing there, so there is no
+administrative access to record. That covers reading the project and, behind the asset gate, the
+comment actions a public project opens to any signed-in account (posting a comment, replying,
+resolving, reacting, adding an attachment). `require_project_visible` takes the admin branch only
+for a non-member on a private project, and `asset_access_reason` answers `"public"` before it
+considers the flag, so `require_asset_access` writes nothing there either. The other write gate
+does log on a public project: `require_project_role` never consults `is_public`, so a rename, a
+settings save, a membership change, an upload, a share link and a delete each leave their row
+whether the project is public or private.
+
+The instance-wide lists are **not** logged: `GET /projects?scope=all`, the Storage overview
+(`GET /admin/storage`) and the admin trash. They list projects and storage totals; the trash also
+lists trashed asset and version names from inside projects, including private ones. A row
+per listed project on every page open would bury the rows that matter. Opening one project from
+them does log, including reading its file list (`GET /admin/storage/projects/{id}`).
+
+**One row per request and project, not one per object.** A listing runs the gate for every item
+it returns and `GET /events/{project_id}` re-checks for as long as the stream stays open, so a
+row per check would turn one open tab into unbounded rows. The bookkeeping lives in
+`Session.info`, which is the request scope, and a heavier access later in the same request
+rewrites the row instead of adding one. `can_access_asset` therefore has no audit hook at all:
+it is also read per item to resolve mentions and filter comments, where the user named nothing.
+
+**The audit outlives what it audits.** Nothing prunes `activity_logs` on a schedule, and the
+retention collector, which does delete a purged project's or asset's history, keeps the admin
+audit actions (`admin_project_access`, `admin_bulk_delete`, `admin_restore`,
+`admin_trash_purge`). Their foreign key is cleared, since the row it named is gone, and the id
+moves into `payload` as `purged_project_id` or `purged_asset_id`
+(`tasks/cleanup_tasks.py:_purge_activity_logs`). So a superadmin's read of a project, followed
+by a trash and a purge, still has a record of the read.
+
+The row is added to the session and carried by the request's own commit, so a write that ends in
+a rollback leaves nothing behind. A read-only request commits nothing of its own, so `get_db`
+commits the row on its way out, and only ever when those rows are the whole of the pending work
+(`permissions.persist_admin_access_audit`).
+
+**Asset access** is resolved by `asset_access_reason` in `apps/api/services/permissions.py`,
+which returns why the caller may reach the asset, on the first of these that matches:
 
 1. The user created the asset (`Asset.created_by`)
 2. The user is a `ProjectMember` in any role
 3. The asset is shared directly with the user (`AssetShare.shared_with_user_id`)
 4. The project is public (`Project.is_public`) — any authenticated user may reach it
+5. The user is an instance superadmin (`User.is_superadmin`)
 
-Anything outside those four paths requires a `ShareLink` token. A share link targets an asset,
+Anything outside those five paths requires a `ShareLink` token. A share link targets an asset,
 a folder, a project, or an explicit set of items, and may be password-protected; folder-scoped
 links apply transitively to the folder's contents. Guests commenting through a share link are
 recorded in the `GuestUser` table with email and name only, no account required.
+
+**Everything requires a live project.** A deleted project (one with `deleted_at` set) is treated as gone on every path: `require_project_role` and the project listings answer 404 *Project not found*, `can_access_asset` refuses its assets, and a share link resolves only while its project, its asset or folder, and every folder above that are live, answering 404 *Share link not found* like an unknown token otherwise. Deleting a folder or asset leaves its share links in place, so restoring it brings them back. See [GHSA-w8vh-2j74-m3hw](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-w8vh-2j74-m3hw).
 
 > **Note:** `AssetShare.shared_with_team_id` is still written by the two `share/team` endpoints
 > but is never read when resolving access, so a team share currently grants access to nobody.
@@ -218,7 +302,7 @@ channel `project:{project_id}`, and anything published there reaches the browser
 | `transcode_failed` | `{asset_id, error}` | Processing failed |
 | `new_comment` | `{asset_id, comment_id, author}` | Comment posted, including replies and guest comments |
 | `comment_resolved` | `{comment_id, resolved}` | Comment resolved or unresolved (the endpoint toggles) |
-| `approval_updated` | `{asset_id, user_id, status}` | Approval status changed |
+| `approval_updated` | `{asset_id, version_id, status?}` | A verdict was given, changed, cleared or removed. `status` is sent only on give and change; clear and remove omit it |
 
 All six are published through `event_service.publish_sync`, which is the single emit path. It
 is best-effort: every call site publishes after its commit, and a broker that is down or slow
@@ -250,7 +334,38 @@ review workflow.
 `Notification` and `ActivityLog`. Nothing filters the column automatically — every query does
 it by hand. Soft deletion is also not permanent: `tasks/cleanup_tasks.py` hard-deletes
 soft-deleted rows and reclaims their S3 objects after `SOFT_DELETE_RETENTION_DAYS`
-(default 30).
+(default 30), and an admin can do the same earlier for chosen items from the trash
+(`POST /admin/trash/purge`).
+
+**Deleting one version** (`DELETE /assets/{asset_id}/versions/{version_id}`, editor role) is
+such a soft delete. The version, its comments and its approvals leave the version, comment and
+approval listings, share links included; a notification keeps quoting such a comment.
+`POST /assets/{asset_id}/versions/{version_id}/restore` brings them back until the retention purge
+hard-deletes them, or an admin deletes the version permanently from the trash before then. A
+version that ran (processing or ready) comes back, and a failed one only while storage still holds
+its master (one `HEAD` on the raw key, the check `_holds_a_master` draws for the reaper): a
+transcode failure can be someone's only copy of the original, while the reaper soft-deletes failed
+uploads without a file on its own, so such a row may be empty. The rule is the
+admin trash's too (`services/restore_rules.py`). `GET /assets/{asset_id}/deleted-versions` lists,
+for editors and above only, exactly the deleted versions that can still be restored and until when
+(`deleted_at` plus `SOFT_DELETE_RETENTION_DAYS`). A version cannot be deleted this way when no
+other version of the asset is ready (delete the asset instead, or wait for a transcode to finish: a
+version still processing does not play yet and can still fail), and neither can an upload in
+flight (discard it).
+A deleted version's bytes stay in the bucket until the purge reclaims them, while its project's
+own storage figure stops counting it at once.
+Version numbers come from a per-asset counter (`assets.last_version_number`), not from the
+surviving rows, so a purged version's number is never handed out again: "v2" in a comment export
+or a share URL names one cut for the life of the asset.
+**The current version** is the one an editor set with `PUT /assets/{asset_id}/current-version`
+(`assets.current_version_id`, ready versions only), else the newest; everything that asks for an
+asset's latest version (grid, review page, share links that show the latest, downloads, the
+comment export) resolves it through `services.versions.current_version`. Deleting that version
+on its own ends the setting, from the version switcher or the Storage page alike
+(`services.versions.end_current_version`), and no restore brings it back; deleting the whole asset
+or project keeps it. A newer version becoming ready ends it too. The Storage page refuses to delete
+the version an asset shows on its own, and with a version set as current that is the one it holds
+back rather than the newest.
 
 Key entity relationships:
 
@@ -281,3 +396,99 @@ migrated database. They are created by the initial migration and were never drop
 have no ORM model and no route behind them. Ignore them.
 
 **ORM:** SQLAlchemy 2.0 with Alembic for migrations.
+
+---
+
+## Storage Accounting
+
+Two columns on `media_files` hold everything the storage figures are built from, so no code
+path has to list the object store to answer "how big is this":
+
+| Column | Holds | Written by |
+|---|---|---|
+| `file_size_bytes` | the uploaded original | `POST /upload/initiate`, reconciled at `/upload/complete` |
+| `derived_size_bytes` | everything the transcode produced for that version | the transcode job |
+
+`derived_size_bytes` is measured once, when a job finishes, with a single listing of its own
+output prefix (`processed/{project_id}/{asset_id}/{version_id}`). That prefix covers the HLS
+renditions, the single-file MP4/MP3/WebP, the poster thumbnail and the audio waveform, which is
+why it is measured as a prefix rather than key by key.
+
+**NULL means "not measured", never "nothing derived."** Every row written before the column
+existed is NULL until `backfill_media_derived_size` (`apps/api/tasks/storage_tasks.py`,
+maintenance queue, idempotent and resumable) has summed its prefix. Reports count those rows
+and say how many there are instead of summing NULL as zero, which would claim a total the
+bucket does not hold. A prefix that holds nothing is recorded as `0`, so a later run does not
+list it again.
+
+**Nothing runs the backfill on its own.** There is no beat entry and no button in this change:
+a measurement raises the figure the cap is enforced against, so it happens when an administrator
+asks for it (`POST /admin/storage/backfill`, or the command in the upgrade notes), not on a timer
+behind their back. New uploads need none of it, because the transcode measures its own output.
+A transcode whose bookkeeping listing failed therefore stays unmeasured until a backfill is run;
+`unmeasured_files` is how that shows.
+
+The backfill selects exactly the rows the figures count (`committed_media` with the NULL filter
+on it), the trash included, so after a complete run `unmeasured_files` really is zero and a
+restored asset does not come back unmeasured. It works in keyset batches of `BATCH_SIZE`, so an
+instance with a hundred thousand unmeasured files costs the worker the same memory as one with
+two hundred, and the keyset carries `(created_at, id)` because a row whose listing failed stays
+NULL and paging on the NULL filter alone would hand it out forever. Each write is conditional
+(`UPDATE ... WHERE derived_size_bytes IS NULL`), so a transcode that finishes inside a batch
+keeps its own figure and a row purged mid-batch is a no-op. It takes a Postgres advisory lock on
+a connection of its own, so a second call to `POST /admin/storage/backfill` returns instead of
+paying for the same listings again and the per-batch commits cannot move the lock to another
+backend. Listings use a bounded S3 client, and `MAX_CONSECUTIVE_LISTING_FAILURES` failures in a
+row end the run rather than spending one request per remaining row on a store that is down. It
+pauses between batches to leave S3 request budget for the people working on the instance.
+
+`derived_size_bytes` is measured for a *version's* output prefix but stored per media file, and
+`uq_media_files_version_id` holds the one row per version that makes those two the same thing. A
+version that has to carry several files is then a decision, with the total moving to
+`asset_versions`, rather than a silently doubled figure.
+
+**What "used storage" means** is defined once, in `apps/api/services/storage.py`
+(`committed_media` with `_USED_SUM` on it): every byte the bucket still holds for a media file
+whose version is in `processing` or `ready` — the original (`file_size_bytes`) plus whatever the
+transcode wrote for it (`derived_size_bytes`). An `uploading` or `failed` version is not counted,
+because its bytes are not (reliably) in the bucket. **The trash is counted**, because deleting is
+not freeing: a soft-deleted project, asset or version keeps its objects until the retention
+collector removes them, or until an admin deletes it permanently from the trash
+(`POST /admin/trash/purge`). The admin overview, the member indicator on `GET /instance/settings`,
+the per-project figures and the upload guard are all that one sum, so no surface can report
+space as free that the next upload is refused for.
+
+Two scoped views refine it with a single filter each, `live_media` and `trashed_media`, so no
+second query can drift from it. The per-project rows, the asset tree and a project's own figure
+are `live_media`: those are lists of things somebody can still open. `trash_bytes` in the
+overview is `trashed_media`, the part of used that emptying the trash would free, which is why
+it reads "of which" and not "plus" — the live rows plus that figure add up to used.
+
+**The overview returns a bounded list.** `GET /admin/storage` answers with the largest
+`limit` projects (default 200, maximum 1000) and `project_count` for how many there are; the
+byte totals in the summary are always instance-wide, so a truncated list says so rather than
+looking complete.
+
+**The storage cap is enforced against that same figure** (`instance_storage_used_bytes`, which
+is `instance_storage_totals()["used_bytes"]`, read by `storage_cap_error`). Derived bytes are in
+it because the bucket holds them: a cap that ignored the renditions would be a cap on a fraction
+of the storage it is set against, and a header that counted them while the cap did not reported
+"0 B free" over an upload that still went through. The price is that an instance which has only
+just measured its renditions reads fuller than it did the day before on an unchanged bucket;
+`derived_size_bytes IS NULL` is "not measured yet" and counts as nothing until it is measured,
+`unmeasured_files` says how many of those are left, and the upgrade note tells an administrator
+to re-check the cap once the backfill has finished.
+
+**Not counted anywhere**, because no row records their size: project posters, instance branding
+logos, user avatars, the `watermarked/` renders `apply_watermark` writes, and any object in the
+bucket that no live row points at (the orphan sweep's job). Comment attachments are the one
+exception that does record a size (`comment_attachments.file_size_bytes`) and is
+still left out on purpose: this figure is media, and pulling a second table into it would make
+the one definition two. Objects whose rows are in the trash **are** counted, as above; what is
+missing is only what no row owns. The figure is therefore the media the database knows the size
+of, not the bucket's total, and should not be read as one.
+
+**The cap is soft by exactly one transcode.** `storage_cap_error` is given the incoming original
+only (`services/storage.py`), because the renditions that upload will produce do not exist yet.
+An instance can therefore finish an upload a little over its cap, after which the next upload is
+refused.

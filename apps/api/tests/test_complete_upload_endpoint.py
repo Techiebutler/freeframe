@@ -391,6 +391,11 @@ def test_retry_survives_a_storage_blip_as_a_conflict_not_a_crash(
 
     assert resp.status_code == 503
     assert resp.headers["Retry-After"] == "5"
+    assert resp.json()["detail"] == {
+        "code": "storage_unavailable",
+        "message": "Could not reach storage to check this upload. Please retry.",
+        "retry_after": 5,
+    }
     assert version.processing_status == ProcessingStatus.processing
     assert dispatched == []
 
@@ -562,7 +567,7 @@ def test_abort_does_not_fail_a_version_that_already_finished(
     """The client aborts from the catch of every completion failure.
 
     A lost response to a *successful* complete would otherwise mark a finished,
-    transcoded version failed, and the reaper deletes those a day later.
+    transcoded version failed, and nothing ever moves a failed version back.
     """
     version = MagicMock()
     version.id = uuid.uuid4()

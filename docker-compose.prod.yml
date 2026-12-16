@@ -5,9 +5,9 @@
 #   cp .env.example .env.prod        # configure your settings
 #   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 #
-# SSL: Set DOMAIN and ACME_EMAIL in .env.prod for automatic
-#      Let's Encrypt certificates. Without a domain, it runs
-#      on HTTP only (port 80).
+# SSL: This file alone serves HTTP only (port 80) and requests no
+#      certificate. For automatic Let's Encrypt certificates, set DOMAIN
+#      and ACME_EMAIL in .env.prod and add -f docker-compose.https.yml.
 # ============================================================
 
 services:
@@ -19,7 +19,7 @@ services:
       - --providers.docker.exposedbydefault=false
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
-      # Let's Encrypt automatic certificates (requires DOMAIN and ACME_EMAIL)
+      # Let's Encrypt resolver; certificates are requested only with -f docker-compose.https.yml
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
@@ -120,6 +120,8 @@ services:
   #     "
 
   api:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile.prod
@@ -134,12 +136,13 @@ services:
         condition: service_healthy
     command: >
       sh -c "cd /workspace/apps/api && alembic upgrade head && cd /workspace &&
-      gunicorn apps.api.main:app
+      exec gunicorn apps.api.main:app
       -w $${API_WORKERS:-4}
       -k uvicorn.workers.UvicornWorker
       --bind 0.0.0.0:8000
       --timeout 120
-      --graceful-timeout 30"
+      --graceful-timeout 30
+      --access-logfile -"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -163,7 +166,13 @@ services:
       - traefik.http.services.api.loadbalancer.server.port=8000
     restart: unless-stopped
 
+  # `exec` in the five Celery commands replaces the shell, which does not pass
+  # SIGTERM on: without it a stop never reached Celery, so the worker kept taking
+  # tasks until it was killed. `init: true` reaps ffmpeg processes whose parent
+  # worker process died, which the shell used to do.
   worker:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile.prod
@@ -174,10 +183,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: sh -c "celery -A apps.api.tasks.celery_app worker -Q transcoding -c $${TRANSCODING_CONCURRENCY:-2} --loglevel=warning"
+    init: true
+    command: sh -c "exec celery -A apps.api.tasks.celery_app worker -Q transcoding -c $${TRANSCODING_CONCURRENCY:-2} --loglevel=$${CELERY_LOGLEVEL:-info}"
     restart: unless-stopped
 
   email_worker:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile.prod
@@ -186,14 +198,38 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    command: sh -c "celery -A apps.api.tasks.celery_app worker -Q email_high,email_low -c $${EMAIL_CONCURRENCY:-2} --loglevel=warning"
+    init: true
+    command: sh -c "exec celery -A apps.api.tasks.celery_app worker -Q email_high,email_low -c $${EMAIL_CONCURRENCY:-2} --loglevel=$${CELERY_LOGLEVEL:-info}"
     restart: unless-stopped
 
-  # Housekeeping: retention GC, stale-upload reaper, orphan sweep, watermarking.
+  # Outgoing webhook deliveries. A worker of its own so an endpoint that is slow
+  # or gone can never hold an email_high slot (a magic code someone is waiting
+  # on) and so it can be scaled apart. It reads the database to build the body.
+  webhook_worker:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile.prod
+    env_file:
+      - .env.prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    init: true
+    command: sh -c "exec celery -A apps.api.tasks.celery_app worker -Q webhooks -c $${WEBHOOK_CONCURRENCY:-1} --loglevel=$${CELERY_LOGLEVEL:-info}"
+    restart: unless-stopped
+
+  # Housekeeping: retention GC, stale-upload reaper, orphan sweep. (Watermarking
+  # runs on the transcoding worker, see apps/api/tasks/celery_app.py.)
   # Kept off the transcoding worker (these hold a slot for minutes while a video
   # waits) and off the email worker (a magic code queued behind a full bucket
   # listing is a login someone is waiting on).
   maintenance_worker:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile.prod
@@ -204,10 +240,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: sh -c "celery -A apps.api.tasks.celery_app worker -Q maintenance -c $${MAINTENANCE_CONCURRENCY:-1} --loglevel=warning"
+    init: true
+    command: sh -c "exec celery -A apps.api.tasks.celery_app worker -Q maintenance -c $${MAINTENANCE_CONCURRENCY:-1} --loglevel=$${CELERY_LOGLEVEL:-info}"
     restart: unless-stopped
 
   beat:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile.prod
@@ -216,16 +255,18 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    command: sh -c "celery -A apps.api.tasks.celery_app beat --loglevel=warning -s /tmp/celerybeat-schedule"
+    init: true
+    command: sh -c "exec celery -A apps.api.tasks.celery_app beat --loglevel=$${CELERY_LOGLEVEL:-info} -s /tmp/celerybeat-schedule"
     restart: unless-stopped
 
   web:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: ./apps/web
       dockerfile: Dockerfile.prod
       args:
         NEXT_PUBLIC_API_URL: /api
-        NEXT_PUBLIC_UPLOAD_CONCURRENCY: ${NEXT_PUBLIC_UPLOAD_CONCURRENCY:-5}
         NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
     env_file:
       - .env.prod

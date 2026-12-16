@@ -19,7 +19,7 @@ export interface CommentWithReplies extends Comment {
   guest_author: {
     id: string
     name: string
-    email: string
+    email?: string | null
   } | null
 }
 

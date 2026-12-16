@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
-import { useUploadStore } from '@/stores/upload-store'
+import { useUploadStore, visibleFiles, isOnItsWay, uploadsThatWouldStop } from '@/stores/upload-store'
 import { useNotificationStore } from '@/stores/notification-store'
 import { useBranding } from '@/components/shared/branding-provider'
 import { useResolvedTheme } from '@/hooks/use-resolved-theme'
@@ -26,6 +26,8 @@ import { NotificationDrawer } from './notification-drawer'
 import useSWR from 'swr'
 import { api } from '@/lib/api'
 import { StorageUsage, StorageRing } from '@/components/shared/storage-usage'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { useAfterClose } from '@/components/shared/item-menu'
 import type { InstanceSettings } from '@/types'
 
 interface NavItem {
@@ -47,11 +49,13 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   const pathname = usePathname()
   const { user, logout, isSuperAdmin } = useAuthStore()
   const togglePanel = useUploadStore((s) => s.togglePanel)
+  const setPanelOpen = useUploadStore((s) => s.setPanelOpen)
   const panelOpen = useUploadStore((s) => s.panelOpen)
+  // Only when open: every store write is a write of the persisted upload rows.
+  const closeUploadsPanel = () => { if (panelOpen) setPanelOpen(false) }
   // A count, not the rows, so progress writes don't re-render the sidebar.
-  const activeUploads = useUploadStore(
-    (s) => s.files.filter((f) => f.status === 'uploading' || f.status === 'pending' || f.status === 'processing').length,
-  )
+  // The signed-in account's uploads only, though another's may still be running.
+  const activeUploads = useUploadStore((s) => visibleFiles(s).filter(isOnItsWay).length)
   const { unreadCount, fetchNotifications } = useNotificationStore()
   const { orgName, orgLogoDark, orgLogoLight } = useBranding()
   // Resolved, not the raw preference: 'system' is neither 'light' nor 'dark',
@@ -64,6 +68,24 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     lightUrl: orgLogoLight,
   })
   const [notifOpen, setNotifOpen] = React.useState(false)
+  // The Log out confirmation, and how many uploads it says will stop. Counted
+  // when the item is picked and left alone after, so the sentence does not
+  // change under the pointer, or while the dialog fades out.
+  const [logoutAsk, setLogoutAsk] = React.useState({ open: false, uploads: 0 })
+
+  // Logging out loads /login, which takes every upload this tab is running or
+  // holding with it, so ask first. Nothing is cleared until the answer is yes.
+  //
+  // The question is asked once the menu has fully closed, not from inside the
+  // pick: a dialog that opens while the closing menu still holds <body> at
+  // `pointer-events: none` saves that lock as the value to restore, and the
+  // page can stay unclickable after Cancel. See `useAfterClose`.
+  const { schedule: afterMenuCloses, onCloseAutoFocus } = useAfterClose()
+  function requestLogout() {
+    const n = uploadsThatWouldStop()
+    if (n === 0) logout()
+    else afterMenuCloses(() => setLogoutAsk({ open: true, uploads: n }))
+  }
   const { data: instance } = useSWR<InstanceSettings>(
     '/instance/settings',
     () => api.get<InstanceSettings>('/instance/settings'),
@@ -122,7 +144,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
               <Link
                 key={item.href}
                 href={item.href}
-                onClick={() => setNotifOpen(false)}
+                onClick={() => { setNotifOpen(false); closeUploadsPanel() }}
                 className={cn(
                   'group relative flex items-center rounded-md transition-colors duration-100',
                   collapsed ? 'justify-center h-9 w-9 mx-auto' : 'gap-2.5 px-2.5 h-9',
@@ -147,9 +169,11 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
             )
           })}
 
-          {/* Notifications button */}
+          {/* Notifications button. The rail stays live beside the uploads
+              panel, and the drawer opens in the panel's place, so it closes the
+              panel rather than opening on top of it. */}
           <button
-            onClick={() => setNotifOpen((v) => !v)}
+            onClick={() => { closeUploadsPanel(); setNotifOpen((v) => !v) }}
             className={cn(
               'group relative flex w-full items-center rounded-md transition-colors duration-100',
               collapsed ? 'justify-center h-9 w-9 mx-auto' : 'gap-2.5 px-2.5 h-9',
@@ -192,7 +216,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
             <div className="relative shrink-0">
               <Upload className="h-[18px] w-[18px]" strokeWidth={panelOpen ? 2 : 1.5} />
               {activeUploads > 0 && (
-                <span className="absolute -top-1 -right-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-white">
+                <span className="absolute -top-1 -right-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-accent-foreground">
                   {activeUploads}
                 </span>
               )}
@@ -254,10 +278,12 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                 align={collapsed ? 'start' : 'end'}
                 sideOffset={8}
                 className="z-50 min-w-[180px] rounded-lg border border-border bg-bg-elevated p-1 shadow-xl animate-slide-up"
+                onCloseAutoFocus={onCloseAutoFocus}
               >
                 <DropdownMenu.Item asChild>
                   <Link
                     href="/settings/profile"
+                    onClick={closeUploadsPanel}
                     className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-text-secondary hover:bg-bg-hover hover:text-text-primary focus:outline-none"
                   >
                     <User className="h-4 w-4" />
@@ -266,7 +292,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                 </DropdownMenu.Item>
                 <DropdownMenu.Item asChild>
                   <Link
-                    href={isSuperAdmin ? '/settings/admin' : '/settings/appearance'}
+                    href={isSuperAdmin ? '/settings/instance/users' : '/settings/appearance'}
+                    onClick={closeUploadsPanel}
                     className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-text-secondary hover:bg-bg-hover hover:text-text-primary focus:outline-none"
                   >
                     <Settings className="h-4 w-4" />
@@ -275,7 +302,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="my-1 h-px bg-border" />
                 <DropdownMenu.Item
-                  onSelect={logout}
+                  onSelect={requestLogout}
                   className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-status-error hover:bg-status-error/10 focus:outline-none"
                 >
                   <LogOut className="h-4 w-4" />
@@ -306,7 +333,20 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
       </aside>
 
       {/* Notification Drawer */}
-      <NotificationDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />
+      <NotificationDrawer
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        railCollapsed={collapsed}
+      />
+
+      <ConfirmDialog
+        open={logoutAsk.open}
+        onOpenChange={(open) => setLogoutAsk((ask) => ({ ...ask, open }))}
+        title={`${logoutAsk.uploads} ${logoutAsk.uploads === 1 ? 'upload' : 'uploads'} will stop. Log out anyway?`}
+        confirmLabel="Log out"
+        variant="danger"
+        onConfirm={logout}
+      />
     </>
   )
 }

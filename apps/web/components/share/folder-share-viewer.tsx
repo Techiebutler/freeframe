@@ -1,5 +1,7 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
+import { clearTokens } from '@/lib/auth'
 import * as React from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
@@ -14,7 +16,6 @@ import {
   Music,
   Loader2,
   MessageSquare,
-  Layers,
   PanelRightClose,
   PanelRightOpen,
   ArrowLeft,
@@ -26,16 +27,22 @@ import { useReview, type CreateCommentPayload } from '@/components/review/review
 import { useReviewStore } from '@/stores/review-store'
 import { fetchDownloadUrl, fetchShareDownloadOptions, handleDownload, triggerDownload } from './share-download'
 import { DownloadMenu } from '@/components/shared/download-menu'
+import { AssetTypeIcon } from '@/components/shared/file-type-icon'
+import { DurationBadge, VersionCountBadge } from '@/components/shared/asset-thumbnail-badges'
 import { CommentCountBadge } from '@/components/shared/comment-count-badge'
 import { ShareReviewScreen } from './share-review-screen'
-import { useBranding } from '@/components/shared/branding-provider'
+import { ShareBrandMark } from './share-brand-mark'
+import { usePageTitle } from '@/hooks/use-page-title'
+import { SHARE_ASSETS_PAGE_SIZE } from '@/lib/share-page'
 import { Avatar } from '@/components/shared/avatar'
+import { CommentBody } from '@/lib/linkify'
 import type {
   SharePermission,
   ShareLinkAppearance,
   FolderShareAssetsResponse,
   FolderShareAssetItem,
   FolderShareSubfolder,
+  ShareBranding,
 } from '@/types'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -62,12 +69,8 @@ interface FolderShareViewerProps {
   allowDownload: boolean
   showVersions: boolean
   appearance: ShareLinkAppearance
-  branding: {
-    logo_url?: string
-    primary_color?: string
-    custom_title?: string
-    custom_footer?: string
-  } | null
+  /** The project's, sent for every link type: header logo, accent and footer. */
+  branding: ShareBranding | null
   onAssetClick?: (assetId: string) => void
 }
 
@@ -94,24 +97,6 @@ function formatShortDate(dateStr: string): string {
     month: 'short',
     day: 'numeric',
   })
-}
-
-function formatDuration(seconds: number): string {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
-function getAssetTypeIcon(assetType: string): React.ElementType {
-  switch (assetType) {
-    case 'video': return Video
-    case 'audio': return Music
-    case 'image':
-    case 'image_carousel': return ImageIcon
-    default: return File
-  }
 }
 
 function getAssetTypeBadgeLabel(assetType: string): string {
@@ -236,7 +221,7 @@ function SubfolderCard({ subfolder, onClick }: SubfolderCardProps) {
 
 // ─── List row thumbnail with error fallback ───────────────────────────────────
 
-function ListRowThumb({ asset, TypeIcon }: { asset: FolderShareAssetItem; TypeIcon: React.ElementType }) {
+function ListRowThumb({ asset }: { asset: FolderShareAssetItem }) {
   const [imgError, setImgError] = React.useState(false)
   return (
     <div className="h-14 w-14 shrink-0 rounded-md overflow-hidden bg-bg-tertiary flex items-center justify-center">
@@ -244,7 +229,7 @@ function ListRowThumb({ asset, TypeIcon }: { asset: FolderShareAssetItem; TypeIc
         // eslint-disable-next-line @next/next/no-img-element
         <img src={asset.thumbnail_url} alt={asset.name} className="h-full w-full object-cover" onError={() => setImgError(true)} />
       ) : (
-        <TypeIcon className="h-6 w-6 text-text-tertiary/60" />
+        <AssetTypeIcon asset={asset} className="h-6 w-6 text-text-tertiary/60" />
       )}
     </div>
   )
@@ -266,7 +251,6 @@ interface AssetGridCardProps {
 }
 
 function AssetGridCard({ asset, allowDownload, token, shareSession, isSelected, onSelect, onOpen, aspectClass = 'aspect-[16/10]', thumbnailScale = 'fill', showCardInfo = true }: AssetGridCardProps) {
-  const TypeIcon = getAssetTypeIcon(asset.asset_type)
   const [imgError, setImgError] = React.useState(false)
 
   return (
@@ -294,30 +278,19 @@ function AssetGridCard({ asset, allowDownload, token, shareSession, isSelected, 
         ) : (
           <div className="absolute inset-0 flex items-center justify-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-bg-hover text-text-secondary">
-              <TypeIcon className="h-7 w-7" />
+              <AssetTypeIcon asset={asset} className="h-7 w-7" />
             </div>
           </div>
         )}
 
         {/* Version count badge — top left (only when multiple versions exist) */}
-        {(asset.version_count ?? 1) > 1 && (
-          <div className="absolute top-2 left-2 flex items-center gap-1 bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5" title={`${asset.version_count} versions`}>
-            <Layers className="h-3 w-3 text-text-primary" />
-            <span className="text-[10px] font-medium text-text-primary tabular-nums">{asset.version_count}</span>
-          </div>
-        )}
+        <VersionCountBadge count={asset.version_count} />
 
         {/* Comment count badge — bottom left */}
         <CommentCountBadge count={asset.comment_count} />
 
         {/* Duration badge — bottom right (video/audio) */}
-        {asset.duration_seconds != null && asset.duration_seconds > 0 && (
-          <div className="absolute bottom-2 right-2 bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5">
-            <span className="text-[10px] font-medium text-text-primary tabular-nums">
-              {formatDuration(asset.duration_seconds)}
-            </span>
-          </div>
-        )}
+        <DurationBadge seconds={asset.duration_seconds} />
 
         {/* Download button overlay */}
         {allowDownload && (
@@ -339,7 +312,7 @@ function AssetGridCard({ asset, allowDownload, token, shareSession, isSelected, 
       {/* Info — name, author, date */}
       {showCardInfo && (
         <div className="px-3 py-2.5">
-          <p className="text-sm font-medium text-text-primary line-clamp-1">{asset.name}</p>
+          <p className="text-sm font-medium text-text-primary line-clamp-1">{assetDisplayName(asset)}</p>
           <p className="text-xs text-text-tertiary mt-0.5 truncate">
             {asset.created_by_name && <>{asset.created_by_name} &middot; </>}
             {formatShortDate(asset.created_at)}
@@ -394,7 +367,7 @@ export interface GuestComment {
   guest_email: string
   author_name?: string
   author?: { id: string; name: string; avatar_url?: string | null; avatar_color?: string | null } | null
-  guest_author?: { id: string; name: string; email: string } | null
+  guest_author?: { id: string; name: string; email?: string | null } | null
   created_at: string
   timecode_start?: number | null
   replies?: GuestComment[]
@@ -436,7 +409,7 @@ function RightPanel({ selectedAsset, token, permission, allowDownload, onOpenAss
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Asset name header — minimal */}
       <div className="px-4 py-3 border-b border-border shrink-0">
-        <h3 className="text-sm font-semibold text-text-primary truncate">{selectedAsset.name}</h3>
+        <h3 className="text-sm font-semibold text-text-primary truncate">{assetDisplayName(selectedAsset)}</h3>
       </div>
 
       {/* Comments section */}
@@ -515,7 +488,7 @@ export function ShareCommentList({ comments, loading, canComment, onReply }: Sha
                   <span className="text-2xs text-text-tertiary">{formatShortDate(comment.created_at)}</span>
                   <span className="ml-auto text-2xs text-text-tertiary">#{i + 1}</span>
                 </div>
-                <p className="text-sm text-text-secondary mt-1 leading-relaxed">{comment.body}</p>
+                <p className="text-sm text-text-secondary mt-1 leading-relaxed"><CommentBody body={comment.body} /></p>
                 {comment.timecode_start != null && (
                   <span className="inline-flex items-center gap-1 mt-1 text-[10px] text-accent font-mono bg-accent/10 px-1.5 py-0.5 rounded">
                     {Math.floor(comment.timecode_start / 60)}:{String(Math.floor(comment.timecode_start % 60)).padStart(2, '0')}
@@ -549,7 +522,7 @@ export function ShareCommentList({ comments, loading, canComment, onReply }: Sha
                           <span className="text-xs font-medium text-text-primary">{rName}</span>
                           <span className="text-2xs text-text-tertiary">{formatShortDate(r.created_at)}</span>
                         </div>
-                        <p className="text-xs text-text-secondary mt-0.5">{r.body}</p>
+                        <p className="text-xs text-text-secondary mt-0.5"><CommentBody body={r.body} /></p>
                       </div>
                     </div>
                   )
@@ -572,6 +545,8 @@ interface AssetViewerProps {
   permission: SharePermission
   allowDownload: boolean
   showVersions: boolean
+  theme: 'dark' | 'light'
+  projectLogoUrl: string | null
   onBack: () => void
 }
 
@@ -605,7 +580,7 @@ function HlsVideo({ src, className }: { src: string; className?: string }) {
   return <video ref={videoRef} controls className={className} />
 }
 
-function AssetViewer({ token, shareSession, asset, permission, allowDownload, showVersions, onBack }: AssetViewerProps) {
+function AssetViewer({ token, shareSession, asset, permission, allowDownload, showVersions, theme, projectLogoUrl, onBack }: AssetViewerProps) {
   // Use the same ReviewProvider as the project review page, but with shareToken
   // This gives us the same video player, image viewer, comment panel, etc.
   return (
@@ -614,10 +589,12 @@ function AssetViewer({ token, shareSession, asset, permission, allowDownload, sh
         token={token}
         shareSession={shareSession}
         assetId={asset.id}
-        assetName={asset.name}
+        assetName={assetDisplayName(asset)}
         permission={permission}
         allowDownload={allowDownload}
         showVersions={showVersions}
+        theme={theme}
+        projectLogoUrl={projectLogoUrl}
         onBack={onBack}
       />
     </div>
@@ -653,15 +630,16 @@ export function FolderShareViewer({
   const [searchQuery, setSearchQuery] = React.useState('')
   const [foldersExpanded, setFoldersExpanded] = React.useState(true)
   const [assetsExpanded, setAssetsExpanded] = React.useState(true)
-  const [panelOpen, setPanelOpen] = React.useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches)
+  // The comments pane starts closed. A guest following a link came to look at
+  // the media, and on a laptop the pane took a third of the grid before they
+  // had picked anything — it showed "Select an asset to view comments". The
+  // panel belongs to the asset viewer, where ShareReviewScreen opens its own
+  // sidebar by default; here it stays behind the header toggle.
+  const [panelOpen, setPanelOpen] = React.useState(false)
   const [viewingAsset, setViewingAsset] = React.useState<FolderShareAssetItem | null>(null)
 
-  // Set page title — subscribe to orgName so the title updates once branding loads
-  const orgName = useBranding().orgName || 'FreeFrame'
-  React.useEffect(() => {
-    document.title = title ? `${title} – ${orgName}` : orgName
-    return () => { document.title = orgName }
-  }, [title, orgName])
+  // Page title; the hook re-applies it once branding loads and when React remounts the metadata title
+  usePageTitle(title)
   const [selectedAsset, setSelectedAsset] = React.useState<FolderShareAssetItem | null>(null)
 
   const [assets, setAssets] = React.useState<FolderShareAssetItem[]>([])
@@ -682,7 +660,7 @@ export function FolderShareViewer({
   const thumbnailScale = appearance.thumbnail_scale ?? 'fill'
   const showCardInfo = appearance.show_card_info !== false
   const isGridLayout = appearance.layout !== 'list'
-  const perPage = 24
+  const perPage = SHARE_ASSETS_PAGE_SIZE
 
   // Grid column classes based on card_size
   const gridCols = cardSize === 's'
@@ -834,6 +812,8 @@ export function FolderShareViewer({
         permission={permission}
         allowDownload={allowDownload}
         showVersions={showVersions}
+        theme={isDark ? 'dark' : 'light'}
+        projectLogoUrl={branding?.logo_url ?? null}
         onBack={() => setViewingAsset(null)}
       />
     )
@@ -870,14 +850,7 @@ export function FolderShareViewer({
                   </div>
                   <DropdownMenu.Item
                     onSelect={() => {
-                      // Ensure cookie is set from localStorage before navigating
-                      if (typeof window !== 'undefined') {
-                        const token = localStorage.getItem('ff_access_token')
-                        if (token) {
-                          document.cookie = `ff_access_token=${token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`
-                        }
-                        window.location.href = withBasePath('/projects')
-                      }
+                      window.location.href = withBasePath('/projects')
                     }}
                     className="flex items-center gap-2 px-3 py-2 text-sm text-text-primary hover:bg-bg-tertiary cursor-pointer outline-none transition-colors"
                   >
@@ -885,12 +858,7 @@ export function FolderShareViewer({
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     onSelect={() => {
-                      if (typeof window !== 'undefined') {
-                        localStorage.removeItem('ff_access_token')
-                        localStorage.removeItem('ff_refresh_token')
-                        document.cookie = 'ff_access_token=; path=/; max-age=0'
-                        window.location.href = withBasePath('/login')
-                      }
+                      void clearTokens()
                     }}
                     className="flex items-center gap-2 px-3 py-2 text-sm text-red-400 hover:bg-red-500/10 cursor-pointer outline-none transition-colors"
                   >
@@ -899,20 +867,9 @@ export function FolderShareViewer({
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
-          ) : branding?.logo_url ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={branding.logo_url}
-              alt=""
-              className="h-7 w-7 rounded-full object-cover shrink-0"
-            />
           ) : (
-            <div
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold text-text-primary shrink-0"
-              style={{ backgroundColor: accentColor }}
-            >
-              {(branding?.custom_title ?? folderName ?? 'FF').substring(0, 2).toUpperCase()}
-            </div>
+            // The same mark the asset view shows once one is opened (#308).
+            <ShareBrandMark theme={isDark ? 'dark' : 'light'} projectLogoUrl={branding?.logo_url} />
           )}
 
           {/* Breadcrumb */}
@@ -923,7 +880,7 @@ export function FolderShareViewer({
         <div className="flex items-center gap-2 shrink-0">
           {allowDownload && (
             <button
-              className="flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium text-white bg-accent hover:bg-accent-hover transition-colors"
+              className="flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium text-accent-foreground bg-accent hover:bg-accent-hover transition-colors"
               onClick={() => handleDownloadAll(token, currentSubfolderId ?? null, shareSession)}
             >
               <Download className="h-3 w-3" />
@@ -1084,7 +1041,6 @@ export function FolderShareViewer({
                               {allowDownload && <div className="w-7 shrink-0" />}
                             </div>
                             {filteredAssets.map((asset, i) => {
-                              const TypeIcon = getAssetTypeIcon(asset.asset_type)
                               return (
                                 <div
                                   key={asset.id}
@@ -1097,10 +1053,10 @@ export function FolderShareViewer({
                                   onDoubleClick={() => openInViewer && setViewingAsset(asset)}
                                 >
                                   {/* Square thumbnail */}
-                                  <ListRowThumb asset={asset} TypeIcon={TypeIcon} />
+                                  <ListRowThumb asset={asset} />
                                   {/* Name + meta */}
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-sm font-medium text-text-primary truncate leading-snug">{asset.name}</p>
+                                    <p className="text-sm font-medium text-text-primary truncate leading-snug">{assetDisplayName(asset)}</p>
                                     <p className="text-xs text-text-tertiary mt-0.5 truncate">
                                       {asset.created_by_name && <>{asset.created_by_name} &middot; </>}
                                       {formatShortDate(asset.created_at)}

@@ -22,11 +22,20 @@ export function formatTime(seconds: number): string {
 }
 
 /**
+ * Whole frames elapsed at `seconds`. A frame's own start time often lands a hair
+ * below its boundary in floating point (1.16 * 25 = 28.999…), and a plain floor
+ * would label it as the frame before; the tolerance is far below one frame.
+ */
+function frameIndex(seconds: number, fps: number): number {
+  return Math.floor(seconds * fps + 1e-3)
+}
+
+/**
  * Format seconds into SMPTE timecode "HH:MM:SS:FF" at 24fps
  * e.g. 83.5 → "00:01:23:12"
  */
 export function formatTimecode(seconds: number, fps = 24): string {
-  const totalFrames = Math.floor(seconds * fps)
+  const totalFrames = frameIndex(seconds, fps)
   const frames = totalFrames % fps
   const totalSeconds = Math.floor(totalFrames / fps)
   const secs = totalSeconds % 60
@@ -46,7 +55,7 @@ export function formatTimecode(seconds: number, fps = 24): string {
  * e.g. 83.5 at 24fps → "2004"
  */
 export function formatFrames(seconds: number, fps = 24): string {
-  return String(Math.floor(seconds * fps))
+  return String(frameIndex(seconds, fps))
 }
 
 /**
@@ -239,38 +248,3 @@ function copyWithExecCommand(text: string): boolean {
   }
 }
 
-/**
- * The name to offer for a file being uploaded: the filename without its
- * extension.
- *
- * One home for it because the upload paths disagreed. Picking a single file
- * put `cut-v3` in the name field; picking several uploaded them as
- * `cut-v3.mov`, so the same drop produced differently named assets depending
- * on how many files were in it. Dropping onto the asset area had a third copy
- * of the regex, and uses this too.
- *
- * A name that is nothing but an extension keeps it: `.gitignore` is the whole
- * name, and stripping it would leave an asset called "".
- */
-export function assetNameFromFile(fileName: string): string {
-  return fileName.replace(/\.[^/.]+$/, "") || fileName
-}
-
-/**
- * The name one file of a selection is uploaded under.
- *
- * A name typed into the upload dialog belongs to one file. With several
- * selected there is one field and no way to say which of them it names, so
- * each keeps its own -- otherwise picking three clips and typing nothing
- * uploaded them as `A047C012.mov`, extension and all, while picking one gave
- * `A047C012`, because the field had been prefilled with the stripped name and
- * the multi-file path read the raw filename instead.
- */
-export function uploadNameForFile(
-  fileName: string,
-  typedName: string,
-  fileCount: number,
-): string {
-  if (fileCount === 1) return typedName.trim() || assetNameFromFile(fileName)
-  return assetNameFromFile(fileName)
-}

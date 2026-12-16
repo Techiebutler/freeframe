@@ -30,8 +30,8 @@ class GuestCommentCreate(BaseModel):
     # "internal" is accepted only from a signed-in caller who can open the asset.
     visibility: CommentVisibility = CommentVisibility.public
     annotation: Optional[AnnotationData] = None
-    guest_email: Optional[str] = None  # Not needed if user is logged in
-    guest_name: Optional[str] = None
+    guest_email: Optional[str] = Field(default=None, max_length=255)  # Not needed if user is logged in
+    guest_name: Optional[str] = Field(default=None, max_length=255)
 
 class CommentUpdate(BaseModel):
     body: str
@@ -100,7 +100,9 @@ class AuthorInfo(BaseModel):
 class GuestAuthorInfo(BaseModel):
     id: uuid.UUID
     name: str
-    email: str
+    # Only on routes gated on asset access. A share link's own responses leave it
+    # out: everyone holding the link would read every guest's address.
+    email: Optional[str] = None
 
 # ── Comments ───────────────────────────────────────────────────────────────────
 

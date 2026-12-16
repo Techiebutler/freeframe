@@ -12,7 +12,6 @@ const FRESH_LOGO = 'https://assets.test/fresh-logo.png'
 function setBranding(overrides: Partial<ReturnType<typeof useBrandingStore.getState>> = {}) {
   useBrandingStore.setState({
     ...HARDCODED_DEFAULTS,
-    brandingFetchedAt: null,
     loaded: true,
     loading: false,
     ...overrides,
@@ -27,7 +26,7 @@ describe('AuthBrandingHeader logo fallback', () => {
   it('renders one themed full fallback when no custom logo exists', () => {
     const { container } = render(<AuthBrandingHeader />)
 
-    const logo = screen.getByRole('img', { name: 'FreeFrame' })
+    const logo = screen.getByRole('img', { name: 'Example Studio' })
     expect(container.querySelectorAll('img')).toHaveLength(1)
     expect(logo).toHaveAttribute('src', '/logo-full-dark.svg')
     expect(logo).toHaveClass('themed-default-logo', 'h-12')
@@ -40,7 +39,7 @@ describe('AuthBrandingHeader logo fallback', () => {
     fireEvent.error(screen.getByRole('img', { name: 'Example Studio' }))
 
     expect(container.querySelectorAll('img')).toHaveLength(1)
-    expect(screen.getByRole('img', { name: 'FreeFrame' })).toHaveAttribute(
+    expect(screen.getByRole('img', { name: 'Example Studio' })).toHaveAttribute(
       'src',
       '/logo-full-dark.svg',
     )
@@ -66,7 +65,7 @@ describe('AuthBrandingHeader logo fallback', () => {
 
   it('tries a new custom URL after a previous URL failed', () => {
     setBranding({ orgName: 'Example Studio', loginLogoUrl: BROKEN_LOGO })
-    render(<AuthBrandingHeader />)
+    const { container } = render(<AuthBrandingHeader />)
     fireEvent.error(screen.getByRole('img', { name: 'Example Studio' }))
 
     act(() => useBrandingStore.setState({ loginLogoUrl: FRESH_LOGO }))
@@ -75,6 +74,6 @@ describe('AuthBrandingHeader logo fallback', () => {
       'src',
       FRESH_LOGO,
     )
-    expect(screen.queryByRole('img', { name: 'FreeFrame' })).not.toBeInTheDocument()
+    expect(container.querySelector('.themed-default-logo')).toBeNull()
   })
 })

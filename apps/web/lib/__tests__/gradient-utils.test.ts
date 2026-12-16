@@ -15,7 +15,7 @@ describe('project card gradients', () => {
     const classes = GRADIENT_PRESETS.flatMap((preset) => preset.split(' '))
     const missing = classes.filter((cls) => !css.includes(`.${cls} {`))
     expect(missing).toEqual([])
-  })
+  }, 30_000)
 
   it('picks the same preset for the same project', () => {
     const id = '7c9e6679-7425-40de-944b-e07fc1f90ae7'

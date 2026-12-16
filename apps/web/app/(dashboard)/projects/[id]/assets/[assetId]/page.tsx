@@ -1,22 +1,25 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { use, useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
-import useSWR from 'swr'
+import useSWR, { mutate as globalMutate } from 'swr'
 import { ReviewProvider, useReview } from '@/components/review/review-provider'
 import { VideoPlayer } from '@/components/review/video-player'
 import { AudioPlayer } from '@/components/review/audio-player'
 import { MobileCommentSheet, PEEK_PX, type SheetState } from '@/components/review/mobile-comment-sheet'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useLandscapeLayout } from '@/hooks/use-landscape-layout'
 import { useMediaTransport } from '@/hooks/use-media-transport'
 import { ImageViewer } from '@/components/review/image-viewer'
 import { AnnotationCanvas } from '@/components/review/annotation-canvas'
 import { AnnotationOverlay } from '@/components/review/annotation-overlay'
 import { CommentPanel } from '@/components/review/comment-panel'
 import { CommentInput } from '@/components/review/comment-input'
-// ApprovalBar removed for now
 import { VersionSwitcher } from '@/components/review/version-switcher'
+import { VERDICT_ROW_CLASS, VerdictControls } from '@/components/review/verdict-controls'
 import { ShareDialog } from '@/components/review/share-dialog'
+import { ThumbnailMenu, withThumbnailChoice } from '@/components/review/thumbnail-menu'
+import { videoPoster, type PosterAfterChange } from '@/lib/video-poster'
 import { CompareOverlay } from '@/components/review/compare/compare-overlay'
 import { useReviewStore } from '@/stores/review-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -24,11 +27,14 @@ import { useComments } from '@/hooks/use-comments'
 import { useSSE } from '@/hooks/use-sse'
 import { api } from '@/lib/api'
 import { projectFolderHref } from '@/lib/project-links'
-import { useUploadStore } from '@/stores/upload-store'
+import { effectiveProjectRole } from '@/lib/project-role'
+import { useUploadStore, visibleFiles } from '@/stores/upload-store'
+import { useToast } from '@/components/shared/toast'
 import { useBreadcrumbStore } from '@/stores/breadcrumb-store'
 import { useViewStore } from '@/stores/view-store'
 import { sortAssets } from '@/lib/sort-assets'
 import { canCompare } from '@/lib/compare-time'
+import { verdictsKey } from '@/lib/verdicts'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -42,8 +48,11 @@ import {
 import Link from 'next/link'
 import { cn, formatTimecode } from '@/lib/utils'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
+import { FileViewer } from '@/components/review/file-viewer'
+import { downloadAsset } from '@/lib/asset-download'
+import { assetTypeLabel, assetDisplayName, nameWithExtension } from '@/lib/file-kinds'
 import { usePageTitle } from '@/hooks/use-page-title'
-import type { Project, AssetResponse, ProjectMember, FolderTreeNode } from '@/types'
+import type { Project, AssetResponse, ProjectMember, FolderTreeNode, ProjectRole } from '@/types'
 
 const acceptByType: Record<string, string> = {
   video: 'video/*',
@@ -56,10 +65,13 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const { asset, versions, isLoading, refetchComments, refetchVersions } = useReview()
-  const { currentVersion, isDrawingMode, focusedCommentId, playheadTime, seekTo, setFocusedCommentId, setActiveAnnotation } = useReviewStore()
-  const { user } = useAuthStore()
+  const { asset, versions, isLoading, refetchComments, refetchVersions, togglePlayback } = useReview()
+  const { currentVersion, isDrawingMode, focusedCommentId, playheadTime, seekTo, setFocusedCommentId, setActiveAnnotation, setCurrentVersion } = useReviewStore()
+  // The thumbnail the menu last set or reset, by version: see videoPoster.
+  const [posterAfterChange, setPosterAfterChange] = useState<PosterAfterChange | null>(null)
+  const { user, isSuperAdmin } = useAuthStore()
   const startVersionUpload = useUploadStore((s) => s.startVersionUpload)
+  const toast = useToast()
   const versionFileInputRef = useRef<HTMLInputElement>(null)
   const setExtraCrumbs = useBreadcrumbStore((s) => s.setExtraCrumbs)
   const setLabel = useBreadcrumbStore((s) => s.setLabel)
@@ -78,11 +90,18 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // column instead (#338): there the room is horizontal, and a sheet would eat
   // the little height there is.
   const isWide = useMediaQuery('(min-width: 768px)')
-  const isLandscape = useMediaQuery('(orientation: landscape)')
+  const isLandscape = useLandscapeLayout()
   const useSheet = !isWide && !isLandscape
+  // Where the verdict controls go. The top bar is the first thing to run out of
+  // room (see the credit's comment below): at 744px it was already full, and
+  // the indicator with three icon buttons is about 150px more. So from `lg` up
+  // they join the version switcher there, and below it they get a bar of their
+  // own under it, which takes its height from the review area.
+  const verdictsInTopBar = useMediaQuery('(min-width: 1024px)')
+  const showsVerdictRow = !verdictsInTopBar && Boolean(asset) && Boolean(currentVersion)
   const [sheetState, setSheetState] = useState<SheetState>('peek')
   const [sheetHeight, setSheetHeight] = useState(PEEK_PX)
-  const { isPlaying, togglePlay } = useMediaTransport()
+  const { isPlaying, togglePlay, mediaRootRef } = useMediaTransport({ toggleVideo: togglePlayback })
   const reviewRootRef = useRef<HTMLDivElement>(null)
 
   // MUST be stable: MobileCommentSheet lists it as an effect dependency, so an
@@ -118,7 +137,9 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     }
     const available = root.clientHeight - sheetHeight - 60
     root.style.setProperty('--ff-stage-max', `${Math.max(80, available)}px`)
-  }, [useSheet, sheetHeight])
+    // The verdict row changes `root.clientHeight`, and it can arrive after the
+    // layout (it waits on the current version), so it is measured again.
+  }, [useSheet, sheetHeight, showsVerdictRow])
 
 
   const deepLinkApplied = useRef(false)
@@ -154,7 +175,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
 
     setExtraCrumbs([
       ...folderPath.map((f) => ({ label: f.name, href: projectFolderHref(projectId, f.id) })),
-      { label: asset.name }, // asset name — no href (current page)
+      { label: assetDisplayName(asset) }, // asset name — no href (current page)
     ])
   }, [asset?.id, asset?.name, asset?.folder_id, folderTree, setExtraCrumbs])
 
@@ -173,8 +194,12 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     () => api.get<ProjectMember[]>(`/projects/${projectId}/members`),
   )
   const currentMember = members?.find((m) => m.user_id === user?.id)
-  const currentRole = currentMember?.role ?? 'viewer'
+  const currentRole = effectiveProjectRole(currentMember?.role, isSuperAdmin) ?? 'viewer'
   const canComment = currentRole !== 'viewer'
+  // delete_comment lets a project owner remove anyone's comment.
+  const canModerate = currentRole === 'owner'
+  // Deleting a version needs the role deleting the asset does.
+  const canDeleteVersion = currentRole === 'owner' || currentRole === 'editor'
 
   // Prev/next walks the asset's own folder in the order the project view shows
   // it, not the whole project. Same key as the project page, so the list is
@@ -209,6 +234,10 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     onTranscodeProgress: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeComplete: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeFailed: (d) => refetchIfThisAsset(d.asset_id),
+    // The event is project-wide, and only this asset's verdicts are on screen.
+    onApprovalUpdated: (d) => {
+      if (d.asset_id === asset?.id) void globalMutate(verdictsKey(d.asset_id, d.version_id))
+    },
   })
 
   // Transcode events are not the only thing that changes this list. Discarding
@@ -231,6 +260,28 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     refetchVersions()
   }, [versionsRevision, refetchVersions])
 
+  // A New Version file waits for its turn behind the other uploads. Until its
+  // initiate has answered there is no version to show, so the page says what
+  // is going on instead of looking as if nothing was picked. The same counter
+  // as above is bumped when the version exists, which is when the list is
+  // refetched: no guess at how long the wait is.
+  //
+  // Only this asset's own version rows: a queued new asset has no `assetId`.
+  //
+  // The row the queue is holding on (the probe) says why instead, as it does in
+  // the panel: "waiting for other uploads" is not true of it. A string, so the
+  // selector is stable between renders.
+  const assetIdForQueue = asset?.id
+  const versionQueueLine = useUploadStore((s) => {
+    if (assetIdForQueue === undefined) return ''
+    const queued = visibleFiles(s).filter((f) => f.status === 'queued' && f.assetId === assetIdForQueue)
+    if (queued.length === 0) return ''
+    const reason = queued.find((f) => f.holdReason)?.holdReason
+    if (reason === 'connection') return 'Waiting for connection'
+    if (reason === 'storage') return 'Waiting for storage'
+    return 'New version queued, waiting for other uploads'
+  })
+
   // Deep-link to a specific comment from notification (?commentId=...)
   // Runs once after comments are loaded — seeks to timecode, focuses comment, shows annotation
   useEffect(() => {
@@ -250,11 +301,12 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   }, [comments, searchParams, seekTo, setFocusedCommentId, setActiveAnnotation])
 
   // Version-compare overlay: driven entirely by the ?compare= URL param so it
-  // survives refresh/deep-link. closeCompare strips all four compare params.
+  // survives refresh/deep-link (?right= names the right pane, see ReviewPage).
+  // closeCompare strips all the compare params.
   const compareOpen = Boolean(searchParams.get('compare'))
   const closeCompare = useCallback(() => {
     const p = new URLSearchParams(searchParams.toString())
-    p.delete('compare'); p.delete('mode'); p.delete('offA'); p.delete('offB')
+    p.delete('compare'); p.delete('right'); p.delete('mode'); p.delete('offA'); p.delete('offB'); p.delete('offFor')
     router.replace(`${pathname}?${p.toString()}`, { scroll: false })
   }, [router, pathname, searchParams])
 
@@ -273,6 +325,10 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     function handleKeyDown(e: KeyboardEvent) {
       if (searchParams.get('compare')) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      // An open menu or dialog uses the arrows itself (the version switcher's
+      // ⋯ opens and closes on Right and Left); leaving the asset under it
+      // took the menu, and the keyboard focus, with it.
+      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return
       if (e.key === 'ArrowLeft' && prevAsset) {
         e.preventDefault()
         navigateAsset(prevAsset.id)
@@ -296,6 +352,22 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       </div>
     )
   }
+
+  // The team's verdicts on the version shown. The top bar already holds the
+  // version switcher, Compare, New Version, Share and the sidebar toggle, and
+  // is clipped by the root's `overflow-hidden` rather than scrolled, so where it
+  // has no room the controls get a row of their own instead of one more thing
+  // for it to push off the edge.
+  const verdictControls = currentVersion ? (
+    <VerdictControls
+      assetId={asset.id}
+      versionId={currentVersion.id}
+      // effectiveProjectRole types its answer as a plain string; it is always
+      // 'owner' or the member's own ProjectRole.
+      role={currentRole as ProjectRole}
+      variant={verdictsInTopBar ? 'toolbar' : 'row'}
+    />
+  ) : null
 
   const handleSubmitComment = async (
     body: string,
@@ -383,6 +455,37 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             assetId={asset.id}
             comments={comments}
             className="flex-1 min-h-0"
+            poster={videoPoster(currentVersion, asset.thumbnail_url, posterAfterChange)}
+            transportExtra={
+              // A chosen thumbnail (#703), in the transport bar beside the
+              // playhead "Use current frame" reads. Editors and owners, the
+              // people who can rename the asset, on a version that is ready.
+              canDeleteVersion && currentVersion && versionReady
+                ? ({ compact }) => (
+                    <ThumbnailMenu
+                      compact={compact}
+                      assetId={asset.id}
+                      versionId={currentVersion.id}
+                      currentTime={playheadTime}
+                      hasCustom={currentVersion.files?.[0]?.has_custom_thumbnail === true}
+                      onChanged={(result) => {
+                        // refetchVersions() refreshes the list but not the
+                        // version on screen, which the reset entry reads.
+                        const shown = useReviewStore.getState().currentVersion
+                        if (shown?.id === currentVersion.id) {
+                          setCurrentVersion(withThumbnailChoice(shown, result.custom))
+                        }
+                        setPosterAfterChange({ versionId: currentVersion.id, url: result.thumbnail_url })
+                        refetchVersions()
+                        // The grid's thumbnails come from the folder listing.
+                        void globalMutate(
+                          (key) => typeof key === 'string' && key.startsWith(`/projects/${projectId}/assets`),
+                        )
+                      }}
+                    />
+                  )
+                : undefined
+            }
             overlay={
               <>
                 <AnnotationOverlay key={focusedCommentId ?? 'none'} />
@@ -424,6 +527,24 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             />
           </div>
         )
+      case 'file': {
+        // Nothing to play or draw on: the file is shown by its kind and name,
+        // and downloaded. The version on screen is the one downloaded.
+        const file = (currentVersion as { files?: Array<{ original_filename?: string; mime_type?: string; file_size_bytes?: number }> }).files?.[0]
+        return (
+          <FileViewer
+            name={nameWithExtension(asset.name, file?.original_filename)}
+            fileName={file?.original_filename}
+            mimeType={file?.mime_type}
+            sizeBytes={file?.file_size_bytes}
+            onDownload={() =>
+              downloadAsset(asset.id, undefined, false, currentVersion.id).catch(() => {
+                toast.error('Download failed')
+              })
+            }
+          />
+        )
+      }
       default:
         return null
     }
@@ -467,6 +588,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     <CommentPanel
       comments={comments as any}
       currentUserId={user?.id}
+      canModerate={canModerate}
       onResolve={resolveComment}
       onDelete={deleteComment}
       onAddReaction={addReaction}
@@ -491,11 +613,11 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs text-text-tertiary">Name</span>
-          <span className="text-xs text-text-primary font-medium truncate ml-4">{asset.name}</span>
+          <span className="text-xs text-text-primary font-medium truncate ml-4">{assetDisplayName(asset)}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-text-tertiary">Type</span>
-          <span className="text-xs text-text-primary capitalize">{asset.asset_type.replace('_', ' ')}</span>
+          <span className="text-xs text-text-primary">{assetTypeLabel(asset)}</span>
         </div>
         {currentVersion && (
           <div className="flex items-center justify-between">
@@ -526,8 +648,10 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     <div className="absolute inset-0 flex flex-col overflow-hidden">
       {/* ─── Top bar (Frame.io style) ──────────────────────────────────── */}
       <div className="flex items-center justify-between border-b border-border px-3 h-12 bg-bg-secondary shrink-0">
-        {/* Left: back + breadcrumb */}
-        <div className="flex items-center gap-1 min-w-0 flex-1">
+        {/* Left: back + breadcrumb. The name is the first thing the bar gives
+            up; `min-w-7` keeps the back arrow, which at zero width spilled out
+            into the centre group and had the navigator drawn over it. */}
+        <div className="flex items-center gap-1 min-w-7 flex-1">
           {/* Back to the folder the asset is in, as a share link's back arrow
               does; it used to go to the project root from anywhere. */}
           <Link
@@ -544,9 +668,9 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
               gives up when the window is narrow. */}
           <span
             className="text-[13px] text-text-primary font-medium truncate"
-            title={asset.name}
+            title={assetDisplayName(asset)}
           >
-            {asset.name}
+            {assetDisplayName(asset)}
           </span>
         </div>
 
@@ -563,15 +687,24 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             navigator is not rendered and the credit is centred alone, exactly
             as before.
 
-            The credit is `hidden` below `lg` because in flow it is 147px that
-            nothing can reclaim: the middle group does not shrink, and neither
-            does the block on the right, so the surplus leaves the bar past its
-            right edge, where the page root's `overflow-hidden` clips it and no
-            scroll reaches it. That costs the sidebar toggle from about 744px
-            down -- an iPad in portrait, or two windows side by side. Out of
-            flow below `lg`, the thresholds are the ones this page had before
-            the credit joined the bar at all. */}
-        <div className="flex items-center gap-3 shrink-0">
+            The block on the right does not shrink, and anything that leaves
+            the bar past its right edge is clipped by the page root's
+            `overflow-hidden`, where no scroll reaches it -- the sidebar toggle
+            first. So once the asset name is down to nothing, the credit is
+            what gives way: this group can shrink (`min-w-0`, no `shrink-0`),
+            the navigator inside it cannot, and the credit truncates its text.
+            Gating the credit on viewport width alone did not cover it: the bar
+            is also 168px narrower with the rail expanded, and a raised browser
+            text size grows every rem while the `lg` media query stays put. At
+            1024px, rail expanded, Compare and the navigator showing, 57px of
+            name was all that was left, and at a 20px text size the toggle was
+            off-screen.
+
+            The credit is still `hidden` below `lg`, where the room it would
+            take is room the controls need at every width. Out of flow there,
+            the thresholds are the ones this page had before the credit joined
+            the bar at all. */}
+        <div className="flex items-center gap-3 min-w-0">
           {totalAssets > 1 && (
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -595,7 +728,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
               </button>
             </div>
           )}
-          <PoweredByBadge showIcon className="hidden lg:inline-flex" />
+          <PoweredByBadge showIcon className="hidden lg:inline-flex min-w-0 [&>span]:truncate" />
         </div>
 
         {/* Right: version, share, sidebar toggle */}
@@ -609,15 +742,38 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             onChange={async (e) => {
               const file = e.target.files?.[0]
               if (!file || !asset) return
-              startVersionUpload(file, asset.id, asset.name, asset.project_id, project?.name)
+              // No row without a session: the upload would belong to nobody.
+              if (startVersionUpload(file, asset.id, asset.name, asset.project_id, project?.name) === null) {
+                toast.error('Sign in to upload')
+              }
               e.target.value = ''
-              // Surface the newly-created version (starts as "uploading") quickly;
-              // SSE transcode events then drive it through processing → ready (#118).
-              setTimeout(() => refetchVersions(), 800)
-              setTimeout(() => refetchVersions(), 2500)
+              // The new version (it starts as "uploading") is fetched when the
+              // upload store says it exists, through `versionsRevision`; SSE
+              // transcode events then drive it through processing → ready (#118).
             }}
           />
-          <VersionSwitcher versions={versions} />
+          <VersionSwitcher
+            versions={versions}
+            canDelete={canDeleteVersion}
+            // Every role, as Download on the project page: whoever can open the
+            // asset may download it, and the server decides about originals.
+            canDownload
+            onVersionsChanged={() => {
+              // Deleting, restoring or setting the current version produces no
+              // event, so nothing else refetches.
+              refetchVersions()
+              refetchComments()
+            }}
+            onCurrentVersionSet={(version) => {
+              toast.info(`v${version.version_number} is now the current version`)
+            }}
+            onShownVersionDeleted={(deleted, now) => {
+              toast.info(now
+                ? `v${deleted.version_number} deleted — now showing v${now.version_number}`
+                : `v${deleted.version_number} deleted`)
+            }}
+          />
+          {verdictsInTopBar && verdictControls}
           {asset && canCompare(asset.asset_type, versions) && (
             <button
               onClick={() => {
@@ -630,6 +786,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
                 if (!prev) return
                 const p = new URLSearchParams(searchParams.toString())
                 p.set('compare', prev.id)
+                p.set('right', cur.id)
                 router.replace(`${pathname}?${p.toString()}`, { scroll: false })
               }}
               className="inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium border border-border text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors"
@@ -668,9 +825,20 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
         </div>
       </div>
 
+      {/* ─── Verdicts on a phone: a row of its own, a fixed height whatever the
+          role or the data, so nothing in it can move the media. ──────────── */}
+      {showsVerdictRow && (
+        <div
+          data-testid="verdict-row"
+          className={VERDICT_ROW_CLASS}
+        >
+          {verdictControls}
+        </div>
+      )}
+
       {/* ─── Main content: viewer + sidebar ────────────────────────────── */}
       {compareOpen && asset && currentVersion && canCompare(asset.asset_type, versions) ? (
-        <CompareOverlay asset={asset} versions={versions} rightVersion={currentVersion} onClose={closeCompare} canComment={canComment} />
+        <CompareOverlay asset={asset} versions={versions} rightVersion={currentVersion} onClose={closeCompare} canComment={canComment} canModerate={canModerate} />
       ) : (
       <>
       {/* pb-14 (3.5rem = PEEK_PX) reserves the sheet's peek band so the
@@ -683,8 +851,30 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       >
         {/* Left: viewer column */}
         <div
+          ref={mediaRootRef}
           className="flex-1 flex flex-col bg-bg-primary overflow-hidden min-w-0"
         >
+          {/* What a New Version is waiting for, over the media and not over the
+              comments beside it. A zero-height anchor rather than a row or a
+              `relative` column: a line that took room would change the stage's
+              size cap (`--ff-stage-max`, measured once per layout, not when
+              something appears), and positioning the column would move the
+              containing block of everything absolute inside the viewer.
+
+              The region is always mounted and only its text changes. One
+              created together with its text is not reliably announced. */}
+          <div className="relative z-10 h-0 shrink-0">
+            <div
+              role="status"
+              className="pointer-events-none absolute inset-x-0 top-2 flex justify-center px-3"
+            >
+              {versionQueueLine ? (
+                <span className="rounded-md border border-border bg-bg-secondary/95 px-3 py-1.5 text-xs text-text-secondary shadow-lg">
+                  {versionQueueLine}
+                </span>
+              ) : null}
+            </div>
+          </div>
           {/* Media viewer */}
           {renderMediaViewer()}
         </div>
@@ -741,12 +931,16 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
 export default function ReviewPage({
   params,
 }: {
-  params: { id: string; assetId: string }
+  params: Promise<{ id: string; assetId: string }>
 }) {
-  const { id: projectId, assetId } = params
+  const { id: projectId, assetId } = use(params)
+  // The right compare pane is the store's current version, which a reload does
+  // not keep, so a compare URL names it and the provider opens on it (#299).
+  const searchParams = useSearchParams()
+  const initialVersionId = searchParams.get('compare') ? searchParams.get('right') : null
 
   return (
-    <ReviewProvider assetId={assetId}>
+    <ReviewProvider assetId={assetId} initialVersionId={initialVersionId}>
       <ReviewScreenInner projectId={projectId} />
     </ReviewProvider>
   )

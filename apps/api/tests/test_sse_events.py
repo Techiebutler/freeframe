@@ -232,12 +232,8 @@ def test_resolve_comment_publishes_the_resulting_state():
     user = SimpleNamespace(id=uuid.uuid4(), name="Alice")
 
     db = MagicMock()
-    db.query.return_value = db
-    db.filter.return_value = db
-    db.first.return_value = comment
 
-    with patch.object(comments_router, "_get_asset", return_value=asset), \
-         patch.object(comments_router, "require_asset_access"), \
+    with patch.object(comments_router, "_get_reachable_comment", return_value=(comment, asset)), \
          patch.object(comments_router, "_build_comment_response", return_value={}), \
          patch.object(comments_router.event_service, "publish_sync") as pub:
         comments_router.resolve_comment(comment_id, db=db, current_user=user)
@@ -249,17 +245,20 @@ def test_resolve_comment_publishes_the_resulting_state():
 
 
 def test_approve_asset_publishes_approval_updated():
+    """The route hands the write to the verdict service, which publishes the event."""
     from apps.api.routers import approvals as approvals_router
 
     project_id, asset_id = uuid.uuid4(), uuid.uuid4()
     user = SimpleNamespace(id=uuid.uuid4(), name="Alice", email="a@example.com")
     asset = SimpleNamespace(id=asset_id, project_id=project_id, name="clip", created_by=user.id)
-    body = SimpleNamespace(version_id=uuid.uuid4(), note=None)
+    version = SimpleNamespace(id=uuid.uuid4(), asset_id=asset_id)
+    body = SimpleNamespace(version_id=version.id, note=None)
 
     with patch.object(approvals_router, "_get_asset", return_value=asset), \
          patch.object(approvals_router, "require_project_role"), \
-         patch.object(approvals_router, "_upsert_approval", return_value=SimpleNamespace()), \
-         patch.object(approvals_router.event_service, "publish_sync") as pub:
+         patch.object(approvals_router, "_live_version", return_value=version), \
+         patch("apps.api.services.verdicts.send_task_safe"), \
+         patch("apps.api.services.verdicts.event_service.publish_sync") as pub:
         approvals_router.approve_asset(asset_id, body, db=MagicMock(), current_user=user)
 
     pid, event, payload = pub.call_args[0]
@@ -267,7 +266,7 @@ def test_approve_asset_publishes_approval_updated():
     assert event == "approval_updated"
     assert payload == {
         "asset_id": str(asset_id),
-        "user_id": str(user.id),
+        "version_id": str(version.id),
         "status": "approved",
     }
 
@@ -284,3 +283,36 @@ def test_process_video_wires_progress_into_the_transcode_job():
 
     src = Path("apps/api/tasks/transcode_tasks.py").read_text()
     assert "progress_cb=_on_progress" in src, "the video task must pass a progress callback"
+
+
+def test_progress_events_name_the_version():
+    """Two uploads of one asset can be in Processing at once, so a progress event
+    naming only the asset moved both rows' bars (#273)."""
+    from apps.api.tasks import transcode_tasks
+
+    asset = SimpleNamespace(id=uuid.uuid4(), project_id=uuid.uuid4())
+    version = SimpleNamespace(id=uuid.uuid4())
+    media_file = SimpleNamespace(s3_key_raw="raw/x")
+    published = []
+
+    class _Stop(Exception):
+        pass
+
+    def _transcode(job):
+        job.progress_cb(42)
+        raise _Stop
+
+    with patch("packages.transcoder.ffmpeg_transcoder.FFmpegTranscoder") as transcoder, \
+         patch.object(transcode_tasks, "_publish_event",
+                      side_effect=lambda p, t, pl: published.append((t, pl))):
+        transcoder.return_value.transcode.side_effect = _transcode
+        with pytest.raises(_Stop):
+            transcode_tasks._process_video(
+                MagicMock(), asset, version, media_file, MagicMock(), "processed/x",
+            )
+
+    assert published == [("transcode_progress", {
+        "asset_id": str(asset.id),
+        "version_id": str(version.id),
+        "percent": 42,
+    })]

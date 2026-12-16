@@ -1,21 +1,18 @@
 'use client'
 
+import { assetDisplayName } from '@/lib/file-kinds'
 import * as React from 'react'
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Film, Music, Image as ImageIcon, Images, MoreHorizontal, Check, Share2, Download, Link as LinkIcon, Pencil, Trash2 } from 'lucide-react'
+import { MoreHorizontal, Check } from 'lucide-react'
 import { cn, formatRelativeTime, formatBytes } from '@/lib/utils'
-import { withBasePath } from '@/lib/base-path'
-import type { Asset, AssetType, DownloadOption, User } from '@/types'
-import { DownloadSubmenu } from '@/components/shared/download-menu'
+import type { Asset, DownloadOption, User, VerdictSummary } from '@/types'
+import { AssetTypeIcon } from '@/components/shared/file-type-icon'
+import { ContextMenuArea, DotsMenu } from '@/components/shared/item-menu'
+import { DurationBadge, VersionCountBadge } from '@/components/shared/asset-thumbnail-badges'
 import { CommentCountBadge } from '@/components/shared/comment-count-badge'
+import { VerdictBadge } from '@/components/review/verdict-badge'
+import { verdictTone } from '@/lib/verdicts'
+import { AssetMenuItems } from './menus/asset-menu'
 import type { AspectRatio, ThumbnailScale, TitleLines } from '@/stores/view-store'
-
-const assetTypeIcons: Record<AssetType, React.ElementType> = {
-  video: Film,
-  audio: Music,
-  image: ImageIcon,
-  image_carousel: Images,
-}
 
 const aspectMap = {
   landscape: 'aspect-[16/10]',
@@ -31,6 +28,8 @@ interface AssetCardProps {
   authorName?: string
   thumbnailUrl?: string | null
   commentCount?: number
+  /** Verdicts on the latest version; nothing shows while there are none. */
+  verdictSummary?: VerdictSummary | null
   duration?: number | null
   selected?: boolean
   onSelect?: (e: React.MouseEvent) => void
@@ -42,6 +41,9 @@ interface AssetCardProps {
   loadDownloadOptions?: () => Promise<DownloadOption[] | null>
   onRename?: () => void
   onDelete?: () => void
+  /** Shown on right-click instead of the asset's own menu: the grid passes the
+   *  selection's menu when this asset is one of several selected. */
+  contextMenu?: React.ReactNode
   fileSize?: number | null
   // Appearance settings
   showInfo?: boolean
@@ -53,17 +55,6 @@ interface AssetCardProps {
   className?: string
 }
 
-function formatDuration(seconds: number): string {
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  if (m >= 60) {
-    const h = Math.floor(m / 60)
-    const rm = m % 60
-    return `${h}:${String(rm).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  }
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
 export function AssetCard({
   asset,
   projectId,
@@ -72,6 +63,7 @@ export function AssetCard({
   authorName,
   thumbnailUrl,
   commentCount,
+  verdictSummary,
   duration,
   selected = false,
   onSelect,
@@ -81,6 +73,7 @@ export function AssetCard({
   loadDownloadOptions,
   onRename,
   onDelete,
+  contextMenu,
   fileSize,
   showInfo = true,
   showFileSize = true,
@@ -90,11 +83,23 @@ export function AssetCard({
   thumbnailScale = 'fit',
   className,
 }: AssetCardProps) {
-  const TypeIcon = assetTypeIcons[asset.asset_type]
   const lineClamp = titleLines === '1' ? 'line-clamp-1' : titleLines === '2' ? 'line-clamp-2' : 'line-clamp-3'
   const [imgError, setImgError] = React.useState(false)
 
+  const menuItems = (
+    <AssetMenuItems
+      asset={asset}
+      onShare={onShare}
+      onDownload={onDownload}
+      loadDownloadOptions={loadDownloadOptions}
+      onRename={onRename}
+      onDelete={onDelete}
+    />
+  )
+
   return (
+    // Right-click works with or without the info row, which is where ⋯ lives.
+    <ContextMenuArea items={contextMenu ?? menuItems}>
     <div
       draggable
       onDragStart={onDragStart}
@@ -126,7 +131,7 @@ export function AssetCard({
         ) : (
           <div className="flex items-center justify-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-bg-hover text-text-secondary">
-              <TypeIcon className="h-7 w-7" />
+              <AssetTypeIcon asset={asset} className="h-7 w-7" />
             </div>
           </div>
         )}
@@ -138,7 +143,7 @@ export function AssetCard({
             className={cn(
               'absolute top-2 left-2 h-5 w-5 rounded flex items-center justify-center transition-all',
               selected
-                ? 'bg-accent text-white'
+                ? 'bg-accent text-accent-foreground'
                 : 'bg-black/40 text-white/60 [@media(hover:hover)]:text-transparent [@media(hover:hover)]:group-hover:text-white/60 backdrop-blur-sm',
             )}
           >
@@ -146,15 +151,32 @@ export function AssetCard({
           </button>
         )}
 
-        {/* Duration badge — bottom-right (for video/audio) */}
-        {duration != null && duration > 0 && (
-          <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-2xs font-medium text-white tabular-nums backdrop-blur-sm">
-            {formatDuration(duration)}
-          </span>
-        )}
+        {/* Version chip: the latest version's number, top-left from v2 on, shifted
+            right of the selection checkbox, which owns the corner. */}
+        <VersionCountBadge
+          count={versionCount}
+          title={`Version ${versionCount}`}
+          className={onSelect ? 'left-9' : undefined}
+        />
+
+        {/* Duration badge — bottom-right (for video/audio), as in a share link's grid */}
+        <DurationBadge seconds={duration} />
 
         {/* Comment count badge — bottom-left, as in a share link's grid */}
         <CommentCountBadge count={commentCount} />
+
+        {/* Verdict badge — top-right, the one free corner. Its own pill, because
+            coloured text needs a backing on a thumbnail, and only when there is
+            a verdict: the API sends zeros, not null, so an unguarded pill would
+            be an empty blur on most cards. */}
+        {verdictSummary && verdictTone(verdictSummary) && (
+          <div
+            data-testid="card-verdict"
+            className="absolute top-2 right-2 flex items-center bg-bg-primary/80 backdrop-blur-sm rounded-md px-1.5 py-0.5"
+          >
+            <VerdictBadge summary={verdictSummary} />
+          </div>
+        )}
       </div>
 
       {/* Info section */}
@@ -163,71 +185,17 @@ export function AssetCard({
           {/* Title + context menu */}
           <div className="flex items-start justify-between gap-1">
             <p className={cn('text-sm font-medium text-text-primary leading-tight', lineClamp)}>
-              {asset.name}
+              {assetDisplayName(asset)}
             </p>
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  onClick={(e) => e.stopPropagation()}
-                  className="shrink-0 h-5 w-5 flex items-center justify-center rounded text-text-tertiary opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:hover:bg-bg-hover [@media(hover:hover)]:hover:text-text-primary transition-all outline-none"
-                >
-                  <MoreHorizontal className="h-3.5 w-3.5" />
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  align="end"
-                  sideOffset={4}
-                  className="z-[100] min-w-[200px] rounded-xl border border-border bg-bg-elevated shadow-2xl py-1.5 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <DropdownMenu.Item
-                    onSelect={onShare}
-                    className="flex items-center gap-2.5 mx-1 px-2.5 py-2 rounded-lg text-sm text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer outline-none transition-colors"
-                  >
-                    <Share2 className="h-3.5 w-3.5 text-text-tertiary" />
-                    Create Share Link
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Separator className="my-1 h-px bg-border mx-1" />
-                  {loadDownloadOptions && onDownload ? (
-                    <DownloadSubmenu load={loadDownloadOptions} onPick={onDownload} />
-                  ) : (
-                    <DropdownMenu.Item
-                      onSelect={() => onDownload?.()}
-                      className="flex items-center gap-2.5 mx-1 px-2.5 py-2 rounded-lg text-sm text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer outline-none transition-colors"
-                    >
-                      <Download className="h-3.5 w-3.5 text-text-tertiary" />
-                      Download
-                    </DropdownMenu.Item>
-                  )}
-                  <DropdownMenu.Item
-                    onSelect={() => {
-                      const url = `${window.location.origin}${withBasePath(`/projects/${asset.project_id}/assets/${asset.id}`)}`
-                      navigator.clipboard.writeText(url)
-                    }}
-                    className="flex items-center gap-2.5 mx-1 px-2.5 py-2 rounded-lg text-sm text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer outline-none transition-colors"
-                  >
-                    <LinkIcon className="h-3.5 w-3.5 text-text-tertiary" />
-                    Copy Asset URL
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Separator className="my-1 h-px bg-border mx-1" />
-                  <DropdownMenu.Item
-                    onSelect={onRename}
-                    className="flex items-center gap-2.5 mx-1 px-2.5 py-2 rounded-lg text-sm text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer outline-none transition-colors"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-text-tertiary" />
-                    Rename
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    onSelect={onDelete}
-                    className="flex items-center gap-2.5 mx-1 px-2.5 py-2 rounded-lg text-sm text-status-error hover:bg-status-error/10 cursor-pointer outline-none transition-colors"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+            <DotsMenu items={menuItems}>
+              <button
+                aria-label={`${asset.name} menu`}
+                onClick={(e) => e.stopPropagation()}
+                className="shrink-0 h-5 w-5 flex items-center justify-center rounded text-text-tertiary opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 data-[state=open]:opacity-100 [@media(hover:hover)]:hover:bg-bg-hover [@media(hover:hover)]:hover:text-text-primary transition-all outline-none"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+            </DotsMenu>
           </div>
 
           {/* Author + date + file size row */}
@@ -239,5 +207,6 @@ export function AssetCard({
         </div>
       )}
     </div>
+    </ContextMenuArea>
   )
 }

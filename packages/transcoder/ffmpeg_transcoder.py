@@ -2,6 +2,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from typing import Optional
 import boto3
 from botocore.config import Config
 from .base import BaseTranscoder, TranscodeJob, TranscodeResult, VideoMetadata
+from .input_policy import upload_input_args
 from .redact import redact_presigned_urls, redacted_timeout
 
 # FFmpeg's uppercase `V` excludes streams flagged with the attached_pic disposition.
@@ -351,41 +353,88 @@ def _pipeline_to_backend(pipeline: str | None) -> str | None:
             "intel": "vaapi"}.get(p)
 
 
-def detect_backend(preferred: str | None = None) -> str:
+def _nvenc_or_why() -> tuple[str, str | None]:
+    if not _nvidia_available():
+        return "cpu", "no NVIDIA GPU is visible (nvidia-smi failed)"
+    if not _ffmpeg_has_encoder("hevc_nvenc"):
+        return "cpu", "ffmpeg has no hevc_nvenc encoder"
+    return "nvenc", None
+
+
+def _vaapi_or_why() -> tuple[str, str | None]:
+    if not _intel_available():
+        return "cpu", "/dev/dri is missing (pass the device through to the worker)"
+    if not _ffmpeg_has_encoder("hevc_vaapi"):
+        return "cpu", "ffmpeg has no hevc_vaapi encoder (build the image with ENABLE_HWACCEL=true)"
+    return "vaapi", None
+
+
+def _qsv_or_why() -> tuple[str, str | None]:
+    if not _intel_available():
+        return "cpu", "/dev/dri is missing (pass the device through to the worker)"
+    if not _ffmpeg_has_encoder("hevc_qsv"):
+        return "cpu", "ffmpeg has no hevc_qsv encoder"
+    return "qsv", None
+
+
+def resolve_backend(preferred: str | None = None) -> tuple[str, str, str | None]:
+    """The backend to use, what was asked for, and why they differ.
+
+    Returns `(backend, asked, reason)`. `asked` names the setting that decided,
+    such as `TRANSCODER_PIPELINE=Intel` or `auto`; `reason` is None when the
+    backend is what was asked for (or auto found it), and otherwise says why
+    the worker fell back to the CPU, so the log can say so instead of the
+    timings having to (#707).
+    """
     # 1) High-level PIPELINE knob (Software / NVIDIA / Intel / Auto)
-    pb = _pipeline_to_backend(os.environ.get("TRANSCODER_PIPELINE"))
-    if pb == "cpu":
-        return "cpu"
-    if pb == "nvenc":
-        return "nvenc" if (_nvidia_available() and _ffmpeg_has_encoder("hevc_nvenc")) else "cpu"
-    if pb == "vaapi":
-        return "vaapi" if (_intel_available() and _ffmpeg_has_encoder("hevc_vaapi")) else "cpu"
+    pipeline = os.environ.get("TRANSCODER_PIPELINE")
+    pb = _pipeline_to_backend(pipeline)
+    if pb is not None:
+        asked = f"TRANSCODER_PIPELINE={pipeline.strip()}"
+        if pb == "cpu":
+            return "cpu", asked, None
+        if pb == "nvenc":
+            return _with(asked, _nvenc_or_why())
+        if pb == "vaapi":
+            return _with(asked, _vaapi_or_why())
     # pb is None ("auto" or unset) -> fall through to auto-detection below.
 
     # 2) Legacy low-level TRANSCODER_BACKEND (nvenc/qsv/vaapi/cpu/auto).
     preferred = (preferred or os.environ.get("TRANSCODER_BACKEND", "auto")).lower()
-    if preferred in ("nvidia",):
-        return "nvenc" if (_nvidia_available() and _ffmpeg_has_encoder("hevc_nvenc")) else "cpu"
-    if preferred in ("intel",):
-        return "vaapi" if (_intel_available() and _ffmpeg_has_encoder("hevc_vaapi")) else "cpu"
+    asked = f"TRANSCODER_BACKEND={preferred}" if preferred != "auto" else "auto"
+    if preferred in ("nvidia", "nvenc"):
+        return _with(asked, _nvenc_or_why())
+    if preferred in ("intel", "vaapi"):
+        return _with(asked, _vaapi_or_why())
     if preferred == "cpu":
-        return "cpu"
-    if preferred == "nvenc":
-        return "nvenc" if (_nvidia_available() and _ffmpeg_has_encoder("hevc_nvenc")) else "cpu"
+        return "cpu", asked, None
     if preferred == "qsv":
-        return "qsv" if (_intel_available() and _ffmpeg_has_encoder("hevc_qsv")) else "cpu"
-    if preferred == "vaapi":
-        return "vaapi" if (_intel_available() and _ffmpeg_has_encoder("hevc_vaapi")) else "cpu"
+        return _with(asked, _qsv_or_why())
     # auto: prefer the dedicated GPU (nvenc), then Intel VAAPI, then CPU.
     # QSV is intentionally skipped in auto on this box: its MFX session won't
     # init on the Gen9 iGPU with the oneVPL stack on Debian trixie (see
     # FREEFRAME.md). VAAPI uses the same silicon and works, so the Intel
     # pipeline maps to VAAPI.
     if _nvidia_available() and _ffmpeg_has_encoder("hevc_nvenc"):
-        return "nvenc"
+        return "nvenc", "auto", None
     if _intel_available() and _ffmpeg_has_encoder("hevc_vaapi"):
-        return "vaapi"
-    return "cpu"
+        return "vaapi", "auto", None
+    return "cpu", "auto", None
+
+
+def _with(asked: str, found: tuple[str, str | None]) -> tuple[str, str, str | None]:
+    return found[0], asked, found[1]
+
+
+def detect_backend(preferred: str | None = None) -> str:
+    return resolve_backend(preferred)[0]
+
+
+def backend_log_line(backend: str, asked: str, reason: str | None) -> str:
+    """The line a worker logs when it picks its backend (#707)."""
+    if reason:
+        return f"[transcoder] backend: {backend} ({asked} could not be used: {reason})"
+    return f"[transcoder] backend: {backend} ({asked})"
 
 
 # Per-backend ffmpeg pieces.
@@ -557,9 +606,14 @@ _THUMB_GEOMETRY = (
 )
 
 
-def _thumbnail_filter(is_hdr: bool, dv_software: bool) -> str:
-    """The -vf for the poster frame: pick, tone-map, de-squeeze, fit."""
-    vf = "thumbnail"
+def _thumbnail_filter(is_hdr: bool, dv_software: bool, pick: bool = True) -> str:
+    """The -vf for the poster frame: pick, tone-map, de-squeeze, fit.
+
+    `pick=False` skips the `thumbnail` filter's choice of a representative
+    frame, for a frame someone chose themselves (#703): the caller seeks to it
+    and takes the first frame there, with the same tone mapping and geometry.
+    """
+    vf = "thumbnail" if pick else "null"
     if dv_software:
         vf += ",libplacebo=tonemapping=bt.2446a:colorspace=bt709:color_trc=bt709:range=tv,format=yuvj420p"
     elif is_hdr:
@@ -611,7 +665,12 @@ DEFAULT_QUALITIES = ("1080p", "720p", "360p")
 
 
 def rung_height(name: str) -> int:
-    """The vertical resolution a rung encodes to (QUALITY_MAP holds `w:h`)."""
+    """The short-side resolution a rung names: 1080 for 1080p.
+
+    QUALITY_MAP holds landscape `w:h` boxes, so this is the box's height, and
+    it is what a source's short side is measured against: a 1080x1920 portrait
+    clip is a 1080p source (#452).
+    """
     return int(QUALITY_MAP[name][0].split(":")[1])
 
 
@@ -650,6 +709,105 @@ def parse_qualities(raw: str | None) -> list[str]:
     # Deduplicated, and ordered as QUALITY_MAP is rather than as typed: the
     # ladder's order decides the variant indices in the manifest.
     return [q for q in QUALITY_MAP if q in known]
+
+
+# ------------------------------------------------------- review-stream quality
+#
+# A shift applied to the whole ladder (TRANSCODER_CRF_OFFSET).
+#
+# QUALITY_MAP's numbers are tuned for ordinary review footage, and the 8-bit
+# default adds four on top, so the top rung of the default ladder encodes at
+# CRF 24. That is a deliberate storage trade, and it holds for talking heads
+# and daylight material. It does not hold for graded work with large dark
+# gradients, which bands visibly there.
+#
+# A shift rather than new defaults, because the right number is a property of
+# the footage and not of the software: an instance reviewing camera rushes
+# wants what it has, one reviewing graded animation wants several steps lower
+# and will pay for it in storage. Negative is better quality and bigger files,
+# and about six steps is a doubling of bitrate. Zero, the default, leaves every
+# command byte-identical to what it was, which
+# `test_an_instance_that_has_chosen_nothing_gets_the_command_main_built` pins
+# against a literal.
+#
+# A negative offset additionally switches libx264 to `-aq-mode 3`, because
+# dark-gradient banding is what an instance raises quality for; see the loop
+# that builds the rungs.
+#
+# It shifts whatever quality number the chosen backend emits -- CRF for libx264
+# and libx265, `-global_quality` on QSV and VAAPI, `-qp` on NVENC -- so every
+# backend moves by the same number of steps. The absolute numbers differ: the
+# backends start from different ladders, so `-8` reads as CRF 16 / 18 / 22 on
+# software x264 and as other numbers elsewhere. All four scales run 0..51 with
+# lower meaning better, which is what lets one number cover them.
+_CRF_OFFSET_ENV = "TRANSCODER_CRF_OFFSET"
+# Wide enough to take the top rung from 24 to visually lossless, and well past
+# preview quality the other way. Narrow enough that a stray "-80" or a pasted
+# bitrate is refused and logged rather than silently clamped to lossless, which
+# is the mistake that fills a disk.
+_CRF_OFFSET_RANGE = (-12, 12)
+# What ffmpeg accepts for each of those options.
+_CRF_BOUNDS = (0, 51)
+
+
+def parse_crf_offset(raw: str | None) -> int:
+    """Turn TRANSCODER_CRF_OFFSET into a number of quality steps, or 0.
+
+    Like TRANSCODER_CPU_LIMIT and TRANSCODER_AUDIO_BITRATE, an unusable value
+    falls back to the default with a line in the log rather than failing jobs.
+    The log line matters: a typo that quietly changed nothing would leave the
+    operator looking at the same picture with nothing pointing at the setting.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return 0
+    low, high = _CRF_OFFSET_RANGE
+    # An optional leading sign, because "-8" is the shape this is written in and
+    # "+2" is the one someone writes to save storage. [0-9] rather than \d for
+    # the reason parse_audio_bitrate gives: \d also matches non-ASCII digits,
+    # which int() reads and ffmpeg refuses. Bounded to three digits, because an
+    # unbounded `+` lets a pasted wall of digits through the pattern and then
+    # raises from int() -- CPython refuses to parse an integer literal over
+    # 4300 digits -- where nothing catches it.
+    if not re.fullmatch(r"[+-]?[0-9]{1,3}", text) or not low <= int(text) <= high:
+        print(f"[transcoder] {_CRF_OFFSET_ENV}={raw!r} is not a whole number of "
+              f"quality steps between {low} and {high}; leaving the ladder's own "
+              "quality", flush=True)
+        return 0
+    return int(text)
+
+
+def get_crf_offset() -> int:
+    return parse_crf_offset(os.environ.get(_CRF_OFFSET_ENV))
+
+
+def job_crf_offset(requested: Optional[int]) -> int:
+    """The offset this job encodes at: the caller's, else the environment's.
+
+    The instance setting is the caller, and it wins when set -- the point of
+    having it in the database. An out-of-range value is treated the way a
+    broken env var is, rather than clamped: the only callers that pass one map
+    it from a fixed scale, so such a value is a bug worth seeing in the log.
+    """
+    if requested is None:
+        return get_crf_offset()
+    low, high = _CRF_OFFSET_RANGE
+    if not low <= requested <= high:
+        print(f"[transcoder] job asked for a CRF offset of {requested}, which is "
+              f"outside {low}..{high}; falling back to {_CRF_OFFSET_ENV}", flush=True)
+        return get_crf_offset()
+    return requested
+
+
+def shift_quality(value: int, offset: int) -> int:
+    """A rung's quality number, shifted and kept inside ffmpeg's range.
+
+    `_CRF_OFFSET_RANGE` bounds the offset, not the sum: an output mode or a
+    rung added later could put the result outside 0..51, where ffmpeg refuses
+    the option and fails the whole job.
+    """
+    low, high = _CRF_BOUNDS
+    return max(low, min(high, value + offset))
 
 
 # ----------------------------------------------------------------- CPU budget
@@ -897,6 +1055,47 @@ def get_hdr_mode() -> str:
     return os.environ.get("TRANSCODER_HDR", "convert").lower()
 
 
+# Audio bitrate for the review stream (TRANSCODER_AUDIO_BITRATE, #328).
+#
+# Unset emits no audio options at all, which is what this has always done: the
+# HLS muxer picks native AAC-LC itself, measured at about 128 kb/s for a stereo
+# source (ffmpeg 7.1). The codec stays AAC-LC whatever is set, because it is the
+# only audio codec every browser plays out of HLS/MPEG-TS.
+#
+# The number is a target for ffmpeg's built-in AAC encoder rather than a
+# promise. Measured on 6s of stereo, 192k lands within a few kb/s of the ask;
+# above that what it spends depends on the material, 223-262 kb/s for 256k
+# and 224-245 kb/s for 320k.
+_AUDIO_BITRATE_ENV = "TRANSCODER_AUDIO_BITRATE"
+_AUDIO_BITRATE_RANGE_K = (64, 512)
+
+
+def parse_audio_bitrate(raw: str | None) -> Optional[str]:
+    """Turn TRANSCODER_AUDIO_BITRATE into an ffmpeg `-b:a` value, or None.
+
+    Only `<n>k` is accepted. A bare number reaches ffmpeg as bits per second,
+    so "320" would be a silent request for 320 b/s; refusing it is kinder than
+    guessing which unit was meant. Like TRANSCODER_CPU_LIMIT, an unusable value
+    falls back to the default with a line in the log rather than failing jobs.
+    """
+    text = (raw or "").strip().lower()
+    if not text:
+        return None
+    low, high = _AUDIO_BITRATE_RANGE_K
+    # [0-9], not \d: \d also matches non-ASCII digits such as full-width
+    # "３２０k", which int() reads but ffmpeg refuses.
+    match = re.fullmatch(r"([0-9]+)k", text)
+    if not match or not low <= int(match.group(1)) <= high:
+        print(f"[transcoder] {_AUDIO_BITRATE_ENV}={raw!r} is not a bitrate between "
+              f"{low}k and {high}k; leaving the audio at ffmpeg's default", flush=True)
+        return None
+    return text
+
+
+def get_audio_bitrate() -> Optional[str]:
+    return parse_audio_bitrate(os.environ.get(_AUDIO_BITRATE_ENV))
+
+
 # Stream copy (TRANSCODER_SOURCE_COPY), off unless a deployment asks for it.
 # It only ever applies where the ladder has already resolved to a single
 # rendition at the source's own size, so it changes what a transcode costs,
@@ -949,20 +1148,41 @@ def display_rotation(stream: dict) -> float:
 
     `rotate` in the stream tags is the older spelling of the same thing and is
     still what some files carry, so both are read.
+
+    A value that is there but is not a finite number also comes back as 0, so
+    callers can size with it; whether to trust that 0 is rotation_unreadable().
     """
     for side_data in stream.get("side_data_list") or []:
         if side_data.get("rotation") is not None:
-            try:
-                return abs(float(side_data["rotation"])) % 360
-            except (TypeError, ValueError):
-                return 0.0
+            return _rotation_degrees(side_data["rotation"]) or 0.0
     tag = (stream.get("tags") or {}).get("rotate")
     if tag is not None:
-        try:
-            return abs(float(tag)) % 360
-        except (TypeError, ValueError):
-            return 0.0
+        return _rotation_degrees(tag) or 0.0
     return 0.0
+
+
+def _rotation_degrees(value) -> Optional[float]:
+    """`value` as degrees in [0, 360), or None if it is not a finite number."""
+    try:
+        degrees = float(value)
+    except (TypeError, ValueError):
+        return None
+    return abs(degrees) % 360 if math.isfinite(degrees) else None
+
+
+def rotation_unreadable(stream: dict) -> bool:
+    """Whether this stream carries a rotation that does not parse as one.
+
+    Not reachable from ffprobe 7.1, which prints rotation as a number. Such a
+    value reads as 0 from display_rotation() but says nothing about whether the
+    picture is turned, so the copy gate refuses it and is_display_transformed()
+    counts it: an unanswered question falls toward encoding (#380).
+    """
+    values = [side_data.get("rotation")
+              for side_data in stream.get("side_data_list") or []]
+    values.append((stream.get("tags") or {}).get("rotate"))
+    return any(value is not None and _rotation_degrees(value) is None
+               for value in values)
 
 
 def is_display_transformed(stream: dict) -> bool:
@@ -978,7 +1198,24 @@ def is_display_transformed(stream: dict) -> bool:
         if side_data.get("side_data_type") == "Display Matrix" \
                 or "rotation" in side_data or "displaymatrix" in side_data:
             return True
-    return bool(display_rotation(stream))
+    return bool(display_rotation(stream)) or rotation_unreadable(stream)
+
+
+def rung_box(target: str, width: int, height: int) -> str:
+    """A rung's `w:h` box, turned to lie the way a `width` x `height` frame does.
+
+    QUALITY_MAP's boxes are landscape, and fitted as they are a portrait frame
+    is sized by its long side: the 1080p rung made 608x1080 of a 1080x1920 phone
+    clip. Turned, the box puts the rung's height on the frame's short side, so
+    1080x1920 keeps its size under 1080p and comes out 720x1280 under 720p, as a
+    landscape source would (#452). A square frame or box is left as it is.
+    """
+    if not width or not height:
+        return target
+    box_w, box_h = (int(v) for v in target.split(":"))
+    if (box_w - box_h) * (width - height) < 0:
+        return f"{box_h}:{box_w}"
+    return target
 
 
 def rung_is_source_size(target: str, width: int, height: int) -> bool:
@@ -1043,20 +1280,19 @@ _NVENC_FRAME_LIMITS = {
 def nvenc_rung_target(target: str, width: int, height: int, encoder: str) -> str:
     """A rung's box, enlarged where its fit would be too small for `encoder`.
 
-    The ladder's boxes are landscape, so a tall portrait source comes out of the
-    360p one narrower than NVENC encodes (720x1920 gives 136x360, under
-    h264_nvenc's 146), and a very wide one shorter (8000x480 gives 640x38). Such
-    a rung gets the smallest box of the source's own shape that the encoder
-    takes instead -- 146:390 and 834:50 for those two -- so the job stays on the
-    GPU rather than failing over to software. The rung is a little larger than
-    the software pipeline makes it, and keeps its shape.
+    A very tall source comes out of the 360p box narrower than NVENC encodes
+    (400x1920 in `360:640` gives 134x640, under h264_nvenc's 146), and a very
+    wide one shorter (8000x480 in `640:360` gives 640x38). Such a rung gets the
+    smallest box of the source's own shape that the encoder takes instead --
+    146:702 and 834:50 for those two -- so the job stays on the GPU rather than
+    failing over to software. The rung is a little larger than the software
+    pipeline makes it, and keeps its shape.
 
     `width` x `height` must be the frame the scaler is handed, which is not
     always the stored one: see the call in transcode(). Returned unchanged when
     the fit already suits the encoder, or when no box would without scaling the
     source up or passing the encoder's maximum; the software fallback takes
-    those. Portrait rungs are still sized by their long side here (#452), so a
-    portrait 360p rung is 360 tall, not 360 wide; this only keeps it encodable.
+    those.
     """
     limits = _NVENC_FRAME_LIMITS.get(encoder)
     if not limits or not width or not height:
@@ -1183,9 +1419,18 @@ def _failure_detail(err: str) -> str:
 
 
 def get_backend() -> str:
+    """The backend this worker transcodes with, detected once and logged once.
+
+    The log line names the backend and the setting that chose it, and when a
+    GPU pipeline was asked for but cannot be used, why (#707). A device the
+    worker can see but not open still picks the GPU here; each job then logs
+    its runtime failure and retries on the software pipeline.
+    """
     global _BACKEND_CACHE
     if _BACKEND_CACHE is None:
-        _BACKEND_CACHE = {"name": detect_backend()}
+        backend, asked, reason = resolve_backend()
+        print(backend_log_line(backend, asked, reason), flush=True)
+        _BACKEND_CACHE = {"name": backend}
     return _BACKEND_CACHE["name"]
 
 
@@ -1329,10 +1574,10 @@ def refuse_a_truncated_result(
     between two numbers, and a mismatch is not proof of a short read: it can also
     be a duration this code trusted and should not have. The two outcomes are
     not symmetric. Raising once costs a re-read, and a re-read is the cure for
-    the transient case. Raising every time costs the master: the version reaches
-    `failed`, and `_reap_stale_uploads` deletes the original of a `failed`
-    version a day later. The ladder can always be built again; the master
-    cannot. So this refuses while a retry remains and gives way when none does.
+    the transient case. Raising every time strands the master: the version
+    reaches `failed`, and nothing ever transcodes a `failed` version again. The
+    ladder can always be built again; the master cannot. So this refuses while a
+    retry remains and gives way when none does.
     """
     if not source_video_seconds or source_video_seconds <= 0:
         # Nothing trustworthy to compare against, which is the normal case for
@@ -1394,10 +1639,19 @@ _UPLOAD_THREADS = 8
 
 
 class FFmpegTranscoder(BaseTranscoder):
-    def __init__(self, s3_client, bucket: str, s3_endpoint: str = None):
+    def __init__(self, s3_client, bucket: str, s3_endpoint: str = None, storage_class: str | None = None):
         self.s3 = s3_client
         self.bucket = bucket
         self.s3_endpoint = s3_endpoint
+        # S3_STORAGE_CLASS, sent on every output; None leaves the bucket default.
+        self.storage_class = storage_class
+
+    def _extra_args(self, content_type: str, cache_control: str) -> dict:
+        """ExtraArgs for one output upload, with the storage class when set."""
+        extra = {"ContentType": content_type, "CacheControl": cache_control}
+        if self.storage_class:
+            extra["StorageClass"] = self.storage_class
+        return extra
     
     def _get_presigned_url(self, s3_key: str, expires_in: int = 7200) -> str:
         """Generate a presigned URL for streaming input to FFmpeg."""
@@ -1584,7 +1838,8 @@ class FFmpegTranscoder(BaseTranscoder):
         try:
             probed = self._run(
                 [
-                    "ffprobe", "-v", "error", "-select_streams", _PRIMARY_VIDEO_STREAM,
+                    "ffprobe", "-v", "error", *upload_input_args(),
+                    "-select_streams", _PRIMARY_VIDEO_STREAM,
                     "-read_intervals", interval,
                     "-show_entries", "packet=pts_time,flags",
                     "-print_format", "json", input_url,
@@ -1657,7 +1912,7 @@ class FFmpegTranscoder(BaseTranscoder):
             traced = subprocess.run(
                 [
                     "ffmpeg", "-v", "trace", *seek, "-t", f"{length:g}",
-                    "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}", "-c", "copy",
+                    *upload_input_args(), "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}", "-c", "copy",
                     "-bsf:v", "trace_headers", "-f", "null", "-",
                 ],
                 capture_output=True, text=True, errors="replace", timeout=600,
@@ -1733,7 +1988,7 @@ class FFmpegTranscoder(BaseTranscoder):
             content_type, cache_control = self._get_content_type(path.name)
             self.s3.upload_file(
                 str(path), self.bucket, s3_key,
-                ExtraArgs={"ContentType": content_type, "CacheControl": cache_control},
+                ExtraArgs=self._extra_args(content_type, cache_control),
             )
             return s3_key
 
@@ -1805,7 +2060,7 @@ class FFmpegTranscoder(BaseTranscoder):
             )
             self.s3.upload_file(
                 str(mp4_path), self.bucket, key,
-                ExtraArgs={"ContentType": "video/mp4", "CacheControl": "max-age=86400"},
+                ExtraArgs=self._extra_args("video/mp4", "max-age=86400"),
             )
         except Exception as exc:  # noqa: BLE001 - never fail a good ladder over this
             print(
@@ -1819,7 +2074,7 @@ class FFmpegTranscoder(BaseTranscoder):
         """Get video metadata using streaming (no full download)."""
         input_url = self._get_presigned_url(s3_key)
         cmd = [
-            "ffprobe", "-v", "error", "-print_format", "json",
+            "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
             "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
             "-show_format", input_url,
         ]
@@ -1835,7 +2090,8 @@ class FFmpegTranscoder(BaseTranscoder):
         thumb_dir = tempfile.mkdtemp()
         try:
             cmd = [
-                "ffmpeg", "-i", input_url, "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
+                "ffmpeg", *upload_input_args(), "-i", input_url,
+                "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
                 "-vf", f"fps=0.1,{_THUMB_GEOMETRY},format=yuvj420p",
                 "-q:v", "2",
                 f"{thumb_dir}/thumb_%04d.jpg",
@@ -1867,7 +2123,7 @@ class FFmpegTranscoder(BaseTranscoder):
             # Note: ffprobe result is used for metadata logging only;
             # _run() already fail-fasts on non-zero exit.
             cmd = [
-                "ffprobe", "-v", "error", "-print_format", "json",
+                "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
                 "-show_streams", "-select_streams", _PRIMARY_VIDEO_STREAM,
                 "-show_format", input_url,
             ]
@@ -1905,7 +2161,7 @@ class FFmpegTranscoder(BaseTranscoder):
 
             # 2. Check if input has an audio stream
             audio_cmd = [
-                "ffprobe", "-v", "error", "-print_format", "json",
+                "ffprobe", "-v", "error", "-print_format", "json", *upload_input_args(),
                 "-show_streams", "-select_streams", "a", input_url,
             ]
             audio_result = self._run(audio_cmd, timeout=120, label="ffprobe")
@@ -1929,9 +2185,12 @@ class FFmpegTranscoder(BaseTranscoder):
             source_height = (meta.height if meta else 0) or 0
             source_width = (meta.width if meta else 0) or 0
 
-            qualities = [q for q in requested if rung_height(q) <= source_height]
+            # A rung is named for the short side, whichever way up the source
+            # is, and rotation does not change which side that is (#452).
+            qualities = [q for q in requested
+                         if rung_height(q) <= min(source_width, source_height)]
             # What each rung scales to. Its own nominal size, except for the one
-            # kept below.
+            # kept below; either is turned to the frame's shape by rung_box().
             scale_targets = {q: QUALITY_MAP[q][0] for q in requested}
             if not qualities and requested:
                 # Never emit an empty ladder: keep the smallest requested rung,
@@ -1970,7 +2229,8 @@ class FFmpegTranscoder(BaseTranscoder):
             #     codec name alone,
             #   * SDR, since HDR and Dolby Vision are the cases the filter graph
             #     exists for,
-            #   * no display rotation, which a remux cannot carry, and
+            #   * no display rotation, which a remux cannot carry, nor one too
+            #     garbled to read, and
             #   * sync samples a player can start at, which costs a probe and so
             #     is asked last, only once everything free has passed.
             #
@@ -1983,12 +2243,14 @@ class FFmpegTranscoder(BaseTranscoder):
                 source_copy_enabled()
                 and len(qualities) == 1
                 and rung_is_source_size(
-                    scale_targets[qualities[0]], source_width, source_height
+                    rung_box(scale_targets[qualities[0]], source_width, source_height),
+                    source_width, source_height,
                 )
                 and is_browser_safe(_vid_stream)
                 and not is_hdr
                 and dovi_profile is None
                 and not display_rotation(_vid_stream)
+                and not rotation_unreadable(_vid_stream)
             )
 
             if copy_source:
@@ -2022,6 +2284,9 @@ class FFmpegTranscoder(BaseTranscoder):
             # when the ladder has resolved to a single rung, and a single rung
             # is never short of threads.
             cpu_plan = thread_plan(get_cpu_budget(), len(qualities))
+            # Read once for the same reason: a typo is reported once per job.
+            audio_bitrate = get_audio_bitrate() if has_audio else None
+            crf_offset = job_crf_offset(job.crf_offset)
 
             hls_dir = work_dir / "hls"
             hls_dir.mkdir()
@@ -2041,7 +2306,7 @@ class FFmpegTranscoder(BaseTranscoder):
                 thing being avoided.
                 """
                 cmd = [
-                    "ffmpeg", "-y", "-i", input_url,
+                    "ffmpeg", "-y", *upload_input_args(), "-i", input_url,
                     "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
                 ]
                 if has_audio:
@@ -2050,7 +2315,7 @@ class FFmpegTranscoder(BaseTranscoder):
                 if has_audio:
                     cmd += (
                         ["-c:a", "copy"] if audio_codec == "aac"
-                        else ["-c:a", "aac", "-b:a", "192k"]
+                        else ["-c:a", "aac", "-b:a", audio_bitrate or "192k"]
                     )
                 cmd += [
                     "-f", "hls",
@@ -2177,19 +2442,24 @@ class FFmpegTranscoder(BaseTranscoder):
                     # or format option; the libplacebo prefix already set the target
                     # bit depth and the software encoder sets -pix_fmt itself.
                     scale_extra = ""
-                targets = scale_targets
+                # Each box is turned to the frame the scaler is handed. ffmpeg
+                # autorotates a frame in system memory ahead of the graph, so a
+                # software decode, and whatever is uploaded -- a CPU decode, or
+                # a rotated source's GPU decode -- is scaled upright. Only
+                # hardware frames keep the stored size: NVENC and VAAPI decode
+                # no rotated source into those, and QSV, which does, is sized
+                # as stored.
+                hardware_frames = (
+                    not (cpu_upload or dv_software) and bool(_BACKEND_HWACCEL.get(backend))
+                )
+                seen = (source_width, source_height)
+                if not hardware_frames and round(display_rotation(_vid_stream)) % 180 == 90:
+                    seen = (source_height, source_width)
+                targets = {q: rung_box(scale_targets[q], *seen) for q in qualities}
                 if backend == "nvenc" and not dv_software:
                     # NVENC has a minimum frame size; see nvenc_rung_target.
-                    # It needs the frame the scaler is handed. ffmpeg autorotates
-                    # a frame in system memory ahead of the graph, so whatever
-                    # is uploaded -- a CPU decode, or a rotated source's GPU
-                    # decode -- is scaled upright. Only CUDA frames keep the
-                    # stored size, and no rotated source is decoded into those.
-                    seen = (source_width, source_height)
-                    if cpu_upload and round(display_rotation(_vid_stream)) % 180 == 90:
-                        seen = (source_height, source_width)
                     encoder = "hevc_nvenc" if out_mode["family"] == "hevc" else "h264_nvenc"
-                    targets = {q: nvenc_rung_target(scale_targets[q], *seen, encoder)
+                    targets = {q: nvenc_rung_target(targets[q], *seen, encoder)
                                for q in qualities}
                 filter_complex = f"{hdr_prefix}{src}split={len(qualities)}{split_outputs};"
                 filter_complex += ";".join(
@@ -2204,7 +2474,7 @@ class FFmpegTranscoder(BaseTranscoder):
                     ffmpeg_cmd += cpu_upload["args"]
                 elif not dv_software:
                     ffmpeg_cmd += _BACKEND_HWACCEL.get(backend, [])
-                ffmpeg_cmd += ["-i", input_url]
+                ffmpeg_cmd += [*upload_input_args(), "-i", input_url]
                 ffmpeg_cmd += ["-filter_complex", filter_complex]
                 if cpu_plan is not None:
                     ffmpeg_cmd += ["-filter_complex_threads", str(cpu_plan[1])]
@@ -2232,16 +2502,43 @@ class FFmpegTranscoder(BaseTranscoder):
                     ffmpeg_cmd += ["-map", f"[{quality}]"]
                     if has_audio:
                         ffmpeg_cmd += ["-map", "a:0"]
+                        if audio_bitrate:
+                            # Indexed per audio stream for the reason above.
+                            ffmpeg_cmd += [f"-c:a:{i}", "aac", f"-b:a:{i}", audio_bitrate]
                     if backend == "cpu" or dv_software:
                         enc = "libx265" if family == "hevc" else "libx264"
                         ffmpeg_cmd += [f"-c:v:{i}", enc, "-preset", "fast",
                                        f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
+                        if enc == "libx264" and crf_offset < 0:
+                            # Adaptive quantisation mode 3, "auto-variance with
+                            # bias to dark scenes". x264's default is 1, plain
+                            # variance AQ, which spends bits where there is
+                            # detail -- and a dark gradient has none, so the
+                            # area most likely to band is the one that gets
+                            # starved.
+                            #
+                            # Only on a quality-raising offset, which is the
+                            # reason this exists: banding in dark gradients is
+                            # what an instance asks for quality for. At 0 --
+                            # unset, and the Balanced step -- the command stays
+                            # exactly main's, which is the upgrade promise, and
+                            # a positive offset is asking for smaller files,
+                            # not for more bits in the dark.
+                            #
+                            # libx264 only: `aq-mode` is a private option of
+                            # that wrapper, ffmpeg's libx265 wrapper has no
+                            # such option (x265's lives behind `-x265-params`),
+                            # and the hardware encoders quantise on the device.
+                            # Indexed like everything else in this loop.
+                            ffmpeg_cmd += [f"-aq-mode:v:{i}", "3"]
                         if ten_bit:
                             ffmpeg_cmd += [f"-pix_fmt:v:{i}", "yuv420p10le",
-                                           f"-crf:v:{i}", str(crf - 4)]
+                                           f"-crf:v:{i}",
+                                           str(shift_quality(crf - 4, crf_offset))]
                         else:
                             ffmpeg_cmd += [f"-pix_fmt:v:{i}", "yuv420p",
-                                           f"-crf:v:{i}", str(crf + 4)]
+                                           f"-crf:v:{i}",
+                                           str(shift_quality(crf + 4, crf_offset))]
                         if cpu_plan is not None:
                             # Software encoders only. The hardware ones do their
                             # work on the device and take their thread counts
@@ -2259,7 +2556,7 @@ class FFmpegTranscoder(BaseTranscoder):
                         enc = "hevc_nvenc" if family == "hevc" else "h264_nvenc"
                         cq = _NVENC_CQ.get(get_output_mode(), 26)
                         ffmpeg_cmd += [f"-c:v:{i}", enc, "-preset", "p6", "-rc", "constqp",
-                                       f"-qp:v:{i}", str(cq),
+                                       f"-qp:v:{i}", str(shift_quality(cq, crf_offset)),
                                        f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
                         if family == "hevc":
                             ffmpeg_cmd += ["-profile:v", "main10" if ten_bit else "main"]
@@ -2267,12 +2564,14 @@ class FFmpegTranscoder(BaseTranscoder):
                             ffmpeg_cmd += ["-profile:v", "high"]
                     elif backend == "qsv":
                         enc = "hevc_qsv" if family == "hevc" else "h264_qsv"
-                        ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}", str(crf),
+                        ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}",
+                                       str(shift_quality(crf, crf_offset)),
                                        "-look_ahead", "1",
                                        f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
                     elif backend == "vaapi":
                         enc = "hevc_vaapi" if family == "hevc" else "h264_vaapi"
-                        ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}", str(crf),
+                        ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}",
+                                       str(shift_quality(crf, crf_offset)),
                                        f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
                         if family == "hevc":
                             ffmpeg_cmd += ["-profile:v", "main10" if ten_bit else "main"]
@@ -2372,9 +2671,11 @@ class FFmpegTranscoder(BaseTranscoder):
             elif encode_backend in _CPU_DECODE_UPLOAD and not dv_software and turned:
                 how = ("decoding into system memory" if encode_backend in _MEMORY_DECODE_HWACCEL
                        else "decoding on the CPU")
+                rotation = ("unreadable rotation" if rotation_unreadable(_vid_stream)
+                            else f"rotation {display_rotation(_vid_stream):g}")
                 print(
                     f"[transcoder] {job.input_s3_key} has a display matrix "
-                    f"(rotation {display_rotation(_vid_stream):g}); {how} so ffmpeg "
+                    f"({rotation}); {how} so ffmpeg "
                     f"turns it upright, encoding on {encode_backend}",
                     flush=True,
                 )
@@ -2491,7 +2792,7 @@ class FFmpegTranscoder(BaseTranscoder):
             thumb_path = work_dir / "thumb_0001.jpg"
             thumb_vf = _thumbnail_filter(is_hdr, dv_software)
             thumb_cmd = [
-                "ffmpeg", "-y", "-i", input_url,
+                "ffmpeg", "-y", *upload_input_args(), "-i", input_url,
                 "-vf", thumb_vf, "-q:v", "2", "-frames:v", "1",
                 str(work_dir / "thumb_%04d.jpg"),
             ]
@@ -2501,7 +2802,7 @@ class FFmpegTranscoder(BaseTranscoder):
             if thumb_path.exists():
                 self.s3.upload_file(
                     str(thumb_path), self.bucket, thumbnail_key,
-                    ExtraArgs={"ContentType": "image/jpeg", "CacheControl": "max-age=86400"},
+                    ExtraArgs=self._extra_args("image/jpeg", "max-age=86400"),
                 )
                 uploaded_thumb = True
 

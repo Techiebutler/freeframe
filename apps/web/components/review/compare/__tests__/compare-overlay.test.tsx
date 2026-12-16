@@ -1,16 +1,29 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { stubGeometry, restoreGeometry } from '@/test/geometry'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useReviewStore } from '@/stores/review-store'
 
 const replace = vi.fn()
 // Configurable per test (image tests flip mode / provide stream urls).
 let searchParamsString = 'compare=v-1'
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ replace, push: vi.fn() }),
-  usePathname: () => '/projects/p1/assets/a1',
-  useSearchParams: () => new URLSearchParams(searchParamsString),
-}))
+// Subscribers to searchParamsString, so a deferred router.replace can re-render
+// the overlay the way a real navigation commit does (see the race test below).
+const searchParamsListeners = new Set<() => void>()
+vi.mock('next/navigation', async () => {
+  const React = await import('react')
+  return {
+    useRouter: () => ({ replace, push: vi.fn() }),
+    usePathname: () => '/projects/p1/assets/a1',
+    useSearchParams: () => {
+      const s = React.useSyncExternalStore(
+        (cb) => { searchParamsListeners.add(cb); return () => { searchParamsListeners.delete(cb) } },
+        () => searchParamsString,
+      )
+      return new URLSearchParams(s)
+    },
+  }
+})
 
 // Per-side capture: record which version's hook instance received each create.
 const createComment = vi.fn().mockResolvedValue({})
@@ -31,7 +44,17 @@ vi.mock('@/hooks/use-comments', () => ({
   }),
 }))
 let streamUrl: string | null = null
-vi.mock('@/hooks/use-stream-url', () => ({ useStreamUrl: () => ({ url: streamUrl, error: false }) }))
+// When set, every version gets its own url (`stream:<versionId>`), so a test can
+// tell which version the right pane is showing from the transport's arguments.
+let streamPerVersion = false
+// Versions whose stream request fails: no url, error set (useStreamUrl's catch).
+const streamFailsFor = new Set<string>()
+vi.mock('@/hooks/use-stream-url', () => ({
+  useStreamUrl: (_assetId: string, versionId: string | null) =>
+    versionId && streamFailsFor.has(versionId)
+      ? { url: null, error: true }
+      : { url: streamPerVersion ? `stream:${versionId}` : streamUrl, error: false },
+}))
 // AnnotationOverlay lazy-imports fabric inside a rAF; stub the exact API
 // surface it touches (new Canvas(el, opts) → setDimensions → loadFromJSON
 // (awaited) → getObjects → renderAll → dispose) so no real canvas is needed.
@@ -66,15 +89,23 @@ vi.mock('@/hooks/use-video-player', () => ({
 // tests can assert on calls; transportIsPlaying is read at render time.
 const transportSeekTo = vi.fn()
 const transportToggle = vi.fn()
+const transportPause = vi.fn()
 const transportSetIsPlaying = vi.fn()
+const transportStepFrame = vi.fn()
 let transportIsPlaying = false
 // Pin the transport clock so pane-local timecodes are deterministic (t = 12.5s).
+const transportCalls: Array<{
+  urlA: string | null; urlB: string | null
+  timingA: { offset: number }; timingB: { offset: number }
+  fps?: number | null
+}> = []
 vi.mock('../use-synced-transport', () => ({
-  useSyncedTransport: () => ({
+  useSyncedTransport: (args: (typeof transportCalls)[number]) => (transportCalls.push(args), {
     playerA: { videoRef: { current: null } },
     playerB: { videoRef: { current: null } },
     t: 12.5, total: 60, isPlaying: transportIsPlaying,
-    toggle: transportToggle, seekTo: transportSeekTo, setIsPlaying: transportSetIsPlaying,
+    toggle: transportToggle, pause: transportPause, seekTo: transportSeekTo, setIsPlaying: transportSetIsPlaying,
+    stepFrame: transportStepFrame,
   }),
 }))
 
@@ -117,10 +148,16 @@ beforeEach(() => {
   for (const k of Object.keys(commentsByVersion)) delete commentsByVersion[k]
   transportSeekTo.mockClear()
   transportToggle.mockClear()
+  transportPause.mockClear()
   transportSetIsPlaying.mockClear()
+  transportStepFrame.mockClear()
   transportIsPlaying = false
+  replace.mockReset()
+  transportCalls.length = 0
   searchParamsString = 'compare=v-1'
   streamUrl = null
+  streamPerVersion = false
+  streamFailsFor.clear()
   // jsdom does not implement scrollIntoView; CommentItem calls it when it
   // becomes focused (marker click → setFocusedCommentId). Unrelated to the
   // marker-click contract under test (see comment-overrides.test.tsx).
@@ -184,6 +221,33 @@ describe('CompareOverlay', () => {
     )
     // Panels still render (comments are readable), but neither side's composer does.
     expect(screen.queryByPlaceholderText('Leave your comment...')).not.toBeInTheDocument()
+  })
+
+  it('offers the comment menu on another author\'s comment in both panes only with canModerate (#492)', () => {
+    commentsByVersion['v-1'] = [makeComment('c1', 'v-1', { body: 'Left pane note' })]
+    commentsByVersion['v-3'] = [makeComment('c3', 'v-3', { body: 'Right pane note' })]
+    const props = { asset: videoAsset, versions: [makeVersion(1), makeVersion(3)], rightVersion: makeVersion(3), onClose: vi.fn() }
+    const openBoth = () => {
+      // The right panel starts open; the left one starts closed.
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle left comments' }))
+      expect(screen.getByText('Left pane note')).toBeInTheDocument()
+      expect(screen.getByText('Right pane note')).toBeInTheDocument()
+    }
+
+    const { unmount } = render(<CompareOverlay {...props} />)
+    openBoth()
+    expect(screen.queryAllByRole('button', { name: 'Comment actions' })).toHaveLength(0)
+    unmount()
+
+    render(<CompareOverlay {...props} canModerate />)
+    openBoth()
+    const menus = screen.getAllByRole('button', { name: 'Comment actions' })
+    expect(menus).toHaveLength(2)
+    for (const menu of menus) {
+      fireEvent.click(menu)
+      expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+      fireEvent.click(menu)
+    }
   })
 
   it('keeps the Public / Internal toggle in the team composer', () => {
@@ -302,7 +366,7 @@ describe('CompareOverlay per-side audio toggle', () => {
 })
 
 describe('CompareOverlay marker click', () => {
-  it('seeks with the offset, pauses via toggle (not setIsPlaying), focuses the comment, and opens the closed panel', () => {
+  it('seeks with the offset, requests pause (not setIsPlaying), focuses the comment, and opens the closed panel', () => {
     commentsByVersion['v-1'] = [makeComment('c1', 'v-1')]
     transportIsPlaying = true
     render(
@@ -315,13 +379,13 @@ describe('CompareOverlay marker click', () => {
 
     // offA defaults to 0 (mocked searchParams carries no offA/offB).
     expect(transportSeekTo).toHaveBeenCalledWith(5)
-    expect(transportToggle).toHaveBeenCalledTimes(1)
+    expect(transportPause).toHaveBeenCalledTimes(1)
     expect(transportSetIsPlaying).not.toHaveBeenCalled()
     expect(useReviewStore.getState().focusedCommentId).toBe('c1')
     expect(screen.getByText('Fix the color grade')).toBeInTheDocument()
   })
 
-  it('does not pause when already paused', () => {
+  it('requests an idempotent pause when already paused', () => {
     commentsByVersion['v-1'] = [makeComment('c2', 'v-1')]
     transportIsPlaying = false
     render(
@@ -330,6 +394,7 @@ describe('CompareOverlay marker click', () => {
     fireEvent.click(screen.getByTestId('marker-a-c2'))
     expect(transportSeekTo).toHaveBeenCalledWith(5)
     expect(transportToggle).not.toHaveBeenCalled()
+    expect(transportPause).toHaveBeenCalledTimes(1)
     expect(useReviewStore.getState().focusedCommentId).toBe('c2')
   })
 })
@@ -379,6 +444,66 @@ describe('CompareOverlay version-switch offset reset (#182)', () => {
     expect(useReviewStore.getState().currentVersion?.id).toBe('v-2')
   })
 
+  // The right pane lives in the store, which a reload does not keep, so the URL
+  // has to name it too or a reloaded compare comes back on the newest version (#299).
+  it('switching the right version writes it to the URL in the same write that clears the offsets', () => {
+    searchParamsString = 'compare=v-1&right=v-3&offA=1.5&offB=-0.5&offFor=v-1:v-3'
+    render(
+      <CompareOverlay
+        asset={videoAsset}
+        versions={[makeVersion(1), makeVersion(2), makeVersion(3)]}
+        rightVersion={makeVersion(3)}
+        onClose={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(within(screen.getByTestId('compare-select-b')).getByRole('button'))
+    fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+
+    expect(replace).toHaveBeenCalledTimes(1)
+    const url = new URL(replace.mock.calls[0][0], 'http://x')
+    expect(url.searchParams.get('compare')).toBe('v-1')
+    expect(url.searchParams.get('right')).toBe('v-2')
+    expect(['offA', 'offB', 'offFor'].map((k) => url.searchParams.get(k))).toEqual([null, null, null])
+  })
+
+  it('switching the left version names the right pane too, so a link without it becomes complete', () => {
+    searchParamsString = 'compare=v-1'
+    render(
+      <CompareOverlay
+        asset={videoAsset}
+        versions={[makeVersion(1), makeVersion(2), makeVersion(3)]}
+        rightVersion={makeVersion(3)}
+        onClose={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(within(screen.getByTestId('compare-select-a')).getByRole('button'))
+    fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+
+    const url = new URL(replace.mock.calls.at(-1)?.[0], 'http://x')
+    expect(url.searchParams.get('compare')).toBe('v-2')
+    expect(url.searchParams.get('right')).toBe('v-3')
+  })
+
+  it('calibrating an offset names the right pane next to the pair tag', () => {
+    searchParamsString = 'compare=v-1'
+    render(
+      <CompareOverlay
+        asset={videoAsset}
+        versions={[makeVersion(1), makeVersion(2), makeVersion(3)]}
+        rightVersion={makeVersion(3)}
+        onClose={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('offB-plus-second'))
+
+    const url = new URL(replace.mock.calls.at(-1)?.[0], 'http://x')
+    expect(url.searchParams.get('offFor')).toBe('v-1:v-3')
+    expect(url.searchParams.get('right')).toBe('v-3')
+  })
+
   it('re-picking the version already shown leaves calibrated offsets alone', () => {
     // Reopening the dropdown and clicking the current version is not a switch.
     // The compared pair is unchanged, so offsets calibrated for it are still
@@ -419,6 +544,251 @@ describe('CompareOverlay version-switch offset reset (#182)', () => {
     expect(replace).not.toHaveBeenCalled()
     // The right pane already shows v3, so nothing should be written at all.
     expect(useReviewStore.getState().currentVersion).toBe(versionBefore)
+  })
+})
+
+describe('CompareOverlay never renders a version with another pair\'s offset', () => {
+  /** Like page.tsx: the right version comes from the store, offsets from the URL. */
+  function Page() {
+    const current = useReviewStore((s) => s.currentVersion)
+    return (
+      <CompareOverlay
+        asset={videoAsset}
+        versions={[makeVersion(1), makeVersion(2), makeVersion(3)]}
+        rightVersion={current ?? makeVersion(3)}
+        onClose={vi.fn()}
+      />
+    )
+  }
+
+  /** Every render where the right pane already shows `urlB` with an offset on either side. */
+  const offsetRendersOf = (urlB: string) =>
+    transportCalls.filter((c) => c.urlB === urlB && (c.timingA.offset !== 0 || c.timingB.offset !== 0))
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    streamPerVersion = true
+    // router.replace commits on a later tick, as the real App Router does.
+    replace.mockImplementation((href: string) => {
+      setTimeout(() => {
+        searchParamsString = new URL(href, 'http://x').search.slice(1)
+        searchParamsListeners.forEach((cb) => cb())
+      }, 0)
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('switching the right version renders v2 only after its offsets are gone, even while the URL write is pending', () => {
+    searchParamsString = 'compare=v-1&offA=1.5&offB=-0.5&offFor=v-1:v-3'
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+    render(<Page />)
+    // Before the switch the calibrated pair keeps its offsets.
+    expect(transportCalls.at(-1)).toMatchObject({ urlB: 'stream:v-3', timingA: { offset: 1.5 } })
+
+    fireEvent.click(within(screen.getByTestId('compare-select-b')).getByRole('button'))
+    fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+
+    // The store has switched, the deferred router.replace has not committed yet.
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-2')
+    expect(searchParamsString).toContain('offA=1.5')
+    expect(transportCalls.at(-1)?.urlB).toBe('stream:v-2')
+    // The guarantee: no render so far shows v2 with an offset on either side.
+    expect(offsetRendersOf('stream:v-2')).toEqual([])
+
+    act(() => { vi.runAllTimers() })
+
+    expect(searchParamsString).not.toMatch(/off(A|B|For)=/)
+    expect(transportCalls.at(-1)).toMatchObject({ urlB: 'stream:v-2', timingA: { offset: 0 }, timingB: { offset: 0 } })
+    expect(offsetRendersOf('stream:v-2')).toEqual([])
+  })
+
+  it('a URL whose offFor names a different pair shows 0 offsets', () => {
+    searchParamsString = 'compare=v-1&offA=1.5&offB=-0.5&offFor=v-1:v-2'
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+    render(<Page />)
+    expect(transportCalls.at(-1)).toMatchObject({ urlB: 'stream:v-3', timingA: { offset: 0 }, timingB: { offset: 0 } })
+  })
+
+  it('a URL whose offFor matches the pair restores its offsets; a legacy URL without offFor keeps them', () => {
+    searchParamsString = 'compare=v-1&offA=1.5&offB=2&offFor=v-1:v-3'
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+    const first = render(<Page />)
+    expect(transportCalls.at(-1)).toMatchObject({ timingA: { offset: 1.5 }, timingB: { offset: 2 } })
+    first.unmount()
+
+    searchParamsString = 'compare=v-1&offA=1.5&offB=2'
+    render(<Page />)
+    expect(transportCalls.at(-1)).toMatchObject({ timingA: { offset: 1.5 }, timingB: { offset: 2 } })
+  })
+
+  describe('legacy URLs (offA/offB without offFor)', () => {
+    const LEGACY = 'compare=v-1&offA=1.5&offB=2'
+    const goTo = (query: string) =>
+      act(() => {
+        searchParamsString = query
+        searchParamsListeners.forEach((cb) => cb())
+      })
+    const openLegacy = () => {
+      searchParamsString = LEGACY
+      useReviewStore.getState().setCurrentVersion(makeVersion(3))
+      render(<Page />)
+    }
+
+    it('applies the offsets to the pair shown on the first render', () => {
+      openLegacy()
+      expect(transportCalls.at(-1)).toMatchObject({ urlA: 'stream:v-1', urlB: 'stream:v-3', timingA: { offset: 1.5 }, timingB: { offset: 2 } })
+    })
+
+    it('switching the right version never renders v2 with the legacy offsets, even while the URL write is pending', () => {
+      openLegacy()
+      fireEvent.click(within(screen.getByTestId('compare-select-b')).getByRole('button'))
+      fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+
+      expect(searchParamsString).toBe(LEGACY) // the clearing write has not committed
+      expect(transportCalls.at(-1)?.urlB).toBe('stream:v-2')
+      expect(offsetRendersOf('stream:v-2')).toEqual([])
+
+      act(() => { vi.runAllTimers() })
+      expect(searchParamsString).not.toMatch(/off(A|B|For)=/)
+      expect(offsetRendersOf('stream:v-2')).toEqual([])
+    })
+
+    it('switching the left version never renders v2 on the left with the legacy offsets', () => {
+      openLegacy()
+      fireEvent.click(within(screen.getByTestId('compare-select-a')).getByRole('button'))
+      fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+      act(() => { vi.runAllTimers() })
+
+      expect(transportCalls.at(-1)).toMatchObject({ urlA: 'stream:v-2', timingA: { offset: 0 }, timingB: { offset: 0 } })
+      expect(transportCalls.filter((c) => c.urlA === 'stream:v-2' && (c.timingA.offset !== 0 || c.timingB.offset !== 0))).toEqual([])
+    })
+
+    it('setting an offset writes offFor; a right switch after that is still safe', () => {
+      openLegacy()
+      fireEvent.click(screen.getByTestId('offB-plus-second'))
+      expect(new URL(replace.mock.calls.at(-1)?.[0], 'http://x').searchParams.get('offFor')).toBe('v-1:v-3')
+      act(() => { vi.runAllTimers() })
+      expect(transportCalls.at(-1)).toMatchObject({ timingA: { offset: 1.5 }, timingB: { offset: 3 } })
+
+      fireEvent.click(within(screen.getByTestId('compare-select-b')).getByRole('button'))
+      fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+      act(() => { vi.runAllTimers() })
+      expect(offsetRendersOf('stream:v-2')).toEqual([])
+    })
+
+    it('browser back to a legacy URL while mounted on another pair resolves to 0', () => {
+      openLegacy()
+      fireEvent.click(within(screen.getByTestId('compare-select-b')).getByRole('button'))
+      fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+      act(() => { vi.runAllTimers() })
+
+      goTo(LEGACY)
+      expect(transportCalls.at(-1)).toMatchObject({ urlB: 'stream:v-2', timingA: { offset: 0 }, timingB: { offset: 0 } })
+    })
+  })
+
+  it('switching the left version removes offFor together with the offsets in one URL write', () => {
+    searchParamsString = 'compare=v-1&offA=1.5&offB=2&offFor=v-1:v-3'
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+    render(<Page />)
+
+    fireEvent.click(within(screen.getByTestId('compare-select-a')).getByRole('button'))
+    fireEvent.click(screen.getByRole('option', { name: /^v2$/ }))
+
+    expect(replace).toHaveBeenCalledTimes(1)
+    const url = new URL(replace.mock.calls[0][0], 'http://x')
+    expect(url.searchParams.get('compare')).toBe('v-2')
+    expect(['offA', 'offB', 'offFor'].map((k) => url.searchParams.get(k))).toEqual([null, null, null])
+  })
+
+  it('a newly set offset is written with the pair tag and applies once it commits', () => {
+    searchParamsString = 'compare=v-1&offA=9&offFor=v-1:v-2'
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+    render(<Page />)
+
+    // offA=9 is stale (calibrated for v1/v2), so the overlay shows 0. Stepping B
+    // must not resurrect it by tagging the stale value with the current pair.
+    fireEvent.click(screen.getByTestId('offB-plus-second'))
+    const url = new URL(replace.mock.calls.at(-1)?.[0], 'http://x')
+    expect(url.searchParams.get('offFor')).toBe('v-1:v-3')
+    expect(url.searchParams.get('offA')).toBe('0')
+    expect(parseFloat(url.searchParams.get('offB') ?? 'NaN')).toBeGreaterThan(0)
+
+    act(() => { vi.runAllTimers() })
+    expect(transportCalls.at(-1)?.timingA.offset).toBe(0)
+    expect(transportCalls.at(-1)?.timingB.offset).toBeGreaterThan(0)
+  })
+})
+
+describe('CompareOverlay restores ?right= on mount (#299)', () => {
+  // ReviewProvider reads ?right= only when it mounts. A soft navigation to a
+  // compare URL on an already-open review page keeps the provider mounted, so
+  // the store still holds whatever version was shown before; the overlay has to
+  // restore the URL's right pane itself.
+  function Page({ versions = [makeVersion(1), makeVersion(2), makeVersion(3)] }: { versions?: never[] }) {
+    const current = useReviewStore((s) => s.currentVersion)
+    return <CompareOverlay asset={videoAsset} versions={versions} rightVersion={current ?? makeVersion(3)} onClose={vi.fn()} />
+  }
+  beforeEach(() => {
+    streamPerVersion = true
+    useReviewStore.getState().setCurrentVersion(makeVersion(3))
+  })
+
+  it('switches the store to the ready version ?right= names, without a URL write', () => {
+    searchParamsString = 'compare=v-1&right=v-2'
+    render(<Page />)
+
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-2')
+    expect(transportCalls.at(-1)).toMatchObject({ urlA: 'stream:v-1', urlB: 'stream:v-2' })
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('leaves the store alone and does not write when ?right= already names the shown version', () => {
+    searchParamsString = 'compare=v-1&right=v-3'
+    render(<Page />)
+
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-3')
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('does not write when the URL has no ?right=', () => {
+    searchParamsString = 'compare=v-1'
+    render(<Page />)
+
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-3')
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('an unknown ?right= is replaced, in one write, by the version actually shown', () => {
+    searchParamsString = 'compare=v-1&right=v-9&mode=sbs&commentId=c1'
+    render(<Page />)
+
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-3')
+    expect(replace).toHaveBeenCalledTimes(1)
+    const url = new URL(replace.mock.calls[0][0], 'http://x')
+    expect(url.searchParams.get('right')).toBe('v-3')
+    expect(url.searchParams.get('compare')).toBe('v-1')
+    expect(url.searchParams.get('mode')).toBe('sbs')
+    expect(url.searchParams.get('commentId')).toBe('c1')
+  })
+
+  it('a ?right= naming a version that is not ready is replaced by the version actually shown', () => {
+    searchParamsString = 'compare=v-1&right=v-2'
+    render(<Page versions={[makeVersion(1), makeVersion(2, 'processing'), makeVersion(3)]} />)
+
+    expect(useReviewStore.getState().currentVersion?.id).toBe('v-3')
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(new URL(replace.mock.calls[0][0], 'http://x').searchParams.get('right')).toBe('v-3')
+  })
+
+  it('legacy offsets belong to the pair the URL names, not to the store version shown before the restore', () => {
+    searchParamsString = 'compare=v-1&right=v-2&offA=1.5&offB=2'
+    render(<Page />)
+
+    expect(transportCalls.filter((c) => c.urlB === 'stream:v-3' && (c.timingA.offset !== 0 || c.timingB.offset !== 0))).toEqual([])
+    expect(transportCalls.at(-1)).toMatchObject({ urlB: 'stream:v-2', timingA: { offset: 1.5 }, timingB: { offset: 2 } })
   })
 })
 
@@ -696,7 +1066,7 @@ describe('CompareOverlay per-pane annotation display', () => {
 })
 
 describe('CompareOverlay comment click pause parity', () => {
-  it('comment row click while playing seeks pane-local AND pauses via toggle', () => {
+  it('comment row click while playing seeks pane-local and requests pause', () => {
     commentsByVersion['v-3'] = [makeComment('c3', 'v-3')]
     transportIsPlaying = true
     render(
@@ -705,10 +1075,10 @@ describe('CompareOverlay comment click pause parity', () => {
     // Right panel is open by default — CommentItem's row click passes pause=true.
     fireEvent.click(screen.getByText('Fix the color grade'))
     expect(transportSeekTo).toHaveBeenCalledWith(5)
-    expect(transportToggle).toHaveBeenCalledTimes(1)
+    expect(transportPause).toHaveBeenCalledTimes(1)
   })
 
-  it('does not pause when already paused', () => {
+  it('requests an idempotent pause when already paused', () => {
     commentsByVersion['v-3'] = [makeComment('c3', 'v-3')]
     transportIsPlaying = false
     render(
@@ -717,6 +1087,7 @@ describe('CompareOverlay comment click pause parity', () => {
     fireEvent.click(screen.getByText('Fix the color grade'))
     expect(transportSeekTo).toHaveBeenCalledWith(5)
     expect(transportToggle).not.toHaveBeenCalled()
+    expect(transportPause).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -767,5 +1138,228 @@ describe('CompareOverlay annotation authoring', () => {
     )
     fireEvent.click(screen.getByTitle('Draw annotation')) // pane B (right panel open)
     expect(screen.getByTestId('annotation-canvas')).toBeInTheDocument()
+  })
+})
+
+describe('CompareOverlay stream failure (#170)', () => {
+  it('image wipe: a failed side keeps both badges and says which stream is unavailable', () => {
+    streamUrl = '/img.webp'
+    streamFailsFor.add('v-1')
+    render(
+      <CompareOverlay asset={asset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    // Previously the stage rendered nothing at all: no badges, no reason.
+    const stage = screen.getByTestId('wipe-fallback')
+    expect(within(stage).getByText('v1')).toBeInTheDocument()
+    expect(within(stage).getByText('v3')).toBeInTheDocument()
+    expect(within(stage).getByText('Stream unavailable for v1')).toBeInTheDocument()
+    expect(within(stage).queryByText('Stream unavailable for v3')).not.toBeInTheDocument()
+    // The side that did load still shows its picture, as side-by-side does.
+    expect(within(stage).getByAltText('v3')).toHaveAttribute('src', '/img.webp')
+    expect(within(stage).queryByAltText('v1')).not.toBeInTheDocument()
+  })
+
+  it('image wipe: while both streams are still loading, shows the badges and no error', () => {
+    render(
+      <CompareOverlay asset={asset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    const stage = screen.getByTestId('wipe-fallback')
+    expect(within(stage).getByText('v1')).toBeInTheDocument()
+    expect(within(stage).getByText('v3')).toBeInTheDocument()
+    expect(within(stage).queryByText(/Stream unavailable/)).not.toBeInTheDocument()
+  })
+
+  it('image side-by-side: a failed side says its stream is unavailable', () => {
+    searchParamsString = 'compare=v-1&mode=sbs'
+    streamUrl = '/img.webp'
+    streamFailsFor.add('v-3')
+    render(
+      <CompareOverlay asset={asset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    expect(screen.getByText('Stream unavailable for v3')).toBeInTheDocument()
+    expect(screen.queryByText('Stream unavailable for v1')).not.toBeInTheDocument()
+    expect(screen.getByAltText('v1')).toBeInTheDocument()
+  })
+})
+
+describe('CompareOverlay scrubber marker keyboard (#170)', () => {
+  it('Enter on a focused marker seeks to its comment', async () => {
+    commentsByVersion['v-1'] = [makeComment('c1', 'v-1')]
+    render(
+      <CompareOverlay asset={videoAsset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    const user = userEvent.setup()
+    act(() => screen.getByTestId('marker-a-c1').focus())
+    await user.keyboard('{Enter}')
+    expect(transportSeekTo).toHaveBeenCalledWith(5)
+    expect(useReviewStore.getState().focusedCommentId).toBe('c1')
+  })
+
+  it('Space on a focused marker seeks without also toggling playback', async () => {
+    // The overlay's window handler plays/pauses on Space; a Space meant for
+    // the marker must not reach it as well.
+    commentsByVersion['v-1'] = [makeComment('c1', 'v-1')]
+    render(
+      <CompareOverlay asset={videoAsset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    const user = userEvent.setup()
+    act(() => screen.getByTestId('marker-a-c1').focus())
+    await user.keyboard(' ')
+    expect(transportSeekTo).toHaveBeenCalledWith(5)
+    expect(transportToggle).not.toHaveBeenCalled()
+  })
+
+  it('Space after a mouse click on a marker still plays/pauses', async () => {
+    // Chromium focuses a button on mousedown (user-event does the same), so
+    // without care the marker keeps focus and the next Space re-activates it
+    // instead of reaching the overlay's play/pause handler.
+    commentsByVersion['v-1'] = [makeComment('c1', 'v-1')]
+    render(
+      <CompareOverlay asset={videoAsset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('marker-a-c1'))
+    expect(transportSeekTo).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('marker-a-c1')).not.toHaveFocus()
+    await user.keyboard(' ')
+    expect(transportToggle).toHaveBeenCalledTimes(1)
+    expect(transportSeekTo).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CompareOverlay video wipe', () => {
+  const renderVideo = () =>
+    render(
+      <CompareOverlay asset={videoAsset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+  const setParams = (next: string) =>
+    act(() => {
+      searchParamsString = next
+      searchParamsListeners.forEach((cb) => cb())
+    })
+
+  it('opens side by side, as video compare always has, and offers the wipe', () => {
+    renderVideo()
+    expect(screen.getByTestId('video-compare-stage')).toHaveAttribute('data-mode', 'sbs')
+    expect(screen.queryByTestId('wipe-divider')).not.toBeInTheDocument()
+    expect(screen.getByTestId('video-pane-b').style.clipPath).toBe('')
+    fireEvent.click(screen.getByLabelText('Switch to wipe'))
+    expect(replace).toHaveBeenCalledWith(expect.stringContaining('mode=wipe'), expect.anything())
+  })
+
+  it('mode=wipe lays B over A, clipped at the divider, and the divider moves the clip', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    expect(screen.getByTestId('video-compare-stage')).toHaveAttribute('data-mode', 'wipe')
+    const paneB = screen.getByTestId('video-pane-b')
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 50%)')
+    expect(screen.getByLabelText('Switch to side-by-side')).toBeInTheDocument()
+
+    const divider = screen.getByTestId('wipe-divider')
+    fireEvent.keyDown(divider, { key: 'ArrowRight' })
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 51%)')
+    fireEvent.keyDown(divider, { key: 'Home' })
+    expect(paneB.style.clipPath).toBe('inset(0 0 0 0%)')
+  })
+
+  it('in a wipe both videos fill the same box, whatever size each stream is', () => {
+    renderVideo()
+    const videos = () => [...screen.getByTestId('video-compare-stage').querySelectorAll('video')]
+    // Side by side each video may render at its own size.
+    for (const v of videos()) expect(v).toHaveClass('max-h-full', 'max-w-full')
+    setParams('compare=v-1&mode=wipe')
+    for (const v of videos()) {
+      expect(v).toHaveClass('h-full', 'w-full', 'object-contain')
+      expect(v).not.toHaveClass('max-h-full')
+    }
+  })
+
+  it('keeps both <video> elements across a layout flip, so neither player loses its stream', () => {
+    renderVideo()
+    const before = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(before).toHaveLength(2)
+    setParams('compare=v-1&mode=wipe')
+    const after = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).toBe(before[1])
+    setParams('compare=v-1&mode=sbs')
+    const back = screen.getByTestId('video-compare-stage').querySelectorAll('video')
+    expect(back[0]).toBe(before[0])
+    expect(back[1]).toBe(before[1])
+  })
+
+  it('keeps both version badges and audio toggles visible in a wipe', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    const stage = screen.getByTestId('video-compare-stage')
+    const paneB = screen.getByTestId('video-pane-b')
+    const badgeB = within(stage).getByText('v3')
+    const audioB = within(stage).getByLabelText('Mute v3')
+    // On the stage but outside the clipped pane, so dragging the divider
+    // never hides them.
+    expect(paneB).not.toContainElement(badgeB)
+    expect(paneB).not.toContainElement(audioB)
+    expect(within(stage).getByText('v1')).toBeInTheDocument()
+    expect(within(stage).getByLabelText('Unmute v1')).toBeInTheDocument()
+  })
+
+  it('wipe is display-only for drawing, like the image wipe', () => {
+    renderVideo()
+    expect(screen.getByTitle('Draw annotation')).toBeInTheDocument()
+    setParams('compare=v-1&mode=wipe')
+    expect(screen.queryByTitle('Draw annotation')).not.toBeInTheDocument()
+  })
+
+  it('Left and Right step both versions one frame at the video frame rate', () => {
+    renderVideo()
+    // The transport steps on the timecode's frame rate, handed to it here.
+    expect(transportCalls.at(-1)).toMatchObject({ fps: 25 })
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1)
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1)
+  })
+
+  it('the arrows move the divider, not the frame, while the divider has focus', () => {
+    searchParamsString = 'compare=v-1&mode=wipe'
+    renderVideo()
+    const divider = screen.getByTestId('wipe-divider')
+    divider.focus()
+    fireEvent.keyDown(divider, { key: 'ArrowRight' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
+    expect(screen.getByTestId('video-pane-b').style.clipPath).toBe('inset(0 0 0 51%)')
+  })
+
+  it('the arrows stay with a focused version picker or menu', () => {
+    renderVideo()
+    const picker = document.createElement('div')
+    picker.setAttribute('role', 'listbox')
+    const option = document.createElement('button')
+    picker.appendChild(option)
+    document.body.appendChild(picker)
+    fireEvent.keyDown(option, { key: 'ArrowRight' })
+    picker.setAttribute('role', 'menu')
+    fireEvent.keyDown(option, { key: 'ArrowLeft' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
+    picker.remove()
+  })
+
+  it('the previous and next frame buttons step both versions', () => {
+    renderVideo()
+    fireEvent.click(screen.getByLabelText('Next frame'))
+    expect(transportStepFrame).toHaveBeenLastCalledWith(1)
+    fireEvent.click(screen.getByLabelText('Previous frame'))
+    expect(transportStepFrame).toHaveBeenLastCalledWith(-1)
+  })
+
+  it('an image still opens in wipe and never shows frame stepping', () => {
+    streamUrl = 'blob:img'
+    render(
+      <CompareOverlay asset={asset} versions={[makeVersion(1), makeVersion(3)]} rightVersion={makeVersion(3)} onClose={vi.fn()} />,
+    )
+    expect(screen.getByTestId('wipe-stage')).toBeInTheDocument()
+    expect(screen.queryByTestId('video-compare-stage')).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(transportStepFrame).not.toHaveBeenCalled()
   })
 })

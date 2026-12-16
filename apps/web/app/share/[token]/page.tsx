@@ -1,16 +1,14 @@
 'use client'
 
+import { ensureAccessToken } from '@/lib/auth'
+import { webClientHeaders } from '@/lib/auth-transport'
 import * as React from 'react'
-import {
-  Lock,
-  AlertTriangle,
-  Clock,
-  Loader2,
-} from 'lucide-react'
+import { Lock, Loader2 } from 'lucide-react'
 import { withBasePath } from '@/lib/base-path'
 import { resolveBrandingLogo } from '@/lib/branding-logo'
 import { Button } from '@/components/ui/button'
 import { FolderShareViewer } from '@/components/share/folder-share-viewer'
+import { ShareErrorState } from '@/components/share/share-error-state'
 import { ShareReviewScreen } from '@/components/share/share-review-screen'
 import { useBranding, useEnsureBranding } from '@/components/shared/branding-provider'
 import { useShareAppearance } from '@/hooks/use-share-appearance'
@@ -18,7 +16,7 @@ import { useResolvedTheme } from '@/hooks/use-resolved-theme'
 import { PoweredByBadge } from '@/components/shared/powered-by-badge'
 import { ThemedDefaultLogo } from '@/components/shared/themed-default-logo'
 
-import type { Asset, SharePermission, ProjectBranding, ShareLinkAppearance } from '@/types'
+import type { Asset, SharePermission, ShareBranding, ShareLinkAppearance } from '@/types'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -46,7 +44,8 @@ interface ShareValidateResponse {
   viewer_email?: string | null
   viewer_avatar_url?: string | null
   viewer_avatar_color?: string | null
-  branding?: ProjectBranding | null
+  /** The project's branding, for every link type. */
+  branding?: ShareBranding | null
   error?: string
 }
 
@@ -63,13 +62,8 @@ async function fetchShareInfo(
   logOpen?: boolean,
 ): Promise<ShareValidateResponse> {
   // Include auth token if user is already logged in (for secure links)
-  const headers: Record<string, string> = {}
-  let accessToken: string | null = null
-  try {
-    if (typeof window !== 'undefined') {
-      accessToken = localStorage.getItem('ff_access_token')
-    }
-  } catch {}
+  const headers = webClientHeaders()
+  const accessToken = await ensureAccessToken().catch(() => null)
   if (accessToken) {
     headers['Authorization'] = `Bearer ${accessToken}`
   }
@@ -156,7 +150,7 @@ function PasswordGate({ onSubmit, error, loading }: PasswordGateProps) {
           ) : (
             <ThemedDefaultLogo
               variant="icon"
-              alt="FreeFrame"
+              alt={orgName}
               className="h-10 w-10"
             />
           )}
@@ -180,40 +174,6 @@ function PasswordGate({ onSubmit, error, loading }: PasswordGateProps) {
           </Button>
         </form>
         <PoweredByBadge className="mt-6 text-center justify-center" />
-      </div>
-    </div>
-  )
-}
-
-// ─── Error state ──────────────────────────────────────────────────────────────
-
-interface ErrorStateProps {
-  expired?: boolean
-}
-
-function ErrorState({ expired }: ErrorStateProps) {
-
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-bg-primary p-4">
-      <div className="w-full max-w-sm rounded-xl border border-border bg-bg-secondary p-6 text-center shadow-xl">
-        <div className="mb-4 flex justify-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-status-error/10">
-            {expired ? (
-              <Clock className="h-6 w-6 text-status-error" />
-            ) : (
-              <AlertTriangle className="h-6 w-6 text-status-error" />
-            )}
-          </div>
-        </div>
-        <h1 className="text-sm font-semibold text-text-primary">
-          {expired ? 'Link expired' : 'Link not found'}
-        </h1>
-        <p className="mt-1 text-xs text-text-tertiary">
-          {expired
-            ? 'This share link has expired and is no longer accessible.'
-            : 'This share link is invalid or has been removed.'}
-        </p>
-        <PoweredByBadge className="mt-6" showOrgName />
       </div>
     </div>
   )
@@ -245,9 +205,9 @@ function ErrorState({ expired }: ErrorStateProps) {
 export default function SharePage({
   params,
 }: {
-  params: { token: string }
+  params: Promise<{ token: string }>
 }) {
-  const { token } = params
+  const { token } = React.use(params)
 
   type PageState =
     | { stage: 'loading' }
@@ -262,7 +222,7 @@ export default function SharePage({
         allowDownload: boolean
         showVersions: boolean
         appearance: ShareLinkAppearance | null
-        branding: ProjectBranding | null
+        branding: ShareBranding | null
       }
     | {
         stage: 'folder_ready'
@@ -277,7 +237,7 @@ export default function SharePage({
         allowDownload: boolean
         showVersions: boolean
         appearance: ShareLinkAppearance
-        branding: any
+        branding: ShareBranding | null
       }
 
   const [state, setState] = React.useState<PageState>({ stage: 'loading' })
@@ -396,11 +356,11 @@ export default function SharePage({
   }
 
   if (state.stage === 'expired') {
-    return <ErrorState expired />
+    return <ShareErrorState expired />
   }
 
   if (state.stage === 'invalid') {
-    return <ErrorState />
+    return <ShareErrorState />
   }
 
   if (state.stage === 'auth_required') {
@@ -471,6 +431,9 @@ export default function SharePage({
  * shared on its own or inside a folder (#117, #123). This is a thin wrapper:
  * it resolves the link's appearance, which the grid does for the folder path,
  * and then defers entirely.
+ *
+ * The project's logo and colour apply here as on the grid. Its footer text does
+ * not: the review screen is all player and comments, with no footer region.
  */
 function SingleAssetShareViewer({
   token, asset, permission, allowDownload, showVersions, appearance, branding, shareSession,
@@ -481,14 +444,15 @@ function SingleAssetShareViewer({
   allowDownload: boolean
   showVersions: boolean
   appearance?: ShareLinkAppearance | null
-  branding?: { primary_color?: string | null } | null
+  branding?: ShareBranding | null
   shareSession?: string | null
 }) {
   // Same resolution the folder grid uses: the link's own accent wins over the
   // project's, which wins over the built-in. No fallback, so a link with no
   // accent keeps the stylesheet's rather than being repainted.
   const accentColor = appearance?.accent_color ?? branding?.primary_color
-  useShareAppearance(accentColor, appearance?.theme !== 'light')
+  const isDark = appearance?.theme !== 'light'
+  useShareAppearance(accentColor, isDark)
 
   return (
     <div className="fixed inset-0 z-50">
@@ -500,6 +464,8 @@ function SingleAssetShareViewer({
         permission={permission}
         allowDownload={allowDownload}
         showVersions={showVersions}
+        theme={isDark ? 'dark' : 'light'}
+        projectLogoUrl={branding?.logo_url ?? null}
       />
     </div>
   )

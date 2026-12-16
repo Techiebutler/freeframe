@@ -442,6 +442,8 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         # -> asset_versions.id
         ("media_files", "version_id"), ("carousel_items", "version_id"),
         ("comments", "version_id"), ("approvals", "version_id"),
+        # ON DELETE SET NULL: purging the version set as current falls back to the newest
+        ("assets", "current_version_id"),
         # -> media_files.id
         ("carousel_items", "media_file_id"),
         # -> comments.id
@@ -450,6 +452,8 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         # -> share_links.id
         ("share_link_items", "share_link_id"), ("share_link_activity", "share_link_id"),
         ("watermark_settings", "share_link_id"),
+        # a verdict outlives its link: `_purge_share_link` nulls it rather than deleting it
+        ("approvals", "share_link_id"),
         # -> collections.id
         ("collection_shares", "collection_id"),
         # -> metadata_fields.id

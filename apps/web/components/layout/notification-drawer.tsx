@@ -25,8 +25,15 @@ const notificationIcons: Record<NotificationType, React.ElementType> = {
   approval: CheckCircle,
 }
 
+/** What an approval notification says for each verdict value in `detail`. */
+const VERDICT_PHRASES = new Map<string, string>([
+  ['approved', 'approved'],
+  ['changes_requested', 'asked for changes on'],
+  ['rejected', 'rejected'],
+])
+
 function getNotificationText(n: Notification): { title: string; subtitle: string | null } {
-  const actor = n.actor_name || 'Someone'
+  const actor = n.actor_name ? (n.actor_is_guest ? `${n.actor_name} (guest)` : n.actor_name) : 'Someone'
   const asset = n.asset_name || 'an asset'
   switch (n.type) {
     case 'mention':
@@ -35,8 +42,13 @@ function getNotificationText(n: Notification): { title: string; subtitle: string
       return { title: `${actor} commented on ${asset}`, subtitle: n.comment_preview || null }
     case 'assignment':
       return { title: `${actor} assigned you to ${asset}`, subtitle: null }
-    case 'approval':
+    case 'approval': {
+      // A verdict stores its own actor, and the stored name already carries
+      // "(guest)" for a guest, so the name is used as it is.
+      const verdict = n.detail ? VERDICT_PHRASES.get(n.detail) : undefined
+      if (verdict) return { title: `${n.actor_name || 'Someone'} ${verdict} ${asset}`, subtitle: null }
       return { title: `${actor} updated approval on ${asset}`, subtitle: null }
+    }
     case 'due_soon':
       return { title: `${asset} is due soon`, subtitle: null }
     default:
@@ -98,9 +110,12 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
 interface NotificationDrawerProps {
   open: boolean
   onClose: () => void
+  /** Whether the sidebar is the 52px rail or expanded to 220px. The drawer
+   *  opens against its right edge, so it has to know which. */
+  railCollapsed: boolean
 }
 
-export function NotificationDrawer({ open, onClose }: NotificationDrawerProps) {
+export function NotificationDrawer({ open, onClose, railCollapsed }: NotificationDrawerProps) {
   const { notifications, isLoading, fetchNotifications, markAllRead, unreadCount } =
     useNotificationStore()
   const [tab, setTab] = React.useState<'all' | 'unread'>('all')
@@ -115,11 +130,24 @@ export function NotificationDrawer({ open, onClose }: NotificationDrawerProps) {
 
   return (
     <>
-      {/* Backdrop — offset to not cover sidebar */}
-      <div className="fixed top-0 right-0 bottom-0 left-[52px] z-40" onClick={onClose} />
+      {/* Backdrop — offset to not cover sidebar. Both widths are spelled out
+          because Tailwind only generates classes it can find whole. The
+          expanded offset is gated at `md` so a phone keeps the drawer on screen. */}
+      <div
+        className={cn(
+          'fixed top-0 right-0 bottom-0 left-[52px] z-40',
+          !railCollapsed && 'md:left-[220px]',
+        )}
+        onClick={onClose}
+      />
 
       {/* Drawer */}
-      <div className="fixed left-safe [--ff-left:52px] top-0 z-50 h-full w-[380px] border-r border-border bg-bg-primary shadow-2xl flex flex-col pb-safe animate-in slide-in-from-left-2 duration-150">
+      <div
+        className={cn(
+          'fixed left-safe [--ff-left:52px] top-0 z-50 h-full w-[380px] border-r border-border bg-bg-primary shadow-2xl flex flex-col pb-safe animate-in slide-in-from-left-2 duration-150',
+          !railCollapsed && 'md:[--ff-left:220px]',
+        )}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-4 h-12 border-b border-border shrink-0">
           <span className="text-sm font-semibold text-text-primary">Notifications</span>

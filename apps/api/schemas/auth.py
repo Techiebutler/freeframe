@@ -1,5 +1,6 @@
 from pydantic import AfterValidator, BaseModel, EmailStr, model_validator, Field
 from typing import Annotated, Literal
+import string
 import uuid
 from ..models.user import UserStatus
 from ..services.auth_service import BCRYPT_MAX_PASSWORD_BYTES
@@ -52,6 +53,14 @@ DisplayName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator
 # colour input emits nothing else.
 HexColor = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$"), AfterValidator(str.lower)]
 
+# The address a new user is stored under: lowercase, so new accounts never
+# differ only by case. Sign-in schemas keep plain EmailStr on purpose, since
+# get_user_by_email needs the address as typed to reach a legacy mixed-case row.
+# ASCII only: the checks fold with Postgres lower(), which str.lower() disagrees
+# with on some non-ASCII letters (İ), so non-ASCII is left as typed.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+NewUserEmail = Annotated[EmailStr, AfterValidator(lambda v: v.strip().translate(_ASCII_LOWER))]
+
 class LoginRequest(BaseModel):
     email: EmailStr
     # No length bounds on login. A creation-side floor prevents new weak
@@ -65,7 +74,7 @@ class LoginRequest(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     needs_password: bool = False  # True if user needs to set password
 
@@ -102,8 +111,9 @@ class AdminUserResponse(UserResponse):
     invite_token: str | None = None
 
 class InviteRequest(BaseModel):
-    email: EmailStr
-    name: str
+    email: NewUserEmail
+    # Unbounded, a long pasted name reached the INSERT as a DataError and a 500.
+    name: DisplayName
 
 # Magic code flow
 class SendMagicCodeRequest(BaseModel):

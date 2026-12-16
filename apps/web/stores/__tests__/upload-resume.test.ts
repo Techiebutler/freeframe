@@ -23,9 +23,20 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { api, ApiError } from '@/lib/api'
-import { useUploadStore, uploadAllParts } from '../upload-store'
+import { useUploadStore, uploadAllParts, __uploadQueueTesting } from '../upload-store'
 import type { UploadFile } from '../upload-store'
 import { installXhrFake, ok, fail, type PartHandler } from '@/test/xhr-fake'
+import { createPartBudget } from '@/lib/upload-budget'
+import { signInAs } from '@/test/upload-session'
+import { answerBatch, batchIds } from '@/test/assets-batch'
+
+// The upload queue is tab-wide module state: start every test from an empty one.
+beforeEach(() => __uploadQueueTesting.reset())
+// Rows belong to the account that added them, and only it can resume them.
+beforeEach(() => signInAs('u1'))
+
+/** A budget of `n` slots for one file, which is what the old `concurrency` argument was. */
+const slots = (n: number) => ({ budget: createPartBudget(n), fileKey: 'f' })
 
 const MB = 1024 * 1024
 const CHUNK = 10 * MB
@@ -70,6 +81,7 @@ function seedInterrupted() {
       assetId: ASSET_ID,
       versionId: VERSION_ID,
       createdAt: Date.now(),
+      ownerId: 'u1',
     }],
   })
 }
@@ -79,6 +91,14 @@ function rowOf(id: string) {
 }
 
 /** The part number a presigned URL names, so a PUT mock can tell parts apart. */
+/** What `GET /assets/{id}/versions` lists: this upload, on top of a ready older version. */
+function versionsWith(status: string) {
+  return [
+    { id: VERSION_ID, processing_status: status },
+    { id: 'an-older-version', processing_status: 'ready' },
+  ]
+}
+
 function mockPresignPerPart() {
   return vi.mocked(api.post).mockImplementation((path: string, body?: unknown) => {
     if (path === '/upload/presign-part') {
@@ -119,8 +139,8 @@ describe('uploadAllParts with parts already held', () => {
 
   it('does not send a part the backend already holds', async () => {
     await uploadAllParts(
-      makeFile(), 'key', 'u1', new AbortController(), () => {}, 5,
-      { chunkSize: CHUNK, alreadyHeld: [1, 2] },
+      makeFile(), 'key', 'u1', new AbortController(), () => {},
+      { ...slots(5), chunkSize: CHUNK, alreadyHeld: [1, 2] },
     )
 
     expect(partsSentTo(put)).toEqual([3])
@@ -132,8 +152,8 @@ describe('uploadAllParts with parts already held', () => {
     const onProgress = vi.fn()
 
     await uploadAllParts(
-      makeFile(), 'key', 'u1', new AbortController(), onProgress, 5,
-      { chunkSize: CHUNK, alreadyHeld: [1, 2] },
+      makeFile(), 'key', 'u1', new AbortController(), onProgress,
+      { ...slots(5), chunkSize: CHUNK, alreadyHeld: [1, 2] },
     )
 
     // 20 of 23 MB, in bytes rather than in parts.
@@ -146,8 +166,8 @@ describe('uploadAllParts with parts already held', () => {
     const onProgress = vi.fn()
 
     await uploadAllParts(
-      makeFile(), 'key', 'u1', new AbortController(), onProgress, 5,
-      { chunkSize: CHUNK, alreadyHeld: [3] },
+      makeFile(), 'key', 'u1', new AbortController(), onProgress,
+      { ...slots(5), chunkSize: CHUNK, alreadyHeld: [3] },
     )
 
     expect(onProgress.mock.calls[0][0]).toBe(Math.round((3 / 23) * 95))
@@ -157,8 +177,8 @@ describe('uploadAllParts with parts already held', () => {
     // Parts finish out of order once several are in flight, so what is held is a
     // set. Treating it as a prefix would re-send everything after the first hole.
     await uploadAllParts(
-      makeFile(), 'key', 'u1', new AbortController(), () => {}, 5,
-      { chunkSize: CHUNK, alreadyHeld: [1, 3] },
+      makeFile(), 'key', 'u1', new AbortController(), () => {},
+      { ...slots(5), chunkSize: CHUNK, alreadyHeld: [1, 3] },
     )
 
     expect(partsSentTo(put)).toEqual([2])
@@ -168,8 +188,8 @@ describe('uploadAllParts with parts already held', () => {
     // A release that changes CHUNK_SIZE must not move the byte ranges of an
     // upload whose earlier parts are already in the bucket.
     await uploadAllParts(
-      makeFile(TOTAL), 'key', 'u1', new AbortController(), () => {}, 5,
-      { chunkSize: 5 * MB },
+      makeFile(TOTAL), 'key', 'u1', new AbortController(), () => {},
+      { ...slots(5), chunkSize: 5 * MB },
     )
 
     // 23 MB at 5 MB per part is five parts, not three.
@@ -178,8 +198,8 @@ describe('uploadAllParts with parts already held', () => {
 
   it('returns only the parts it actually sent', async () => {
     const parts = await uploadAllParts(
-      makeFile(), 'key', 'u1', new AbortController(), () => {}, 5,
-      { chunkSize: CHUNK, alreadyHeld: [1, 2] },
+      makeFile(), 'key', 'u1', new AbortController(), () => {},
+      { ...slots(5), chunkSize: CHUNK, alreadyHeld: [1, 2] },
     )
 
     // Not a sparse array with holes where the skipped parts would be: that
@@ -213,7 +233,7 @@ describe('resumeUpload', () => {
     useUploadStore.getState().resumeUpload('row-1', makeFile())
     await vi.waitFor(() => expect(rowOf('row-1').status).toBe('processing'))
 
-    expect(api.get).toHaveBeenCalledWith(`/upload/${VERSION_ID}/parts`)
+    expect(api.get).toHaveBeenCalledWith(`/upload/${VERSION_ID}/parts`, { pinSubject: 'u1' })
     expect(completionBody().s3_key).toBe('raw/p/a/v/original.mp4')
     expect(completionBody().upload_id).toBe('u1')
   })
@@ -336,10 +356,7 @@ describe('resumeUpload', () => {
       if (String(path).startsWith('/upload/')) {
         return Promise.reject(new ApiError(409, 'This upload is already ready.'))
       }
-      return Promise.resolve({
-        id: ASSET_ID,
-        latest_version: { id: VERSION_ID, processing_status: 'ready' },
-      }) as never
+      return Promise.resolve(versionsWith('ready')) as never
     })
 
     useUploadStore.getState().resumeUpload('row-1', makeFile())
@@ -348,16 +365,32 @@ describe('resumeUpload', () => {
     expect(rowOf('row-1').progress).toBe(100)
   })
 
+  it('reports a landed upload as landed on an asset whose older version is set as current', async () => {
+    // The asset answers with the version set as current, an older ready one;
+    // the version list still has this upload, transcoding.
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (String(path).startsWith('/upload/')) {
+        return Promise.reject(new ApiError(409, 'This upload is already processing.'))
+      }
+      if (String(path).endsWith('/versions')) return Promise.resolve(versionsWith('processing')) as never
+      return Promise.resolve({
+        id: ASSET_ID,
+        latest_version: { id: 'an-older-version', processing_status: 'ready' },
+      }) as never
+    })
+
+    useUploadStore.getState().resumeUpload('row-1', makeFile())
+
+    await vi.waitFor(() => expect(rowOf('row-1').status).toBe('processing'))
+  })
+
   it('is still failed when the version really did fail', async () => {
     // The refusal is only worth a second question, not the benefit of the doubt.
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (String(path).startsWith('/upload/')) {
         return Promise.reject(new ApiError(409, 'This upload is already failed.'))
       }
-      return Promise.resolve({
-        id: ASSET_ID,
-        latest_version: { id: VERSION_ID, processing_status: 'failed' },
-      }) as never
+      return Promise.resolve(versionsWith('failed')) as never
     })
 
     useUploadStore.getState().resumeUpload('row-1', makeFile())
@@ -403,7 +436,7 @@ describe('discardUpload', () => {
       upload_id: 'u1',
       version_id: VERSION_ID,
       discard: true,
-    })
+    }, { pinSubject: 'u1' })
     expect(useUploadStore.getState().files).toEqual([])
   })
 
@@ -547,7 +580,7 @@ describe('refreshProcessingItems', () => {
       id: 'row-1', fileName: 'clip.mp4', fileSize: TOTAL, fileType: 'video/mp4',
       projectId: 'project-1', assetName: 'clip', progress: 0, processingProgress: 0,
       status: 'interrupted', assetId: ASSET_ID, versionId: VERSION_ID,
-      createdAt: Date.now(), ...over,
+      createdAt: Date.now(), ownerId: 'u1', ...over,
     }
   }
 
@@ -562,7 +595,7 @@ describe('refreshProcessingItems', () => {
     // disappeared, the user was told the upload landed, and the parts sat in
     // the bucket until the reaper.
     useUploadStore.setState({ files: [seedRow({})] as never })
-    vi.mocked(api.get).mockResolvedValue(assetWith('an-older-version', 'ready') as never)
+    vi.mocked(api.get).mockImplementation(answerBatch([assetWith('an-older-version', 'ready')]) as never)
 
     await useUploadStore.getState().refreshProcessingItems()
 
@@ -573,29 +606,29 @@ describe('refreshProcessingItems', () => {
     // The reason interrupted rows are polled at all: the same upload can be
     // resumed from another tab or another machine.
     useUploadStore.setState({ files: [seedRow({})] as never })
-    vi.mocked(api.get).mockResolvedValue(assetWith(VERSION_ID, 'processing') as never)
+    vi.mocked(api.get).mockImplementation(answerBatch([assetWith(VERSION_ID, 'processing')]) as never)
 
     await useUploadStore.getState().refreshProcessingItems()
 
     expect(rowOf('row-1').status).toBe('processing')
   })
 
-  it('gives two rows on one asset their own answers', async () => {
-    // An interrupted v2 and a processing v3 read the same result when the
-    // lookup is keyed on the asset.
+  it('applies the one answer two rows on one asset share only to the version it is about', async () => {
+    // An interrupted v2 and a processing v3. The asset is asked about once, and
+    // its answer names one version: the other row is left as it was rather
+    // than being rewritten from an answer about someone else's version.
     useUploadStore.setState({
       files: [
         seedRow({ id: 'row-1', versionId: 'v2', status: 'interrupted' }),
         seedRow({ id: 'row-2', versionId: 'v3', status: 'processing' }),
       ] as never,
     })
-    vi.mocked(api.get)
-      .mockResolvedValueOnce(assetWith('v2', 'ready') as never)
-      .mockResolvedValueOnce(assetWith('v3', 'ready') as never)
+    vi.mocked(api.get).mockImplementation(answerBatch([assetWith('v3', 'ready')]) as never)
 
     await useUploadStore.getState().refreshProcessingItems()
 
-    expect(rowOf('row-1').status).toBe('complete')
+    expect(vi.mocked(api.get).mock.calls.map(([path]) => batchIds(path))).toEqual([[ASSET_ID]])
+    expect(rowOf('row-1').status).toBe('interrupted')
     expect(rowOf('row-2').status).toBe('complete')
   })
 })
@@ -615,7 +648,7 @@ describe('a row that was uploading when the tab reloaded', () => {
     id: 'row-1', fileName: 'clip.mp4', fileSize: TOTAL, fileType: 'video/mp4',
     projectId: 'project-1', assetName: 'clip', progress: 41, processingProgress: 0,
     status: 'uploading', assetId: ASSET_ID, versionId: VERSION_ID, uploadId: 'u1',
-    createdAt: Date.now(),
+    createdAt: Date.now(), ownerId: 'u1',
   }
 
   it('comes back as interrupted rather than not at all', () => {

@@ -30,6 +30,8 @@ def apply_watermark(
 ):
     """Burn a text watermark into a video/image asset and upload the result to S3."""
     from ..services.s3_service import get_s3_client, put_object
+    from packages.transcoder.ffmpeg_transcoder import get_cpu_budget, thread_plan
+    from packages.transcoder.input_policy import upload_input_args
 
     db = SessionLocal()
     try:
@@ -40,17 +42,10 @@ def apply_watermark(
         if not asset:
             return
 
-        # Find the first media file for this asset (via latest version)
-        from ..models.asset import AssetVersion
-        latest_version = (
-            db.query(AssetVersion)
-            .filter(
-                AssetVersion.asset_id == asset.id,
-                AssetVersion.deleted_at.is_(None),
-            )
-            .order_by(AssetVersion.version_number.desc())
-            .first()
-        )
+        # Find the first media file for this asset (via its current version:
+        # the one set as current, else the newest)
+        from ..services.versions import current_version
+        latest_version = current_version(db, asset.id)
         if not latest_version:
             return
 
@@ -91,13 +86,29 @@ def apply_watermark(
                 )
 
             if vf_filters:
+                # 4:2:0 needs even dimensions; without the pad libx264 refuses
+                # an odd-sized source once -pix_fmt pins the output to it.
+                vf_filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
                 cmd = [
                     "ffmpeg", "-y",
+                    *upload_input_args(local=True),
                     "-i", local_path,
                     "-vf", ",".join(vf_filters),
-                    "-c:a", "copy",
-                    output_path,
                 ]
+                # drawtext forces a full re-encode on the transcoding queue, so
+                # it takes the same TRANSCODER_CPU_LIMIT budget as a transcode
+                # (#396). This is a -vf graph, whose option is -filter_threads:
+                # ffmpeg accepts -filter_complex_threads here without complaint
+                # and leaves the graph unbounded.
+                cpu_plan = thread_plan(get_cpu_budget(), 1)
+                if cpu_plan is not None:
+                    cmd += ["-filter_threads", str(cpu_plan[1])]
+                # Chosen rather than left to ffmpeg's defaults, which keep a
+                # 10-bit source at High 10 and no mainstream browser plays it.
+                cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+                if cpu_plan is not None:
+                    cmd += ["-threads:v:0", str(cpu_plan[0][0])]
+                cmd += ["-c:a", "copy", output_path]
                 subprocess.run(cmd, check=True, timeout=600)
             else:
                 # No watermark text — copy as-is
@@ -106,7 +117,7 @@ def apply_watermark(
             # Upload watermarked file back to S3
             wm_key = f"watermarked/{asset_id}/output{output_ext}"
             with open(output_path, "rb") as f:
-                put_object(wm_key, f.read(), "video/mp4")
+                put_object(wm_key, f.read(), "video/mp4", media=True)
 
         # Publish SSE event (best-effort)
         _publish_event(
@@ -115,6 +126,10 @@ def apply_watermark(
             {"asset_id": asset_id, "key": wm_key},
         )
 
+    except subprocess.TimeoutExpired:
+        # A retry starts the encode again from zero and would hold a
+        # transcoding slot for another ten minutes, up to three times over.
+        raise
     except Exception as exc:
         raise self.retry(exc=exc)
     finally:
