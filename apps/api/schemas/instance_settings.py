@@ -42,6 +42,9 @@ class InstanceSettingsUpdate(BaseModel):
     # means something: go back to the built-in defaults. Omitting the key
     # leaves the stored defaults alone.
     share_link_defaults: ShareLinkDefaults | None = None
+    # Whether the link preview of an asset share link shows the asset's
+    # thumbnail. Off falls back to the project logo.
+    share_preview_thumbnails: bool | None = None
 
     @field_validator("compression_level")
     @classmethod
@@ -101,3 +104,6 @@ class InstanceSettingsResponse(BaseModel):
     # from the single scale in packages/transcoder/base.py, so the UI keeps no
     # copy of the offsets. Null means no step names the offset.
     compression_level_effective: int | None = None
+    # Admin only: whether link previews of asset share links show the asset's
+    # thumbnail (see InstanceSettingsUpdate).
+    share_preview_thumbnails: bool | None = None

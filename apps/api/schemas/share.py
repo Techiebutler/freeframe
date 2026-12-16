@@ -178,6 +178,10 @@ class ShareLinkValidateResponse(BaseModel):
     asset: Optional[dict] = None  # Full asset details for asset shares
     branding: Optional[ShareBranding] = None  # Set on every full response, for every link type
     share_session: Optional[str] = None  # Session token for password-protected links
+    # What GET /share/{token}/preview-image redirects to: the asset's
+    # thumbnail, the project logo, or nothing (404). Read by the share page's
+    # link-preview tags.
+    preview_image: Optional[Literal["thumbnail", "logo"]] = None
 
 
 class ShareVerifyRequest(BaseModel):

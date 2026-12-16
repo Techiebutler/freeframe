@@ -43,6 +43,7 @@ describe('share page link-preview metadata', () => {
       requires_password: false,
       requires_auth: false,
       branding: { logo_url: '/projects/p1/logo' },
+      preview_image: 'logo',
     })
 
     const metadata = await run()
@@ -56,6 +57,39 @@ describe('share page link-preview metadata', () => {
       description: 'Please review',
       images: [new URL(`${API}/share/tok123/preview-image`, 'https://frames.example').toString()],
     })
+    expect(metadata.twitter).toMatchObject({ card: 'summary' })
+  })
+
+  it("shows an asset link's own thumbnail on the wide card", async () => {
+    apiReturns({
+      asset: { name: 'Cut 3.mov' },
+      requires_password: false,
+      requires_auth: false,
+      branding: { logo_url: '/projects/p1/logo' },
+      preview_image: 'thumbnail',
+    })
+
+    const metadata = await run()
+
+    expect(metadata.title).toBe('Cut 3.mov · Acme Studio')
+    expect(metadata.openGraph).toMatchObject({
+      images: [new URL(`${API}/share/tok123/preview-image`, 'https://frames.example').toString()],
+    })
+    expect(metadata.twitter).toMatchObject({ card: 'summary_large_image' })
+  })
+
+  it('follows preview_image, not the branding, so an API that refuses an image gets none', async () => {
+    apiReturns({
+      project_name: 'Spring Campaign',
+      requires_password: false,
+      requires_auth: false,
+      branding: { logo_url: '/projects/p1/logo' },
+      preview_image: null,
+    })
+
+    const metadata = await run()
+
+    expect(metadata.openGraph).not.toHaveProperty('images')
     expect(metadata.twitter).toMatchObject({ card: 'summary' })
   })
 

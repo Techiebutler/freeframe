@@ -48,8 +48,11 @@ export async function generateMetadata({
       .trim()
     const forwardedProto = requestHeaders.get('x-forwarded-proto')?.split(',')[0].trim()
     const proto = forwardedProto === 'http' || forwardedProto === 'https' ? forwardedProto : 'https'
+    // `preview_image` says what the image route answers with: the asset's own
+    // thumbnail for an asset link, else the project logo, else nothing (404).
+    const previewImage: 'thumbnail' | 'logo' | null = link.preview_image ?? null
     const image =
-      link.branding?.logo_url && host
+      previewImage && host
         ? new URL(
             `${PUBLIC_API_URL}/share/${encodeURIComponent(token)}/preview-image`,
             `${proto}://${host}`,
@@ -63,7 +66,8 @@ export async function generateMetadata({
         ...(link.description ? { description: link.description } : {}),
         ...(image ? { images: [image] } : {}),
       },
-      twitter: { card: 'summary' },
+      // A thumbnail is a frame of the asset: worth the wide card. A logo is not.
+      twitter: { card: image && previewImage === 'thumbnail' ? 'summary_large_image' : 'summary' },
     }
   } catch {
     return {}
