@@ -1,4 +1,5 @@
-"""Folder depth, and find-or-create for the folder paths of a folder upload.
+"""Folder depth, the live folders under a folder, and find-or-create for the
+folder paths of a folder upload.
 
 A dropped or picked folder is recreated under the folder it was dropped onto,
 keeping its names. Each segment reuses the live folder of that name under that
@@ -57,6 +58,30 @@ def _get_depth(db: Session, folder_id: Optional[uuid.UUID]) -> int:
             break
         current_id = row.parent_id
     return depth
+
+
+def live_subtree(project_id: uuid.UUID, folder_id: Optional[uuid.UUID]):
+    """A select of the ids of the live folders at and below `folder_id`, for an
+    `IN (...)` filter. With no `folder_id`, every live folder of the project
+    reached from its root.
+
+    A folder in the trash ends its branch: neither it nor anything below it is
+    listed, since what lies under a trashed folder is in the trash with it.
+    UNION rather than UNION ALL, so a parent cycle ends the walk instead of
+    looping.
+    """
+    start = select(Folder.id).where(
+        Folder.project_id == project_id,
+        Folder.deleted_at.is_(None),
+        Folder.id == folder_id if folder_id is not None else Folder.parent_id.is_(None),
+    )
+    tree = start.cte("live_subtree", recursive=True)
+    tree = tree.union(
+        select(Folder.id)
+        .join(tree, Folder.parent_id == tree.c.id)
+        .where(Folder.project_id == project_id, Folder.deleted_at.is_(None))
+    )
+    return select(tree.c.id)
 
 
 def normalize_folder_name(name: str) -> str:
