@@ -782,6 +782,38 @@ describe('VersionSwitcher deleted versions (#419)', () => {
     expect(within(menu).getByTestId('version-row-v3')).toBeInTheDocument()
   })
 
+  it.each([
+    ['ready', true],
+    // Nothing else holds the menu open here: one row left, and no Download.
+    ['processing', false],
+  ] as const)('still says why when the refused restore takes its row along, beside one %s version', async (processing_status, menuAfter) => {
+    const v1 = makeVersion({ version_number: 1, processing_status })
+    useReviewStore.getState().setCurrentVersion(v1)
+    deletedList([makeDeleted(2)])
+    vi.mocked(api.post).mockRejectedValue(new ApiError(404, 'Deleted version not found'))
+    const switcher = (versions: AssetVersion[]) => <VersionSwitcher versions={versions} canDelete canDownload />
+    const { rerender } = render(switcher([v1]))
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+
+    await openMenu()
+    await screen.findByTestId('version-row-v2')
+    const actions = await openActions(2)
+    deletedList([])
+    await user().click(within(actions).getByRole('menuitem', { name: 'Restore version' }))
+
+    await waitFor(() => expect(screen.queryByTestId('version-row-v2')).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent('v2: Deleted version not found')
+
+    // Closed, it stays closed when the next version arrives.
+    await user().keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryAllByRole('menu')).toHaveLength(menuAfter ? 1 : 0)
+    if (menuAfter) await user().keyboard('{Escape}')
+    rerender(switcher([v1, makeVersion({ version_number: 3 })]))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
   it('names how long it can still be restored, in days', async () => {
     const v1 = makeVersion({ version_number: 1 })
     useReviewStore.getState().setCurrentVersion(v1)
