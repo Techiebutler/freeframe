@@ -5,6 +5,7 @@ import * as React from 'react'
 import { X, Download, MoreHorizontal, Layers, Share2, Trash2, FolderInput, FolderIcon, Check } from 'lucide-react'
 import { AssetTypeIcon } from '@/components/shared/file-type-icon'
 import { cn, formatBytes } from '@/lib/utils'
+import { isInDialogOrMenu } from '@/lib/key-target'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/shared/avatar'
 import { EmptyState } from '@/components/shared/empty-state'
@@ -328,7 +329,7 @@ export function AssetGrid({
         target.tagName === 'TEXTAREA' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable ||
-        target.closest('[role="dialog"], [role="menu"]')
+        isInDialogOrMenu(target)
       ) return
       if (isSelectAll) {
         e.preventDefault()
