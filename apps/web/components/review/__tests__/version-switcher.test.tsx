@@ -292,6 +292,8 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     await u.keyboard('{ArrowRight}')
 
     await waitFor(() => expect(document.activeElement).toHaveTextContent('Asset needs at least 1 version.'))
+    // The entry itself, not the menu round it: that is what is read out.
+    expect(document.activeElement).toHaveAttribute('role', 'menuitem')
   })
 
   it('points an upload in flight at the uploads panel', async () => {
