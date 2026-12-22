@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **The hidden version menu no longer takes clicks under Download's list of files.** While Download's list of files lies over the version **⋯** menu, the menu is hidden, but where the list was shorter than the menu (a file with only its original, or while the list loads) a click on the uncovered spot could still hit the invisible **Delete version** and open its confirmation. The hidden menu now takes no clicks; the list stays clickable. (#718 by @Lennart-Pingpong)
+- **Deleting the version on screen no longer lands on one deleted in another tab.** The player moved to the newest version the tab still listed, even when that one was gone already. It now moves to the version the server names. (#TBD by @Lennart-Pingpong)
 - **The version menu says why Delete is unavailable on touch too.** The greyed-out **⋯** gave its reason only in a tooltip, which a touchscreen cannot open. The **⋯** now always opens, with **Delete version** greyed and the reason under it, and is 44 px on touch. (#TBD by @Lennart-Pingpong)
 
 ## [1.24.1] - 2026-12-13

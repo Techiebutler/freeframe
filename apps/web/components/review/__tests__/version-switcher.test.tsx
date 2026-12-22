@@ -465,6 +465,24 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     await waitFor(() => expect(useReviewStore.getState().currentVersion?.id).toBe('v1'))
   })
 
+  it('moves to the version the server names, past one deleted in another tab', async () => {
+    const v1 = makeVersion({ version_number: 1, is_current: false })
+    const v2 = makeVersion({ version_number: 2, is_current: false })
+    const v3 = makeVersion({ version_number: 3, is_current: true })
+    useReviewStore.getState().setCurrentVersion(v3)
+    // v2 is gone already; this tab still lists it. The answer has no `is_current`.
+    vi.mocked(api.delete).mockResolvedValue({ latest_version: { ...v1, is_current: null } })
+    const onShownVersionDeleted = vi.fn()
+    render(<VersionSwitcher versions={[v1, v2, v3]} canDelete onShownVersionDeleted={onShownVersionDeleted} />)
+
+    await openMenu()
+    await user().click(within(await openActions(3)).getByRole('menuitem', { name: 'Delete version' }))
+    await user().click(await screen.findByRole('button', { name: 'Delete version' }))
+
+    await waitFor(() => expect(useReviewStore.getState().currentVersion).toEqual(v1))
+    expect(onShownVersionDeleted).toHaveBeenCalledWith(v3, v1)
+  })
+
   it('keeps the dialog open with the server\'s reason when the delete is refused', async () => {
     const v1 = makeVersion({ version_number: 1 })
     const v2 = makeVersion({ version_number: 2 })

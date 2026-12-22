@@ -183,14 +183,14 @@ export function VersionSwitcher({
       throw err
     }
     // The deleted version cannot stay on screen. Move to what opening the
-    // asset would pick: the current version if it is another one, else the
-    // newest one left that can be watched (deleting the current version ends
-    // the setting), and the server's latest when none of them is ready.
+    // asset would pick. A latest that is ready is that version, and unlike this
+    // tab's list it knows what was deleted or set as current elsewhere; only
+    // `is_current` is not in the answer. A latest still processing cannot be
+    // watched yet (and nothing is set as current then): the newest ready one.
     const remaining = sorted.filter((v) => v.id !== target.id)
-    const next =
-      remaining.find((v) => v.is_current) ??
-      [...remaining].reverse().find((v) => v.processing_status === 'ready') ??
-      latest
+    const next = latest?.processing_status === 'ready'
+      ? { ...latest, is_current: remaining.find((v) => v.id === latest.id)?.is_current }
+      : [...remaining].reverse().find((v) => v.processing_status === 'ready') ?? latest
     if (useReviewStore.getState().currentVersion?.id === target.id) {
       if (next) setCurrentVersion(next)
       onShownVersionDeleted?.(target, next)
