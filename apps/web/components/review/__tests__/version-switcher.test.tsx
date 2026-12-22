@@ -256,41 +256,26 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('greys out the ⋯, with the reason as a tooltip, when only an upload in flight is left beside it', async () => {
+  it('says in the ⋯ why Delete is refused when only an upload in flight is left beside it', async () => {
     const v1 = makeVersion({ version_number: 1 })
     const v2 = makeVersion({ version_number: 2, processing_status: 'uploading' })
     useReviewStore.getState().setCurrentVersion(v1)
     render(<VersionSwitcher versions={[v1, v2]} canDelete />)
 
     await openMenu()
-    const dots = screen.getByRole('menuitem', { name: 'Actions for v1' })
-    expect(dots).toHaveAttribute('aria-disabled', 'true')
-    expect(dots).toHaveAttribute('data-unavailable')
-    dots.focus()
+    // A click opens it, so a tap does too: the reason needs no hover.
+    const actions = await openActions(1)
+    const del = within(actions).getByRole('menuitem', { name: /Delete version/ })
+    expect(del).toHaveAttribute('aria-disabled', 'true')
+    expect(del).toHaveTextContent('Asset needs at least 1 playable version.')
 
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Asset needs at least 1 playable version.')
-    await user().click(dots)
-    // Nothing opens: there is no submenu to show, and the version menu stays.
-    expect(screen.getAllByRole('menu')).toHaveLength(1)
-    expect(screen.queryByRole('menuitem', { name: 'Delete version' })).toBeNull()
+    await user().click(del)
+    // Nothing to pick: no dialog, and both menus stay.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
   })
 
-  it('greys out the ⋯ of the only live version with "Asset needs at least 1 version."', async () => {
-    const v1 = makeVersion({ version_number: 1 })
-    useReviewStore.getState().setCurrentVersion(v1)
-    deletedList([makeDeleted(2)])
-    render(<VersionSwitcher versions={[v1]} canDelete />)
-    await waitFor(() => expect(api.get).toHaveBeenCalled())
-
-    await openMenu()
-    const dots = await screen.findByRole('menuitem', { name: 'Actions for v1' })
-    await user().hover(dots)
-
-    expect(dots).toHaveAttribute('aria-disabled', 'true')
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(/^Asset needs at least 1 version\.$/)
-  })
-
-  it('reaches a greyed-out ⋯ with the arrow keys, and shows its reason there', async () => {
+  it('reaches the reason with the keyboard, for the only live version', async () => {
     const v1 = makeVersion({ version_number: 1 })
     useReviewStore.getState().setCurrentVersion(v1)
     deletedList([makeDeleted(2)])
@@ -303,9 +288,10 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     await screen.findByRole('menu')
     await waitFor(() => expect(document.activeElement).toHaveTextContent('v1'))
     await u.keyboard('{ArrowDown}')
-
     await waitFor(() => expect(document.activeElement).toHaveAttribute('aria-label', 'Actions for v1'))
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Asset needs at least 1 version.')
+    await u.keyboard('{ArrowRight}')
+
+    await waitFor(() => expect(document.activeElement).toHaveTextContent('Asset needs at least 1 version.'))
   })
 
   it('points an upload in flight at the uploads panel', async () => {
@@ -316,10 +302,21 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     render(<VersionSwitcher versions={[v1, v2, v3]} canDelete />)
 
     await openMenu()
-    screen.getByRole('menuitem', { name: 'Actions for v3' }).focus()
 
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Discard it in the uploads panel')
-    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).not.toHaveAttribute('aria-disabled')
+    expect(await openActions(3)).toHaveTextContent('Discard it in the uploads panel')
+  })
+
+  it('makes the ⋯ 44 px on touch, and the place of a missing one as wide', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    const v2 = makeVersion({ version_number: 2, processing_status: 'processing' })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1, v2]} canDownload />)
+
+    await openMenu()
+
+    const size = ['h-8', 'w-7', '[@media(pointer:coarse)]:h-11', '[@media(pointer:coarse)]:w-11']
+    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).toHaveClass(...size)
+    expect(screen.getByTestId('version-actions-placeholder')).toHaveClass(...size)
   })
 
   it('says a failed version comes back only while its upload is stored', async () => {
