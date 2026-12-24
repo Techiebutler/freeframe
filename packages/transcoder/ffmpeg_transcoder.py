@@ -2502,6 +2502,13 @@ class FFmpegTranscoder(BaseTranscoder):
                     ffmpeg_cmd += ["-map", f"[{quality}]"]
                     if has_audio:
                         ffmpeg_cmd += ["-map", "a:0"]
+                        # An AAC stream opens with 1024 samples of encoder
+                        # delay, which MPEG-TS can only place before the
+                        # picture: every frame then sits ~21 ms late on the
+                        # player's timeline, enough to name the wrong one.
+                        # Dropping the first 1024 samples leaves that room, so
+                        # both start at zero and stay in sync.
+                        ffmpeg_cmd += [f"-filter:a:{i}", "atrim=start_sample=1024"]
                         if audio_bitrate:
                             # Indexed per audio stream for the reason above.
                             ffmpeg_cmd += [f"-c:a:{i}", "aac", f"-b:a:{i}", audio_bitrate]
@@ -2576,6 +2583,12 @@ class FFmpegTranscoder(BaseTranscoder):
                         if family == "hevc":
                             ffmpeg_cmd += ["-profile:v", "main10" if ten_bit else "main"]
                         ffmpeg_cmd += [f"-pix_fmt:v:{i}", "p010" if ten_bit else "nv12"]
+                    # No B-frames (#720). With them the first frame is presented
+                    # two frames after it is decoded, hls.js starts its timeline
+                    # at the decode time, and every position the player reports
+                    # -- so every comment and exported marker -- is two frames
+                    # later than the picture.
+                    ffmpeg_cmd += [f"-bf:v:{i}", "0"]
 
                 # Colour tags: tone-mapped SDR -> Rec.709; preserved HDR -> pass
                 # through the source's HDR tags; plain SDR -> no override.

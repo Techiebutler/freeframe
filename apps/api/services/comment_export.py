@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -50,6 +51,14 @@ def snap_fps(fps: float) -> Optional[FpsSpec]:
 
 def seconds_to_frames(seconds: float, spec: FpsSpec) -> int:
     return round(seconds * spec.fps)
+
+
+def frame_at(seconds: float, spec: FpsSpec) -> int:
+    """The frame on screen at `seconds`. Not the nearest one: a player paused in
+    the second half of a frame still shows that frame, and rounding would put
+    the marker on the next. The tolerance covers a frame's own start time
+    landing a hair low in floating point."""
+    return math.floor(seconds * spec.fps + 1e-3)
 
 
 def frames_to_tc(frames: int, spec: FpsSpec) -> str:
@@ -140,7 +149,7 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             continue
         if not include_resolved and r.resolved:
             continue
-        frames = seconds_to_frames(r.timecode_start, spec)
+        frames = frame_at(r.timecode_start, spec)
         by_frame.setdefault(frames, []).append((r, _descendants(r.id, children_by_parent)))
 
     markers: list[Marker] = []
@@ -150,7 +159,7 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             texts.append(f"{top.author_name}: {top.body}")
             notes.extend(f"— {r.author_name}: {r.body}" for r in replies)
             if top.timecode_end is not None and top.timecode_end > top.timecode_start:
-                durations.append(max(1, seconds_to_frames(top.timecode_end, spec) - frames))
+                durations.append(max(1, frame_at(top.timecode_end, spec) - frames))
             else:
                 durations.append(1)
             resolved_flags.append(top.resolved)
@@ -179,7 +188,7 @@ def to_csv(rows: list[CommentRow], spec: Optional[FpsSpec]) -> str:
     for r in sorted(rows, key=lambda r: r.created_at):
         smpte = ""
         if spec is not None and r.timecode_start is not None:
-            smpte = frames_to_tc(seconds_to_frames(r.timecode_start, spec), spec)
+            smpte = frames_to_tc(frame_at(r.timecode_start, spec), spec)
         w.writerow([
             r.id, r.parent_id or "", r.version_number, smpte,
             "" if r.timecode_start is None else r.timecode_start,
