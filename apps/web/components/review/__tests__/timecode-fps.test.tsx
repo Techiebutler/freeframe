@@ -43,17 +43,18 @@ const version = (files: Files) => ({
 
 const playerProps = { assetId: 'a1', versionId: 'v1', comments: [], initialStreamUrl: 'x.m3u8' } as unknown as React.ComponentProps<typeof VideoPlayer>
 
-function playerText(files: Files, timeFormat: 'timecode' | 'frames'): string {
+function playerText(files: Files, timeFormat: 'timecode' | 'frames', seconds = 0.8): string {
+  clock.currentTime = seconds
   useReviewStore.setState({ currentVersion: version(files), timeFormat } as never)
   const { container } = render(<VideoPlayer {...playerProps} />)
   return Array.from(container.querySelectorAll('span.font-mono')).map((e) => e.textContent ?? '').join(' ')
 }
 
-async function commentText(files: Files, timeFormat: 'timecode' | 'frames'): Promise<string> {
+async function commentText(files: Files, timeFormat: 'timecode' | 'frames', seconds = 0.8): Promise<string> {
   const { CommentInput } = await import('../comment-input')
   useReviewStore.setState({ currentVersion: version(files), timeFormat } as never)
   const { container } = render(
-    <CommentInput assetId="a1" projectId="p1" assetType="video" playheadTimeOverride={0.8} onSubmit={vi.fn()} />,
+    <CommentInput assetId="a1" projectId="p1" assetType="video" playheadTimeOverride={seconds} onSubmit={vi.fn()} />,
   )
   const badge = container.querySelector('span.font-mono')
   expect(badge).not.toBeNull()
@@ -122,4 +123,23 @@ describe('CommentInput timecode uses the version frame rate (#721)', () => {
   it('keeps 24 fps frames when the file has no fps', async () => {
     expect(await commentText([{ fps: null }], 'frames')).toBe('19')
   })
+})
+
+// Fractional rates past 1 s: before the integer timebase fix, the frame field
+// came out fractional (for example 00:00:01:14.030000000000001 at 29.97 fps).
+describe('fractional frame rates past 1 s render whole frame numbers (#721)', () => {
+  const cases = [
+    [1.5, '00:00:01:14'],
+    [600, '00:09:59:12'],
+  ] as const
+
+  for (const [seconds, expected] of cases) {
+    it('VideoPlayer at ' + seconds + ' s on a 29.97 fps version shows ' + expected, () => {
+      expect(playerText([{ fps: 29.97 }], 'timecode', seconds).trim()).toBe(expected)
+    })
+
+    it('CommentInput at ' + seconds + ' s on a 29.97 fps version shows ' + expected, async () => {
+      expect(await commentText([{ fps: 29.97 }], 'timecode', seconds)).toBe(expected)
+    })
+  }
 })

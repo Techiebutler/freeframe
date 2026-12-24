@@ -36,8 +36,11 @@ function frameIndex(seconds: number, fps: number): number {
  */
 export function formatTimecode(seconds: number, fps = 24): string {
   const totalFrames = frameIndex(seconds, fps)
-  const frames = totalFrames % fps
-  const totalSeconds = Math.floor(totalFrames / fps)
+  // Fractional rates (29.97, 23.976, 59.94) are labelled on the rounded integer
+  // timebase (30, 24, 60), non-drop-frame, so every field stays a whole number.
+  const tb = Math.max(1, Math.round(fps))
+  const frames = totalFrames % tb
+  const totalSeconds = Math.floor(totalFrames / tb)
   const secs = totalSeconds % 60
   const mins = Math.floor(totalSeconds / 60) % 60
   const hrs = Math.floor(totalSeconds / 3600)
