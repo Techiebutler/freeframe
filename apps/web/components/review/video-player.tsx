@@ -14,7 +14,7 @@ import {
   Repeat,
   MoreHorizontal,
 } from "lucide-react";
-import { cn, formatTime, formatTimecode, formatFrames } from "@/lib/utils";
+import { cn, formatTime, formatTimecode, formatFrames, versionFps } from "@/lib/utils";
 import { renderedMediaBox } from "@/lib/media-frame";
 import { api } from "@/lib/api";
 import { useReviewStore, type TimeFormat } from "@/stores/review-store";
@@ -220,16 +220,18 @@ export function VideoPlayer({
     return () => document.removeEventListener("mousedown", handleClick);
   }, [timeFormatOpen]);
 
+  const fps = versionFps(currentVersion) ?? 24;
+
   function displayTime(seconds: number): string {
     switch (timeFormat) {
       case "frames":
-        return formatFrames(seconds);
+        return formatFrames(seconds, fps);
       case "standard":
         return formatTime(seconds);
       case "timecode":
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
       default:
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
     }
   }
 
