@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **One guest comment can no longer break the comments on an asset.** On a share link that allows comments, a guest could post a comment with infinity or "not a number" as its timecode, or with a drawing nested hundreds of levels deep. The asset's comments then failed to load on every share link to it until that comment was removed; the timecode also broke the asset's comment exports, and the drawing the team's own comment list. Such a comment is now refused, as is one with a negative or absurdly large timecode, and one stored earlier reads as having no timecode or no drawing. A chain of about a thousand replies no longer fails the EDL, FCPXML and Premiere exports either, nor, once deleted, the nightly cleanup of the trash, and a control character in a comment or a name, which can come with pasted text, no longer makes the FCPXML and Premiere files unreadable. No data was exposed.
+
 ## [1.24.1] - 2026-12-13
 
 Security release: fixes [GHSA-grx3-2xjg-4xpr](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-grx3-2xjg-4xpr). A project editor could upload a media playlist as a video and make the server request addresses on its own network, and get media served there back as their own asset. Upgrading is strongly recommended. It contains only this fix on top of v1.24.0, and no migrations.
