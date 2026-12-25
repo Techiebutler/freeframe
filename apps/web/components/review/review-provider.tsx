@@ -279,10 +279,16 @@ export function ReviewProvider({
       setVersions(allVersions ?? []);
       // The page shows the store's version, not the list's (#635). Matched by id, so
       // v2 finishing does not move a viewer off v1 (#118), and only on a new status,
-      // since the image and audio viewers reload for every new version object.
+      // since the image and audio viewers reload for every new version object. Once
+      // ready it stays: a second transcode run starts at "processing" again, and
+      // what is being watched still plays.
       const shown = useReviewStore.getState().currentVersion;
       const fresh = allVersions?.find((v) => v.id === shown?.id);
-      if (fresh && fresh.processing_status !== shown?.processing_status) {
+      if (
+        fresh &&
+        shown?.processing_status !== "ready" &&
+        fresh.processing_status !== shown?.processing_status
+      ) {
         setCurrentVersion(fresh);
       }
     } catch {

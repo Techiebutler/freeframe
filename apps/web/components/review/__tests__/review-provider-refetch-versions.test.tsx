@@ -84,6 +84,18 @@ describe('ReviewProvider refetchVersions', () => {
     expect(shown()).toBe(before)
   })
 
+  // A second transcode run sets "processing" on a version that is already ready.
+  it.each(['processing', 'failed'] as const)('keeps a ready version on screen when a second run says %s', async (status) => {
+    const result = await open([version(1, 'ready')])
+    const before = shown()
+
+    getVersions.mockResolvedValue([version(1, status)])
+    await act(() => result.current.refetchVersions())
+
+    expect(result.current.versions[0].processing_status).toBe(status)
+    expect(shown()).toBe(before)
+  })
+
   it('ignores an older answer that arrives after a newer one', async () => {
     const result = await open([version(1, 'processing')])
     let answerLate: (versions: AssetVersion[]) => void = () => {}
