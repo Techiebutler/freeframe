@@ -2507,7 +2507,8 @@ class FFmpegTranscoder(BaseTranscoder):
                         # picture: every frame then sits ~21 ms late on the
                         # player's timeline, enough to name the wrong one.
                         # Dropping the first 1024 samples leaves that room, so
-                        # both start at zero and stay in sync.
+                        # both start at zero and stay in sync. Those are real
+                        # sound, about 21 ms at 48 kHz: the price of the frame.
                         ffmpeg_cmd += [f"-filter:a:{i}", "atrim=start_sample=1024"]
                         if audio_bitrate:
                             # Indexed per audio stream for the reason above.

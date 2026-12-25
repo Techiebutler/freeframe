@@ -20,6 +20,18 @@ def test_marker_from_a_player_parked_mid_frame():
     assert ce.build_markers(rows, spec)[0].frames == 99
 
 
+def test_csv_timecode_from_a_player_parked_mid_frame():
+    spec = ce.snap_fps(25)
+    row = ce.CommentRow("1", None, "Reviewer", "", "x", 99.5 / 25, None, False, datetime(2026, 1, 1), 1)
+    assert "00:00:03:24" in ce.to_csv([row], spec)
+
+
+def test_a_range_is_as_long_as_the_frames_it_spans():
+    spec = ce.snap_fps(25)
+    row = ce.CommentRow("1", None, "Reviewer", "", "x", 10.6 / 25, 20.6 / 25, False, datetime(2026, 1, 1), 1)
+    assert ce.build_markers([row], spec)[0].duration_frames == 10
+
+
 def test_every_rung_is_encoded_to_start_on_its_first_frame():
     """What the real encode below checks, asked of the command the ladder runs."""
     cmd = _encode_cmd()
@@ -47,8 +59,16 @@ def test_the_picture_starts_with_the_stream(tmp_path, audio, seconds):
     if audio:
         cmd += ["-map", "1:a", "-filter:a:0", "atrim=start_sample=1024"]
     subprocess.run([*cmd, str(out)], check=True, timeout=60)
-    probe = json.loads(subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json", str(out)],
-        capture_output=True, text=True, check=True).stdout)
-    starts = {s["codec_type"]: float(s["start_time"]) for s in probe["streams"] if s.get("start_time")}
+
+    def probe(*args):
+        return json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", *args, "-of", "json", str(out)],
+            capture_output=True, text=True, check=True).stdout)
+
+    starts = {s["codec_type"]: float(s["start_time"])
+              for s in probe("-show_entries", "stream=codec_type,start_time")["streams"] if s.get("start_time")}
     assert starts["video"] - min(starts.values()) < 0.002
+    # `start_time` is when the first picture is shown. hls.js starts its timeline
+    # when it is decoded, which B-frames put two frames earlier.
+    first = probe("-select_streams", "v", "-show_entries", "packet=pts_time,dts_time", "-read_intervals", "%+#1")["packets"][0]
+    assert first["pts_time"] == first["dts_time"]

@@ -354,6 +354,9 @@ version still processing does not play yet and can still fail), and neither can 
 flight (discard it).
 A deleted version's bytes stay in the bucket until the purge reclaims them, while its project's
 own storage figure stops counting it at once.
+A video stream already open keeps playing until its token expires, up to 24 hours after it was
+issued: the HLS proxy checks the token, not the version. A deleted asset or a revoked share link
+behaves the same, and the signed URLs for audio, images and downloads last one hour.
 Version numbers come from a per-asset counter (`assets.last_version_number`), not from the
 surviving rows, so a purged version's number is never handed out again: "v2" in a comment export
 or a share URL names one cut for the life of the asset.

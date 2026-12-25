@@ -89,6 +89,9 @@ export function ReviewProvider({
   // Guards against a stale comments fetch (e.g. an in-flight all-versions request)
   // overwriting a newer version-scoped one — only the latest request applies its result.
   const commentsReqRef = useRef(0);
+  // The same for refetched versions: progress events overlap their fetches, and a
+  // late "processing" must not take a version that is ready off the screen again.
+  const versionsReqRef = useRef(0);
   // A compare link names its right pane, which is the current version (#299).
   // Held from mount so a later URL change does not refetch the asset.
   const initialVersionRef = useRef(initialVersionId ?? null);
@@ -269,14 +272,23 @@ export function ReviewProvider({
 
   const refetchVersions = useCallback(async () => {
     if (shareToken) return;
+    const reqId = ++versionsReqRef.current;
     try {
       const allVersions = await api.get<AssetVersion[]>(`/assets/${assetId}/versions`);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqId !== versionsReqRef.current) return;
       setVersions(allVersions ?? []);
+      // The page shows the store's version, not the list's (#635). Matched by id, so
+      // v2 finishing does not move a viewer off v1 (#118), and only on a new status,
+      // since the image and audio viewers reload for every new version object.
+      const shown = useReviewStore.getState().currentVersion;
+      const fresh = allVersions?.find((v) => v.id === shown?.id);
+      if (fresh && fresh.processing_status !== shown?.processing_status) {
+        setCurrentVersion(fresh);
+      }
     } catch {
       // ignore
     }
-  }, [assetId, shareToken]);
+  }, [assetId, shareToken, setCurrentVersion]);
 
   useEffect(() => {
     setIsLoading(true);

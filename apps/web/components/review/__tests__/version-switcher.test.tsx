@@ -256,41 +256,26 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('greys out the ⋯, with the reason as a tooltip, when only an upload in flight is left beside it', async () => {
+  it('says in the ⋯ why Delete is refused when only an upload in flight is left beside it', async () => {
     const v1 = makeVersion({ version_number: 1 })
     const v2 = makeVersion({ version_number: 2, processing_status: 'uploading' })
     useReviewStore.getState().setCurrentVersion(v1)
     render(<VersionSwitcher versions={[v1, v2]} canDelete />)
 
     await openMenu()
-    const dots = screen.getByRole('menuitem', { name: 'Actions for v1' })
-    expect(dots).toHaveAttribute('aria-disabled', 'true')
-    expect(dots).toHaveAttribute('data-unavailable')
-    dots.focus()
+    // A click opens it, so a tap does too: the reason needs no hover.
+    const actions = await openActions(1)
+    const del = within(actions).getByRole('menuitem', { name: /Delete version/ })
+    expect(del).toHaveAttribute('aria-disabled', 'true')
+    expect(del).toHaveTextContent('Asset needs at least 1 playable version.')
 
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Asset needs at least 1 playable version.')
-    await user().click(dots)
-    // Nothing opens: there is no submenu to show, and the version menu stays.
-    expect(screen.getAllByRole('menu')).toHaveLength(1)
-    expect(screen.queryByRole('menuitem', { name: 'Delete version' })).toBeNull()
+    await user().click(del)
+    // Nothing to pick: no dialog, and both menus stay.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
   })
 
-  it('greys out the ⋯ of the only live version with "Asset needs at least 1 version."', async () => {
-    const v1 = makeVersion({ version_number: 1 })
-    useReviewStore.getState().setCurrentVersion(v1)
-    deletedList([makeDeleted(2)])
-    render(<VersionSwitcher versions={[v1]} canDelete />)
-    await waitFor(() => expect(api.get).toHaveBeenCalled())
-
-    await openMenu()
-    const dots = await screen.findByRole('menuitem', { name: 'Actions for v1' })
-    await user().hover(dots)
-
-    expect(dots).toHaveAttribute('aria-disabled', 'true')
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(/^Asset needs at least 1 version\.$/)
-  })
-
-  it('reaches a greyed-out ⋯ with the arrow keys, and shows its reason there', async () => {
+  it('reaches the reason with the keyboard, for the only live version', async () => {
     const v1 = makeVersion({ version_number: 1 })
     useReviewStore.getState().setCurrentVersion(v1)
     deletedList([makeDeleted(2)])
@@ -303,9 +288,12 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     await screen.findByRole('menu')
     await waitFor(() => expect(document.activeElement).toHaveTextContent('v1'))
     await u.keyboard('{ArrowDown}')
-
     await waitFor(() => expect(document.activeElement).toHaveAttribute('aria-label', 'Actions for v1'))
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Asset needs at least 1 version.')
+    await u.keyboard('{ArrowRight}')
+
+    await waitFor(() => expect(document.activeElement).toHaveTextContent('Asset needs at least 1 version.'))
+    // The entry itself, not the menu round it: that is what is read out.
+    expect(document.activeElement).toHaveAttribute('role', 'menuitem')
   })
 
   it('points an upload in flight at the uploads panel', async () => {
@@ -316,10 +304,21 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     render(<VersionSwitcher versions={[v1, v2, v3]} canDelete />)
 
     await openMenu()
-    screen.getByRole('menuitem', { name: 'Actions for v3' }).focus()
 
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Discard it in the uploads panel')
-    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).not.toHaveAttribute('aria-disabled')
+    expect(await openActions(3)).toHaveTextContent('Discard it in the uploads panel')
+  })
+
+  it('makes the ⋯ 44 px on touch, and the place of a missing one as wide', async () => {
+    const v1 = makeVersion({ version_number: 1 })
+    const v2 = makeVersion({ version_number: 2, processing_status: 'processing' })
+    useReviewStore.getState().setCurrentVersion(v1)
+    render(<VersionSwitcher versions={[v1, v2]} canDownload />)
+
+    await openMenu()
+
+    const size = ['h-8', 'w-7', '[@media(pointer:coarse)]:h-11', '[@media(pointer:coarse)]:w-11']
+    expect(screen.getByRole('menuitem', { name: 'Actions for v1' })).toHaveClass(...size)
+    expect(screen.getByTestId('version-actions-placeholder')).toHaveClass(...size)
   })
 
   it('says a failed version comes back only while its upload is stored', async () => {
@@ -466,6 +465,24 @@ describe('VersionSwitcher ⋯ menu (#419)', () => {
     await user().click(await screen.findByRole('button', { name: 'Delete version' }))
 
     await waitFor(() => expect(useReviewStore.getState().currentVersion?.id).toBe('v1'))
+  })
+
+  it('moves to the version the server names, past one deleted in another tab', async () => {
+    const v1 = makeVersion({ version_number: 1, is_current: false })
+    const v2 = makeVersion({ version_number: 2, is_current: false })
+    const v3 = makeVersion({ version_number: 3, is_current: true })
+    useReviewStore.getState().setCurrentVersion(v3)
+    // v2 is gone already; this tab still lists it. The answer has no `is_current`.
+    vi.mocked(api.delete).mockResolvedValue({ latest_version: { ...v1, is_current: null } })
+    const onShownVersionDeleted = vi.fn()
+    render(<VersionSwitcher versions={[v1, v2, v3]} canDelete onShownVersionDeleted={onShownVersionDeleted} />)
+
+    await openMenu()
+    await user().click(within(await openActions(3)).getByRole('menuitem', { name: 'Delete version' }))
+    await user().click(await screen.findByRole('button', { name: 'Delete version' }))
+
+    await waitFor(() => expect(useReviewStore.getState().currentVersion).toEqual(v1))
+    expect(onShownVersionDeleted).toHaveBeenCalledWith(v3, v1)
   })
 
   it('keeps the dialog open with the server\'s reason when the delete is refused', async () => {
@@ -765,6 +782,38 @@ describe('VersionSwitcher deleted versions (#419)', () => {
     const menu = screen.getAllByRole('menu')[0]
     expect(await within(menu).findByRole('alert')).toHaveTextContent('v3: Deleted version not found')
     expect(within(menu).getByTestId('version-row-v3')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['ready', true],
+    // Nothing else holds the menu open here: one row left, and no Download.
+    ['processing', false],
+  ] as const)('still says why when the refused restore takes its row along, beside one %s version', async (processing_status, menuAfter) => {
+    const v1 = makeVersion({ version_number: 1, processing_status })
+    useReviewStore.getState().setCurrentVersion(v1)
+    deletedList([makeDeleted(2)])
+    vi.mocked(api.post).mockRejectedValue(new ApiError(404, 'Deleted version not found'))
+    const switcher = (versions: AssetVersion[]) => <VersionSwitcher versions={versions} canDelete canDownload />
+    const { rerender } = render(switcher([v1]))
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+
+    await openMenu()
+    await screen.findByTestId('version-row-v2')
+    const actions = await openActions(2)
+    deletedList([])
+    await user().click(within(actions).getByRole('menuitem', { name: 'Restore version' }))
+
+    await waitFor(() => expect(screen.queryByTestId('version-row-v2')).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent('v2: Deleted version not found')
+
+    // Closed, it stays closed when the next version arrives.
+    await user().keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryAllByRole('menu')).toHaveLength(menuAfter ? 1 : 0)
+    if (menuAfter) await user().keyboard('{Escape}')
+    rerender(switcher([v1, makeVersion({ version_number: 3 })]))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 
   it('names how long it can still be restored, in days', async () => {
