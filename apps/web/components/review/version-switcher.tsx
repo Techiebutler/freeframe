@@ -539,7 +539,11 @@ function VersionActions({ version, children }: { version: number; children: Reac
         <MoreHorizontal className="h-3.5 w-3.5" />
       </DropdownMenu.SubTrigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.SubContent sideOffset={4} className={cn(menuContentClass, hiddenUnderFilesClass)}>
+        <DropdownMenu.SubContent
+          sideOffset={4}
+          // On a phone the reason under a greyed Delete is wider than the room there is.
+          className={cn(menuContentClass, hiddenUnderFilesClass, 'max-w-[var(--radix-dropdown-menu-content-available-width)]')}
+        >
           {children}
         </DropdownMenu.SubContent>
       </DropdownMenu.Portal>
