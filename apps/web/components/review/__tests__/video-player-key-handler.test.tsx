@@ -91,4 +91,23 @@ describe('video player keyboard shortcuts', () => {
 
     expect(bound()).toBe(1)
   })
+
+  it.each(['dialog', 'menu'])('leaves Space and the arrows pressed in an open %s to it', (role) => {
+    render(<VideoPlayer {...props} />)
+    const layer = document.createElement('div')
+    layer.setAttribute('role', role)
+    const item = document.createElement('div')
+    layer.appendChild(item)
+    document.body.appendChild(layer)
+
+    for (const code of ['Space', 'ArrowLeft', 'ArrowRight']) fireEvent.keyDown(item, { code })
+    expect(controls.togglePlay).not.toHaveBeenCalled()
+    expect(seek).not.toHaveBeenCalled()
+
+    // Outside it they are the player's.
+    for (const code of ['Space', 'ArrowLeft', 'ArrowRight']) fireEvent.keyDown(document.body, { code })
+    expect(controls.togglePlay).toHaveBeenCalledTimes(1)
+    expect(seek).toHaveBeenCalledTimes(2)
+    layer.remove()
+  })
 })

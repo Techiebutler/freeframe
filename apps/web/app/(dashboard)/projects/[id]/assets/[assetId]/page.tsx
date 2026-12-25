@@ -26,6 +26,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useComments } from '@/hooks/use-comments'
 import { useSSE } from '@/hooks/use-sse'
 import { api } from '@/lib/api'
+import { isInDialogOrMenu } from '@/lib/key-target'
 import { projectFolderHref } from '@/lib/project-links'
 import { effectiveProjectRole } from '@/lib/project-role'
 import { useUploadStore, visibleFiles } from '@/stores/upload-store'
@@ -328,7 +329,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       // An open menu or dialog uses the arrows itself (the version switcher's
       // ⋯ opens and closes on Right and Left); leaving the asset under it
       // took the menu, and the keyboard focus, with it.
-      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return
+      if (isInDialogOrMenu(e.target)) return
       if (e.key === 'ArrowLeft' && prevAsset) {
         e.preventDefault()
         navigateAsset(prevAsset.id)
