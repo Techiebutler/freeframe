@@ -220,6 +220,21 @@ describe.each(['grid', 'list'] as const)('AssetGrid selection shortcuts (%s view
     expect(onDeselectAll).not.toHaveBeenCalled()
   })
 
+  it.each(['dialog', 'menu'])('Esc and ⌘-A in an open %s are its own', (role) => {
+    render(
+      <>
+        <div role={role}><button>inside</button></div>
+        <AssetGrid assets={assets} projectId="p1" selectionShortcuts />
+      </>,
+    )
+    fireEvent.click(clip(2), { metaKey: true })
+
+    fireEvent.keyDown(screen.getByText('inside'), { key: 'a', metaKey: true })
+    fireEvent.keyDown(screen.getByText('inside'), { key: 'Escape' })
+
+    expect(selectedCount()).toBe(1)
+  })
+
   it('a modifier click does not reach the page as a click on empty space', () => {
     const onBackgroundClick = vi.fn()
     render(

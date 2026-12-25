@@ -2,7 +2,6 @@
 
 import * as React from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import * as Tooltip from '@radix-ui/react-tooltip'
 import { AlertCircle, Loader2, CheckCircle2, ChevronDown, MoreHorizontal, Pin, RotateCcw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api, ApiError } from '@/lib/api'
@@ -184,14 +183,14 @@ export function VersionSwitcher({
       throw err
     }
     // The deleted version cannot stay on screen. Move to what opening the
-    // asset would pick: the current version if it is another one, else the
-    // newest one left that can be watched (deleting the current version ends
-    // the setting), and the server's latest when none of them is ready.
+    // asset would pick. A latest that is ready is that version, and unlike this
+    // tab's list it knows what was deleted or set as current elsewhere; only
+    // `is_current` is not in the answer. A latest still processing cannot be
+    // watched yet (and nothing is set as current then): the newest ready one.
     const remaining = sorted.filter((v) => v.id !== target.id)
-    const next =
-      remaining.find((v) => v.is_current) ??
-      [...remaining].reverse().find((v) => v.processing_status === 'ready') ??
-      latest
+    const next = latest?.processing_status === 'ready'
+      ? { ...latest, is_current: remaining.find((v) => v.id === latest.id)?.is_current }
+      : [...remaining].reverse().find((v) => v.processing_status === 'ready') ?? latest
     if (useReviewStore.getState().currentVersion?.id === target.id) {
       if (next) setCurrentVersion(next)
       onShownVersionDeleted?.(target, next)
@@ -259,8 +258,9 @@ export function VersionSwitcher({
   ].sort((a, b) => a.version.version_number - b.version.version_number)
   const downloadable = (v: AssetVersion) => canDownload && v.processing_status === 'ready'
   // With one version there is nothing to switch to, but where it can be
-  // downloaded the menu still opens for it: Download is looked for here.
-  const hasMenu = rows.length > 1 || sorted.some(downloadable)
+  // downloaded the menu still opens for it: Download is looked for here. And
+  // a refused restore can take its own row away; the menu stays to say why.
+  const hasMenu = rows.length > 1 || sorted.some(downloadable) || menuError !== null
   // A row without a ⋯ keeps its place, so the status column lines up.
   const someRowHasActions = canDelete || sorted.some(downloadable)
   const pinnedVersion = versionSetAsCurrent(sorted)
@@ -271,8 +271,9 @@ export function VersionSwitcher({
       <DropdownMenu.Root
         open={menuOpen}
         onOpenChange={(open) => {
-          if (open) setMenuError(null)
-          setMenuOpen(open)
+          setMenuError(null)
+          // Without a menu a click opens nothing, now or once there is one.
+          setMenuOpen(open && hasMenu)
         }}
       >
         <DropdownMenu.Trigger asChild>
@@ -377,9 +378,8 @@ export function VersionSwitcher({
                       </span>
                     </DropdownMenu.Item>
                     {canDelete || canDownloadThis ? (
-                      // With Download on offer the ⋯ always opens, and a
-                      // refused Delete says why inside it instead.
-                      <VersionActions version={version.version_number} unavailable={canDownloadThis ? null : blocker}>
+                      // The ⋯ always opens: a refused Delete says why inside.
+                      <VersionActions version={version.version_number}>
                         {canDownloadThis && (
                           <DownloadSubmenu
                             // Three menus side by side are wider than the room
@@ -424,7 +424,7 @@ export function VersionSwitcher({
                         ))}
                       </VersionActions>
                     ) : (
-                      someRowHasActions && <span aria-hidden data-testid="version-actions-placeholder" className="h-8 w-7 shrink-0" />
+                      someRowHasActions && <span aria-hidden data-testid="version-actions-placeholder" className={cn(actionsSizeClass, 'shrink-0')} />
                     )}
                   </div>
                 )
@@ -477,63 +477,14 @@ const ACTIONS_MENU_MIN_WIDTH = 190
 const hiddenUnderFilesClass =
   '[&:has([data-over-parent][data-state=open])]:opacity-0 [&:has([data-over-parent][data-state=open])]:pointer-events-none'
 
-const actionsTriggerClass =
-  'flex items-center justify-center h-8 w-7 shrink-0 rounded-lg text-text-tertiary outline-none cursor-pointer data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary'
+// 44 px where the finger is the pointer, as the player's buttons are on a phone.
+const actionsSizeClass = 'h-8 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'
 
 /**
- * A version row's ⋯: a submenu of the version menu, so it is a menu item like
- * the row beside it. Arrow keys reach it, Right, Enter or Space opens it, Left
- * closes it again, and picking it does not switch to the version. With the
- * mouse it opens on a click and closes on a second one; passing over it does
- * nothing, so the submenu does not spring open on the way to another row.
- *
- * `unavailable` greys it out instead, with the reason as a tooltip on hover and
- * on keyboard focus: it is set when Delete is refused and Download is not on
- * offer, so there is nothing to pick. Set as current is then
- * never on offer either: Delete is refused for the last ready version left,
- * and that one is the current version already. It stays
- * a focusable item rather than a disabled one, which the arrow keys would
- * skip, so the reason can be reached from the keyboard too.
- */
-function VersionActions({
-  version, unavailable = null, children,
-}: { version: number; unavailable?: string | null; children: React.ReactNode }) {
-  if (unavailable) {
-    return (
-      <Tooltip.Provider delayDuration={200}>
-        <Tooltip.Root>
-          <Tooltip.Trigger asChild>
-            <DropdownMenu.Item
-              aria-label={`Actions for v${version}`}
-              aria-disabled="true"
-              data-unavailable=""
-              // Keeps the menu open: there is nothing to pick.
-              onSelect={(e) => e.preventDefault()}
-              className={cn(actionsTriggerClass, 'opacity-40 cursor-not-allowed')}
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </DropdownMenu.Item>
-          </Tooltip.Trigger>
-          <Tooltip.Portal>
-            <Tooltip.Content
-              side="right"
-              sideOffset={8}
-              className="z-[110] max-w-[240px] rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[11px] text-text-secondary shadow-xl"
-            >
-              {unavailable}
-            </Tooltip.Content>
-          </Tooltip.Portal>
-        </Tooltip.Root>
-      </Tooltip.Provider>
-    )
-  }
-  return <ActionsSubmenu version={version}>{children}</ActionsSubmenu>
-}
-
-/**
- * Delete in a ⋯ that is open for Download, when the server would refuse it:
- * greyed, with the reason under it. Focusable like the greyed-out ⋯, so the
- * reason is read out from the keyboard too, and picking it does nothing.
+ * Delete in the ⋯ when the server would refuse it: greyed, with the reason
+ * under it. A focusable item rather than a disabled one, which the arrow keys
+ * would skip, so the reason is read out from the keyboard too. Picking it does
+ * nothing.
  */
 function DeleteUnavailable({ reason }: { reason: string }) {
   return (
@@ -552,13 +503,23 @@ function DeleteUnavailable({ reason }: { reason: string }) {
   )
 }
 
-function ActionsSubmenu({ version, children }: { version: number; children: React.ReactNode }) {
+/**
+ * A version row's ⋯: a submenu of the version menu, so it is a menu item like
+ * the row beside it. Arrow keys reach it, Right, Enter or Space opens it, Left
+ * closes it again, and picking it does not switch to the version. With the
+ * mouse it opens on a click and closes on a second one; passing over it does
+ * nothing, so the submenu does not spring open on the way to another row.
+ */
+function VersionActions({ version, children }: { version: number; children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
   return (
     <DropdownMenu.Sub open={open} onOpenChange={setOpen}>
       <DropdownMenu.SubTrigger
         aria-label={`Actions for v${version}`}
-        className={cn(actionsTriggerClass, 'hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-hover')}
+        className={cn(
+          actionsSizeClass,
+          'flex items-center justify-center shrink-0 rounded-lg text-text-tertiary outline-none cursor-pointer data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-hover',
+        )}
         // Radix opens a submenu when the mouse rests on its trigger and moves
         // the focus there. Both are its hover handling, skipped here; leaving
         // is skipped too, or the focus would go and the submenu close with it

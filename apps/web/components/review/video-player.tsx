@@ -17,6 +17,7 @@ import {
 import { cn, formatTime, formatTimecode, formatFrames } from "@/lib/utils";
 import { renderedMediaBox } from "@/lib/media-frame";
 import { api } from "@/lib/api";
+import { isInDialogOrMenu } from "@/lib/key-target";
 import { useReviewStore, type TimeFormat } from "@/stores/review-store";
 import { useVideoPlayer } from "@/hooks/use-video-player";
 import { useShuttle } from "@/hooks/use-shuttle";
@@ -414,7 +415,7 @@ export function VideoPlayer({
       }
       // Keys pressed in an open menu or dialog are theirs: Right and Left open
       // and close a submenu, Space picks an item, letters jump to one.
-      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return;
+      if (isInDialogOrMenu(e.target)) return;
 
       // Shuttle keys: each press of J or L is one step faster in that
       // direction, so a held key's auto-repeat is ignored, and so is a
