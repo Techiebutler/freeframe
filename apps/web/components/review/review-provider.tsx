@@ -290,6 +290,12 @@ export function ReviewProvider({
         fresh.processing_status !== shown?.processing_status
       ) {
         setCurrentVersion(fresh);
+        if (fresh.processing_status === "ready") {
+          // The asset was loaded before its thumbnail existed. Only `setAsset`:
+          // `setCurrentAsset` would send the playhead back to the start.
+          const data = await api.get<AssetResponse>(`/assets/${assetId}`);
+          if (mountedRef.current) setAsset((prev) => (prev?.id === data.id ? data : prev));
+        }
       }
     } catch {
       // ignore
