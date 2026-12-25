@@ -231,7 +231,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const refetchIfThisAsset = (eventAssetId: string) => {
     if (eventAssetId === asset?.id) refetchVersions()
   }
-  useSSE(asset?.project_id, {
+  const { isConnected } = useSSE(asset?.project_id, {
     onTranscodeProgress: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeComplete: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeFailed: (d) => refetchIfThisAsset(d.asset_id),
@@ -240,6 +240,13 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       if (d.asset_id === asset?.id) void globalMutate(verdictsKey(d.asset_id, d.version_id))
     },
   })
+
+  // Events sent while the stream was down are not sent again, so a transcode that
+  // finished in between is only found by asking. The first connect asks too, for
+  // what happened between loading the page and listening.
+  useEffect(() => {
+    if (isConnected) refetchVersions()
+  }, [isConnected, refetchVersions])
 
   // Transcode events are not the only thing that changes this list. Discarding
   // an upload deletes its version and produces no event at all, so the switcher

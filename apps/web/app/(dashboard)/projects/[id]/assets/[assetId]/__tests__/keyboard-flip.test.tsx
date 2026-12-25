@@ -56,7 +56,7 @@ vi.mock('@/hooks/use-comments', () => ({
     refetch: vi.fn(),
   }),
 }))
-vi.mock('@/hooks/use-sse', () => ({ useSSE: () => undefined }))
+vi.mock('@/hooks/use-sse', () => ({ useSSE: () => ({ isConnected: false }) }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))
 const { storeHook } = vi.hoisted(() => ({
   storeHook: (state: Record<string, unknown>) =>
