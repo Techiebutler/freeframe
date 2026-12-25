@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.24.2] - 2026-12-26
+
+Security release: fixes [GHSA-52qg-wh98-m3jh](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-52qg-wh98-m3jh). A guest on a share link that allows comments could post one comment that stopped the asset's comments from loading or exporting for everyone. No data was exposed. Upgrading is recommended for anyone who shares links that allow comments. It contains only this fix on top of v1.24.1, and no migrations.
+
 ### Security
 - **One guest comment can no longer break the comments on an asset.** On a share link that allows comments, a guest could post a comment with infinity or "not a number" as its timecode, or with a drawing nested hundreds of levels deep. The asset's comments then failed to load on every share link to it until that comment was removed; the timecode also broke the asset's comment exports, and the drawing the team's own comment list. Such a comment is now refused, as is one with a negative or absurdly large timecode, and one stored earlier reads as having no timecode or no drawing. A chain of about a thousand replies no longer fails the EDL, FCPXML and Premiere exports either, nor, once deleted, the nightly cleanup of the trash, and a control character in a comment or a name, which can come with pasted text, no longer makes the FCPXML and Premiere files unreadable. No data was exposed.
 
