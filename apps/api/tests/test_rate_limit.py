@@ -245,3 +245,30 @@ class TestShortCircuitResponsesCarryCors:
 
         assert resp.status_code == 200
         assert resp.headers.get("access-control-allow-origin") == self.ORIGIN
+
+
+def test_thirty_people_behind_one_address_can_open_a_share_link_in_a_minute(monkeypatch):
+    """Each open asks for the link twice: the web server for the preview's tags,
+    then the page itself."""
+    from collections import Counter
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    from apps.api.middleware import rate_limit as limiter
+    from apps.api.routers.share import router
+
+    calls = Counter()
+
+    def count(ip, action, most, _window):
+        calls[ip, action] += 1
+        return calls[ip, action] <= most, 1
+
+    monkeypatch.setattr(limiter, "check_rate_limit", count)
+    route = next(r for r in router.routes if r.path == "/share/{token}" and "GET" in r.methods)
+    limit = next(d.call for d in route.dependant.dependencies
+                 if getattr(d.call, "__qualname__", "").startswith("rate_limit."))
+    office = Request({"type": "http", "headers": [(b"x-real-ip", b"203.0.113.7")]})
+    for _ in range(30 * 2):
+        limit(office)
+    with pytest.raises(HTTPException) as refused:
+        limit(office)
+    assert refused.value.status_code == 429
