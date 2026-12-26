@@ -12,20 +12,22 @@ type Status = AssetVersion['processing_status']
 const version = (n: number, processing_status: Status) =>
   ({ id: `v-${n}`, version_number: n, processing_status, files: [] }) as unknown as AssetVersion
 
-const { getVersions } = vi.hoisted(() => ({ getVersions: vi.fn() }))
+const { getVersions, getAsset } = vi.hoisted(() => ({ getVersions: vi.fn(), getAsset: vi.fn() }))
+
+// The asset as the server sends it: with the version it shows, and its thumbnail.
+const assetWith = (n: number, processing_status: Status, thumbnail_url: string | null = null) => ({
+  id: 'a1',
+  name: 'Demo',
+  asset_type: 'video',
+  thumbnail_url,
+  latest_version: { id: `v-${n}`, version_number: n, processing_status },
+})
 
 vi.mock('@/lib/api', () => ({
   api: {
     get: vi.fn(async (url: string) => {
-      if (url === '/assets/a1/versions') return getVersions()
-      if (url === '/assets/a1') {
-        return {
-          id: 'a1',
-          name: 'Demo',
-          asset_type: 'video',
-          latest_version: { id: 'v-1', version_number: 1, processing_status: 'processing' },
-        }
-      }
+      if (url.endsWith('/versions')) return getVersions()
+      if (/^\/assets\/\w+$/.test(url)) return getAsset(url)
       return []
     }),
     post: vi.fn(),
@@ -36,19 +38,25 @@ import { ReviewProvider, useReview } from '../review-provider'
 
 const shown = () => useReviewStore.getState().currentVersion
 
+let assetId = 'a1'
+let openAsset: (id: string) => void
 async function open(versions: AssetVersion[]) {
   getVersions.mockResolvedValue(versions)
   const wrapper = ({ children }: { children: React.ReactNode }) => (
-    <ReviewProvider assetId="a1">{children}</ReviewProvider>
+    <ReviewProvider assetId={assetId}>{children}</ReviewProvider>
   )
-  const { result } = renderHook(() => useReview(), { wrapper })
+  const { result, rerender } = renderHook(() => useReview(), { wrapper })
+  openAsset = (id) => { assetId = id; rerender() }
   await waitFor(() => expect(result.current.isLoading).toBe(false))
   return result
 }
 
 beforeEach(() => {
   useReviewStore.getState().reset()
+  assetId = 'a1'
   getVersions.mockReset()
+  getAsset.mockReset()
+  getAsset.mockResolvedValue(assetWith(1, 'processing'))
 })
 
 describe('ReviewProvider refetchVersions', () => {
@@ -84,6 +92,18 @@ describe('ReviewProvider refetchVersions', () => {
     expect(shown()).toBe(before)
   })
 
+  // A second transcode run sets "processing" on a version that is already ready.
+  it.each(['processing', 'failed'] as const)('keeps a ready version on screen when a second run says %s', async (status) => {
+    const result = await open([version(1, 'ready')])
+    const before = shown()
+
+    getVersions.mockResolvedValue([version(1, status)])
+    await act(() => result.current.refetchVersions())
+
+    expect(result.current.versions[0].processing_status).toBe(status)
+    expect(shown()).toBe(before)
+  })
+
   it('ignores an older answer that arrives after a newer one', async () => {
     const result = await open([version(1, 'processing')])
     let answerLate: (versions: AssetVersion[]) => void = () => {}
@@ -99,5 +119,53 @@ describe('ReviewProvider refetchVersions', () => {
 
     expect(shown()?.processing_status).toBe('ready')
     expect(result.current.versions[0].processing_status).toBe('ready')
+  })
+})
+
+// The poster is the asset's `thumbnail_url`, which was null when the asset was
+// loaded with its version still processing.
+describe('ReviewProvider asset of a version that became ready', () => {
+  it('loads the asset again for its thumbnail, and leaves the playhead alone', async () => {
+    const result = await open([version(1, 'processing')])
+    expect(getAsset).toHaveBeenCalledTimes(1)
+    act(() => useReviewStore.getState().setPlayheadTime(12))
+
+    getAsset.mockResolvedValue(assetWith(1, 'ready', 'v1.jpg'))
+    getVersions.mockResolvedValue([version(1, 'ready')])
+    await act(() => result.current.refetchVersions())
+
+    await waitFor(() => expect(result.current.asset?.thumbnail_url).toBe('v1.jpg'))
+    expect(useReviewStore.getState().playheadTime).toBe(12)
+    expect(getAsset).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the version without a poster when the asset cannot be loaded again', async () => {
+    const result = await open([version(1, 'processing')])
+
+    getAsset.mockRejectedValue(new Error('offline'))
+    getVersions.mockResolvedValue([version(1, 'ready')])
+    await act(() => result.current.refetchVersions())
+
+    await waitFor(() => expect(getAsset).toHaveBeenCalledTimes(2))
+    expect(shown()?.processing_status).toBe('ready')
+    expect(result.current.asset?.name).toBe('Demo')
+    expect(result.current.error).toBeNull()
+  })
+
+  it('drops an answer that arrives once another asset is open', async () => {
+    const result = await open([version(1, 'processing')])
+    let answer: (asset: unknown) => void = () => {}
+    getAsset.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    getVersions.mockResolvedValue([version(1, 'ready')])
+    act(() => void result.current.refetchVersions())
+    await waitFor(() => expect(getAsset).toHaveBeenCalledTimes(2))
+
+    getAsset.mockResolvedValue({ ...assetWith(9, 'ready'), id: 'a2' })
+    getVersions.mockResolvedValue([version(9, 'ready')])
+    openAsset('a2')
+    await waitFor(() => expect(result.current.asset?.id).toBe('a2'))
+    await act(async () => answer(assetWith(1, 'ready', 'v1.jpg')))
+
+    expect(result.current.asset?.id).toBe('a2')
   })
 })

@@ -816,6 +816,49 @@ describe('VersionSwitcher deleted versions (#419)', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 
+  it('does not come back by itself after a restore refused with the menu closed', async () => {
+    const v1 = makeVersion({ version_number: 1, processing_status: 'processing' })
+    useReviewStore.getState().setCurrentVersion(v1)
+    deletedList([makeDeleted(2)])
+    let refuse: (err: unknown) => void = () => {}
+    vi.mocked(api.post).mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+    const switcher = (versions: AssetVersion[]) => <VersionSwitcher versions={versions} canDelete canDownload />
+    const { rerender } = render(switcher([v1]))
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+
+    await openMenu()
+    await screen.findByTestId('version-row-v2')
+    await user().click(within(await openActions(2)).getByRole('menuitem', { name: 'Restore version' }))
+    await user().keyboard('{Escape}{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    deletedList([])
+    refuse(new ApiError(404, 'Deleted version not found'))
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+
+    // The click clears the reason, which was all the menu had left.
+    await user().click(screen.getByRole('button', { name: /^v1/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    rerender(switcher([v1, makeVersion({ version_number: 3 })]))
+
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('does not come back by itself once its only other row went while it was open', async () => {
+    const v1 = makeVersion({ version_number: 1, processing_status: 'processing' })
+    const v2 = makeVersion({ version_number: 2, processing_status: 'uploading' })
+    useReviewStore.getState().setCurrentVersion(v1)
+    const { rerender } = render(<VersionSwitcher versions={[v1, v2]} />)
+    await openMenu()
+
+    rerender(<VersionSwitcher versions={[v1]} />)
+    expect(screen.queryByRole('menu')).toBeNull()
+    rerender(<VersionSwitcher versions={[v1, makeVersion({ version_number: 3 })]} />)
+
+    expect(screen.queryByRole('menu')).toBeNull()
+    // A click still opens it.
+    expect(await openMenu()).toBeInTheDocument()
+  })
+
   it('names how long it can still be restored, in days', async () => {
     const v1 = makeVersion({ version_number: 1 })
     useReviewStore.getState().setCurrentVersion(v1)

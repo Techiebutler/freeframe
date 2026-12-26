@@ -261,6 +261,9 @@ export function VersionSwitcher({
   // downloaded the menu still opens for it: Download is looked for here. And
   // a refused restore can take its own row away; the menu stays to say why.
   const hasMenu = rows.length > 1 || sorted.some(downloadable) || menuError !== null
+  // Its last reason to be there can go while the menu is open. Left open, it
+  // would come back by itself with the next version.
+  if (menuOpen && !hasMenu) setMenuOpen(false)
   // A row without a ⋯ keeps its place, so the status column lines up.
   const someRowHasActions = canDelete || sorted.some(downloadable)
   const pinnedVersion = versionSetAsCurrent(sorted)
@@ -536,7 +539,11 @@ function VersionActions({ version, children }: { version: number; children: Reac
         <MoreHorizontal className="h-3.5 w-3.5" />
       </DropdownMenu.SubTrigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.SubContent sideOffset={4} className={cn(menuContentClass, hiddenUnderFilesClass)}>
+        <DropdownMenu.SubContent
+          sideOffset={4}
+          // On a phone the reason under a greyed Delete is wider than the room there is.
+          className={cn(menuContentClass, hiddenUnderFilesClass, 'max-w-[var(--radix-dropdown-menu-content-available-width)]')}
+        >
           {children}
         </DropdownMenu.SubContent>
       </DropdownMenu.Portal>
