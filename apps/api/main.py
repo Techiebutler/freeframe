@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import re
 import signal
@@ -160,12 +161,27 @@ def _without_password_input(request: Request, errors: list) -> list:
     return cleaned
 
 
+def _json_safe(value, depth: int = 80):
+    """`value` as a JSON response can hold it. An error echoes what was sent:
+    `1e999` parses to infinity, which is not JSON, so it is spelled as text, and
+    what is nested past `depth` would end in a RecursionError, so it is cut."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, (dict, list)) and depth == 0:
+        return "..."
+    if isinstance(value, dict):
+        return {k: _json_safe(v, depth - 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v, depth - 1) for v in value]
+    return value
+
+
 @app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     # The same response as FastAPI's default handler, minus echoed passwords.
     return JSONResponse(
         status_code=422,
-        content={"detail": jsonable_encoder(_without_password_input(request, exc.errors()))},
+        content={"detail": jsonable_encoder(_json_safe(_without_password_input(request, exc.errors())))},
     )
 
 
