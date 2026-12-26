@@ -745,7 +745,7 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `TRANSCODER_QUALITIES` | Ladder rungs to build: any of `2160p`, `1080p`, `720p`, `360p`. A rung names the source's short side, so portrait video is sized like landscape (1080x1920 under `1080p` keeps its size). Rungs above the source are dropped, and if that leaves none the smallest is built at the source's own size, so `2160p` alone gives one rendition at source size for anything up to 4K | `1080p,720p,360p` |
 | `TRANSCODER_CRF_OFFSET` | Fallback for the **Compression** slider in Settings → Instance → Instance settings → Review streams, which sets the same thing in the app and wins once an admin has moved it, and which an admin can hand back with **Use server default**. A whole number of CRF steps from `-12` to `12`; negative is better quality and bigger files, and about six steps is a doubling of bitrate. `0` leaves the encode byte-identical to what it was. The ladder's own numbers suit ordinary review footage; graded work with large dark gradients bands visibly at the default top rung of CRF 24, and `-8` puts the default software x264 8-bit ladder on CRF 16 / 18 / 22 (the slider's *Highest quality*); measured on one 1080p dark-gradient master, its top rung went from about 0.8 to about 1.5 Mbit/s. Those numbers are the **default software x264 8-bit ladder**: a 10-bit `TRANSCODER_OUTPUT` (`h265_10`) already encodes 8 CRF steps lower, so `-8` means CRF 8 / 10 / 14 there, and the hardware backends start from their own numbers (`-global_quality` 12 / 14 / 18 on QSV and VAAPI, and NVENC shifts its constant qp). It shifts every backend by the same number of steps, whatever quality option that backend uses (CRF on libx264/libx265, `-global_quality` on QSV and VAAPI, `-qp` on NVENC); a negative value additionally switches software H.264 to `-aq-mode 3`, which biases bits toward dark areas, and no `-aq-mode` is added at `0` and above. Only new transcodes are affected; existing videos keep their renditions until a new version is uploaded. Changing it needs both the `api` and the `worker` container recreated, because each reads the environment at start. An unusable value is logged and ignored | `0` |
 | `TRANSCODER_AUDIO_BITRATE` | AAC bitrate for the audio of video review streams, as `<n>k` between `64k` and `512k` (for example `320k` for music and final-mix review). Empty leaves ffmpeg's own choice, AAC-LC at about 128 kb/s for stereo. The value is the total for all channels, and ffmpeg's default for a surround source is already higher (about 341 kb/s for 5.1 and 469 kb/s for 7.1), so a stereo-sized value such as `320k` lowers surround quality. The codec is always AAC-LC, the one every browser plays over HLS. Applies to every rendition, so storage grows by the extra bitrate times the number of rungs. A source-copied upload whose audio is already AAC keeps its own audio untouched; non-AAC audio in a copy is encoded at this bitrate, or `192k` when it is empty. An unusable value is logged and ignored | *(empty)* |
-| `TRANSCODER_SOURCE_COPY` | Package an already browser-safe source into HLS without re-encoding, where the ladder above resolves to one rendition at the source's own size | `false` |
+| `TRANSCODER_SOURCE_COPY` | Package an already browser-safe source into HLS without re-encoding, where the ladder above resolves to one rendition at the source's own size. A source with B-frames keeps them, and comments on it are then two frames late | `false` |
 | `TRANSCODER_CPU_LIMIT` | Cap the CPU one transcode takes: a core count (`6`) or a share of what the process may use (`50%`). Empty = unbounded. Covers the encoders and the filter graph, not decoding, so a heavy master can run over by roughly a quarter, and a low budget can push a long master past ffmpeg's 4-hour ceiling — see `.env.example`. Per ffmpeg process, so the machine-wide ceiling is this times `TRANSCODING_CONCURRENCY` | *(empty)* |
 | `WEBHOOK_URL` | Where to POST a JSON notice when a version finishes transcoding or fails. Empty turns webhooks off. See [Webhooks](#webhooks) | *(empty)* |
 | `WEBHOOK_SECRET` | Key for the `X-FreeFrame-Signature` HMAC-SHA256 header. Empty sends the notice unsigned | *(empty)* |
@@ -1266,7 +1266,18 @@ An older API does not start on a database that a newer release has migrated: it 
 
 **Restore the backup you took before upgrading.** Follow [Database Backup](#database-backup): stop everything, recreate the database empty, restore, then set `FREEFRAME_VERSION` (or check out the older tag) and start. Anything written since the upgrade is lost.
 
-**Or migrate the database down while still on the new release.** This keeps what was written since the upgrade, minus what the older release cannot hold. For v1.24.x back to v1.23.x:
+**Or migrate the database down while still on the new release.** This keeps what was written since the upgrade, minus what the older release cannot hold. Give each command below the same `-f` files you start FreeFrame with; with the published images that means adding `-f docker-compose.images.yml` after `-f docker-compose.prod.yml`.
+
+For v1.25.x back to v1.24.x:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-deps api \
+  sh -c "cd /workspace/apps/api && alembic downgrade 5d3304e7ce8d"
+```
+
+Then set `FREEFRAME_VERSION=1.24.2` (or check out `v1.24.2`) and `up -d`. The downgrade forgets whether link previews may show thumbnails. Videos processed on v1.25.x keep playing.
+
+For v1.24.x back to v1.23.x:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-deps api \
@@ -1282,12 +1293,12 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml run --rm --no-dep
   sh -c "cd /workspace/apps/api && alembic downgrade c5d1f3a7b9e2"
 ```
 
-Give it the same `-f` files you start FreeFrame with, then set `FREEFRAME_VERSION=1.22.2` (or check out `v1.22.2`) and `up -d`. Going from v1.23.x to v1.22.x this deletes verdicts given by share-link visitors, turns Changes needed into Rejected, and drops short share codes, so `/s/` links stop working.
+Then set `FREEFRAME_VERSION=1.22.2` (or check out `v1.22.2`) and `up -d`. Going from v1.23.x to v1.22.x this deletes verdicts given by share-link visitors, turns Changes needed into Rejected, and drops short share codes, so `/s/` links stop working.
 
 Either way:
 
 - Files reclaimed after the upgrade (Empty trash, Delete permanently, the retention collector) are gone from the bucket and do not come back with the database. If you may need to roll back, hold off reclaiming until the upgrade has settled, or restore the bucket from its own backup too.
-- Over HTTPS everyone signs in again, because an older web app does not read the newer sign-in cookie.
+- Going back to v1.22.x or earlier over HTTPS, everyone signs in again, because those web apps do not read the newer sign-in cookie.
 - With the installer, `sudo freeframe rollback` covers only an update that did not come up. After a successful update it says there is nothing to roll back, and going back is not automated yet; keep the backup the update took (listed by `sudo freeframe restore`).
 
 ---
