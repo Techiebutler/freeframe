@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A share page says "Please try again" when the server is busy or failing.** It said **Link not found** for a rate limit, a server error or a lost connection too, so a client had no reason to reload a link that was fine. (#744)
+
 ## [1.25.0] - 2026-12-26
 
 Comments and exported markers land on the frame that was on screen, videos show their thumbnail before playback, share links preview with a thumbnail or logo and their title, and Flatten Folders lists what is in the folders, with fixes for the review page and the version menu.
