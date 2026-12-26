@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The version menu says why Delete is unavailable on touch too.** The greyed-out **⋯** gave its reason only in a tooltip, which a touchscreen cannot open. The **⋯** now always opens, with **Delete version** greyed and the reason under it, and is 44 px on touch. (#728 by @Lennart-Pingpong)
 - **The version menu no longer opens by itself.** A click on the version button of an asset with a single version still processing, which has no menu yet, opened one as soon as there was something to list. One whose only other version went while it was open no longer comes back with the next version either. A refused restore also keeps its reason on screen when its row was the only other one. (#728, #737 by @Lennart-Pingpong)
 
+## [1.24.2] - 2026-12-26
+
+Security release: fixes [GHSA-52qg-wh98-m3jh](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-52qg-wh98-m3jh). A guest on a share link that allows comments could post one comment that stopped the asset's comments from loading or exporting for everyone. No data was exposed. Upgrading is recommended for anyone who shares links that allow comments. It contains only this fix on top of v1.24.1, and no migrations.
+
+### Security
+- **One guest comment can no longer break the comments on an asset.** On a share link that allows comments, a guest could post a comment with infinity or "not a number" as its timecode, or with a drawing nested hundreds of levels deep. The asset's comments then failed to load on every share link to it until that comment was removed; the timecode also broke the asset's comment exports, and the drawing the team's own comment list. Such a comment is now refused, as is one with a negative or absurdly large timecode, and one stored earlier reads as having no timecode or no drawing. A chain of about a thousand replies no longer fails the EDL, FCPXML and Premiere exports either, nor, once deleted, the nightly cleanup of the trash, and a control character in a comment or a name, which can come with pasted text, no longer makes the FCPXML and Premiere files unreadable. No data was exposed.
+
 ## [1.24.1] - 2026-12-13
 
 Security release: fixes [GHSA-grx3-2xjg-4xpr](https://github.com/Techiebutler/freeframe/security/advisories/GHSA-grx3-2xjg-4xpr). A project editor could upload a media playlist as a video and make the server request addresses on its own network, and get media served there back as their own asset. Upgrading is strongly recommended. It contains only this fix on top of v1.24.0, and no migrations.
