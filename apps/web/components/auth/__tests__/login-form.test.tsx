@@ -1,8 +1,9 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const push = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: vi.fn() }) }))
+const replace = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace }) }))
 
 const sendMagicCode = vi.fn()
 vi.mock('@/lib/api', () => ({
@@ -20,6 +21,7 @@ const startOidc = vi.fn()
 vi.mock('@/lib/oidc', () => ({ startOidc: (...args: unknown[]) => startOidc(...args) }))
 
 import { LoginForm } from '../login-form'
+import { useAuthStore } from '@/stores/auth-store'
 import { useBrandingStore, type LoginMode } from '@/stores/branding-store'
 
 // The form reads branding through the real useBranding, with no provider
@@ -216,5 +218,46 @@ describe('LoginForm when branding loads after mount', () => {
     setBranding({ loaded: true, defaultLoginMode: 'password' })
 
     expect(screen.getByRole('button', { name: /send magic code/i })).toBeInTheDocument()
+  })
+})
+
+describe('LoginForm destination after signing in', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.spyOn(useAuthStore.getState(), 'fetchUser').mockResolvedValue(undefined)
+    sendMagicCode.mockResolvedValue({ access_token: 'a' })
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.history.replaceState(null, '', '/')
+  })
+
+  async function signInWithPassword() {
+    setBranding({ loaded: true, defaultLoginMode: 'password' })
+    const { container } = render(<LoginForm />)
+    fireEvent.change(container.querySelector('input[type="email"]')!, { target: { value: 'a@example.com' } })
+    fireEvent.change(container.querySelector('input[type="password"]')!, { target: { value: 'secret-password' } })
+    fireEvent.submit(container.querySelector('form')!)
+  }
+
+  async function signInWithCode() {
+    setBranding({ loaded: true })
+    await requestCodeFor('a@example.com')
+    fireEvent.paste(screen.getAllByRole('textbox')[0], { clipboardData: { getData: () => '123456' } })
+  }
+
+  it.each([
+    ['password', signInWithPassword],
+    ['code', signInWithCode],
+  ])('opens the page asked for after a %s sign-in', async (_method, signIn) => {
+    window.history.replaceState(null, '', '/login?from=%2Fsettings%2Fprofile')
+    await signIn()
+    await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/settings/profile'))
+  })
+
+  it.each(['/login', '/login?from=%2F%2Fevil.example'])('opens the projects from %s', async (url) => {
+    window.history.replaceState(null, '', url)
+    await signInWithPassword()
+    await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/projects'))
   })
 })

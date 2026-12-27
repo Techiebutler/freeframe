@@ -32,6 +32,8 @@ it('is not there while single sign-on is not set up', () => {
 it('sends an unconnected account to the provider', async () => {
   render(<ProfilePage />)
   expect(screen.getByText(new RegExp(LABEL))).toBeInTheDocument()
+  const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+  expect(headings).toEqual(['Profile', 'Single sign-on', 'Change Password'])
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
   await waitFor(() => expect(h.startOidc).toHaveBeenCalledWith('connect', null))
   expect(h.post).not.toHaveBeenCalled()

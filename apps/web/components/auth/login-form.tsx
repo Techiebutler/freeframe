@@ -9,10 +9,16 @@ import { useBranding } from '@/components/shared/branding-provider'
 import { OidcButton } from '@/components/auth/oidc-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { safeInternalPath } from '@/lib/safe-redirect'
 import { cn } from '@/lib/utils'
 import type { VerifyCodeResponse, AuthTokens } from '@/types'
 
 type Step = 'email' | 'code' | 'password' | 'classic' | 'oidc'
+
+/** The page someone was on their way to when they had to sign in, or the projects. */
+function requestedPage(): string {
+  return safeInternalPath(new URLSearchParams(window.location.search).get('from'))
+}
 
 export function LoginForm() {
   const router = useRouter()
@@ -143,7 +149,7 @@ export function LoginForm() {
         setTokens(res.access_token, res.refresh_token)
         await useAuthStore.getState().fetchUser()
         const user = useAuthStore.getState().user
-        router.replace('/projects')
+        router.replace(requestedPage())
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -198,7 +204,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace('/projects')
+      router.replace(requestedPage())
     } catch (err) {
       if (err instanceof ApiError) {
         setGeneralError(err.detail)
@@ -234,7 +240,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace('/projects')
+      router.replace(requestedPage())
     } catch (err) {
       if (err instanceof ApiError) {
         setClassicError(err.detail)

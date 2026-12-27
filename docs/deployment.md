@@ -729,7 +729,7 @@ Optional. People can sign in with a login they already have at an OpenID Connect
    ```
 
    `OIDC_ISSUER` has to be exactly the `issuer` in the provider's `/.well-known/openid-configuration`, trailing slash included. The API container must reach the provider under that address. Use `https://`: the keys that prove a sign-in are fetched from there.
-3. Everyone signs in once the way they did before and clicks **Connect** under **Settings → Profile → Single sign-on**. From then on the button on the sign-in page signs them in.
+3. Everyone signs in once the way they did before and clicks **Connect** under **Settings → Profile → Single sign-on**. From then on the button on the sign-in page signs them in. Until then it says what to do and leads there.
 
 What it does and does not do:
 

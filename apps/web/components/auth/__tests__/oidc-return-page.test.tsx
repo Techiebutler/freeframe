@@ -89,12 +89,25 @@ it.each([
 })
 
 it('shows why the API refused, with the way back', async () => {
-  answers['/auth/oidc/login'] = { status: 403, body: { detail: 'Not connected yet.' } }
+  answers['/auth/oidc/login'] = { status: 403, body: { detail: 'Account deactivated.' } }
   comeBack('?code=c1&state=s1', { purpose: 'login', ticket: 't1', returnTo: null })
   await renderPage()
-  expect(await screen.findByRole('alert')).toHaveTextContent('Not connected yet.')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Account deactivated.')
   expect(screen.getByRole('link', { name: 'Back to sign in' })).toBeInTheDocument()
   expect(router.replace).not.toHaveBeenCalled()
+})
+
+it('leads a login that is not connected yet to the profile, by way of signing in', async () => {
+  answers['/auth/oidc/login'] = {
+    status: 403,
+    body: { detail: { code: 'oidc_not_connected', message: 'Sign in once, then click Connect.' } },
+  }
+  comeBack('?code=c1&state=s1', { purpose: 'login', ticket: 't1', returnTo: '/projects/7' })
+  await renderPage()
+  expect(await screen.findByRole('heading')).toHaveTextContent('Connect your account first')
+  expect(screen.getByText('Sign in once, then click Connect.')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Sign in to connect' })).toHaveAttribute('href', '/login?from=%2Fsettings%2Fprofile')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
 it('leads back to the profile when connecting failed', async () => {

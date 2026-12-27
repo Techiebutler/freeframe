@@ -227,7 +227,7 @@ def test_an_equal_email_address_does_not_connect_anyone(api, provider, person):
     provider.claims = {"email": user.email, "email_verified": True, "sub": user.email}
     answer = sign_in(api, provider)
     assert answer.status_code == 403
-    assert "Settings → Profile" in answer.json()["detail"]
+    assert answer.json()["detail"]["code"] == "oidc_not_connected"
 
 
 def test_a_connection_made_at_another_issuer_does_not_count(api, provider, person):

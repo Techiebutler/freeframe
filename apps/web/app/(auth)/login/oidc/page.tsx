@@ -12,12 +12,14 @@ import { Button } from '@/components/ui/button'
 import type { AuthTokens } from '@/types'
 
 const PROFILE_PATH = '/settings/profile'
+const SIGN_IN_TO_CONNECT_PATH = `/login?from=${encodeURIComponent(PROFILE_PATH)}`
 
 /** Where the identity provider sends people back to, for signing in and for connecting. */
 export default function OidcReturnPage() {
   const router = useRouter()
   const [error, setError] = useState('')
   const [connecting, setConnecting] = useState(false)
+  const [notConnected, setNotConnected] = useState(false)
   const started = useRef(false)
 
   useEffect(() => {
@@ -49,11 +51,27 @@ export default function OidcReturnPage() {
         await useAuthStore.getState().fetchUser()
         router.replace(safeInternalPath(pending.returnTo))
       } catch (err) {
+        setNotConnected(err instanceof ApiError && err.code === 'oidc_not_connected')
         setError(err instanceof ApiError ? err.detail : 'Something went wrong. Please start again.')
       }
     }
     void finish()
   }, [router])
+
+  // Everyone's first sign-in this way ends here, so it is a next step, not an error.
+  if (notConnected) {
+    return (
+      <div className="animate-slide-up">
+        <div className="mb-8" role="status">
+          <h1 className="text-xl font-semibold text-text-primary mb-1">Connect your account first</h1>
+          <p className="text-sm text-text-secondary">{error}</p>
+        </div>
+        <Button asChild size="lg" className="w-full">
+          <Link href={SIGN_IN_TO_CONNECT_PATH}>Sign in to connect</Link>
+        </Button>
+      </div>
+    )
+  }
 
   return (
     <div className="animate-slide-up">

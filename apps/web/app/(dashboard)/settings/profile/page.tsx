@@ -156,6 +156,8 @@ export default function ProfilePage() {
         </form>
       </section>
 
+      {oidcButtonLabel && <OidcConnection buttonLabel={oidcButtonLabel} />}
+
       {/* Password section */}
       <section className="space-y-4">
         <h3 className="text-sm font-semibold text-text-primary border-b border-border pb-2">
@@ -219,8 +221,6 @@ export default function ProfilePage() {
           </Button>
         </form>
       </section>
-
-      {oidcButtonLabel && <OidcConnection buttonLabel={oidcButtonLabel} />}
     </div>
   )
 }

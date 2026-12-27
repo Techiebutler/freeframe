@@ -15,10 +15,11 @@ from ..services.auth_service import get_user_by_id
 from ..services.session_cookies import require_same_origin_for_web
 from .auth import INVITE_NOT_ACCEPTED_DETAIL, _issue_tokens
 
-NOT_CONNECTED_DETAIL = (
-    "This login is not connected to an account here yet. Sign in the way you did "
-    "before, then connect it under Settings → Profile."
-)
+# Coded, because the web app answers it with the way to connect, not as an error.
+NOT_CONNECTED_DETAIL = {
+    "code": "oidc_not_connected",
+    "message": "Sign in once with your password or a code, then click Connect in your profile.",
+}
 
 
 def _require_configured() -> None:
