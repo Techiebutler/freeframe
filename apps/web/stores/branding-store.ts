@@ -22,6 +22,7 @@ export interface InstanceBranding {
   default_login_mode: LoginMode
   /** The sign-in button's text, null while single sign-on is not set up. */
   oidc_button_label?: string | null
+  oidc_button_icon_url?: string | null
   created_at: string
   updated_at: string
 }
@@ -41,6 +42,7 @@ export interface BrandingValues {
   primaryColor: string | null
   defaultLoginMode: LoginMode
   oidcButtonLabel: string | null
+  oidcButtonIconUrl: string | null
 }
 
 interface BrandingState extends BrandingValues {
@@ -83,6 +85,7 @@ export function brandingValuesFromApi(data: InstanceBranding): BrandingValues {
     primaryColor: data.primary_color ?? null,
     defaultLoginMode: data.default_login_mode ?? 'magic_code',
     oidcButtonLabel: data.oidc_button_label ?? null,
+    oidcButtonIconUrl: data.oidc_button_icon_url ?? null,
   }
 }
 
@@ -99,6 +102,7 @@ export const HARDCODED_DEFAULTS = {
   primaryColor: null as string | null,
   defaultLoginMode: 'magic_code' as LoginMode,
   oidcButtonLabel: null as string | null,
+  oidcButtonIconUrl: null as string | null,
 }
 
 export const useBrandingStore = create<BrandingState>()(
@@ -154,6 +158,7 @@ export const useBrandingStore = create<BrandingState>()(
         primaryColor: state.primaryColor,
         defaultLoginMode: state.defaultLoginMode,
         oidcButtonLabel: state.oidcButtonLabel,
+        oidcButtonIconUrl: state.oidcButtonIconUrl,
         orgLogoDark: state.orgLogoDark,
         orgLogoLight: state.orgLogoLight,
         faviconUrl: state.faviconUrl,

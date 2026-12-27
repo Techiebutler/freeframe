@@ -26,8 +26,8 @@ import { useBrandingStore, type LoginMode } from '@/stores/branding-store'
 
 // The form reads branding through the real useBranding, with no provider
 // mounted, so the store is what decides the sign-in method.
-function setBranding(state: { loaded: boolean; defaultLoginMode?: LoginMode; oidcButtonLabel?: string }) {
-  act(() => useBrandingStore.setState({ defaultLoginMode: 'magic_code', oidcButtonLabel: null, ...state }))
+function setBranding(state: { loaded: boolean; defaultLoginMode?: LoginMode; oidcButtonLabel?: string; oidcButtonIconUrl?: string }) {
+  act(() => useBrandingStore.setState({ defaultLoginMode: 'magic_code', oidcButtonLabel: null, oidcButtonIconUrl: null, ...state }))
 }
 
 /** Walk the email step and land on the code screen for `email`. */
@@ -259,5 +259,25 @@ describe('LoginForm destination after signing in', () => {
     window.history.replaceState(null, '', url)
     await signInWithPassword()
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/projects'))
+  })
+})
+
+describe('OidcButton icon', () => {
+  const oidcButtonLabel = 'Sign in with Example'
+  const icon = () => screen.getByRole('button', { name: oidcButtonLabel }).querySelector('img')
+
+  it('shows the picture the instance names, and only then', () => {
+    setBranding({ loaded: true, oidcButtonLabel })
+    render(<LoginForm />)
+    expect(icon()).toBeNull()
+    setBranding({ loaded: true, oidcButtonLabel, oidcButtonIconUrl: 'https://id.example.com/icon.svg' })
+    expect(icon()).toHaveAttribute('src', 'https://id.example.com/icon.svg')
+  })
+
+  it('leaves a picture out that does not load', () => {
+    setBranding({ loaded: true, oidcButtonLabel, oidcButtonIconUrl: 'https://id.example.com/gone.svg' })
+    render(<LoginForm />)
+    fireEvent.error(icon()!)
+    expect(icon()).toBeNull()
   })
 })

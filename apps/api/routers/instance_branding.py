@@ -86,6 +86,7 @@ def _enrich_branding_response(branding: InstanceBranding) -> InstanceBrandingRes
         setattr(resp, column.replace("_key", "_url"), _logo_path(logo_type, key) if owned else None)
     if settings.oidc_enabled:
         resp.oidc_button_label = settings.oidc_button_label or "Sign in with single sign-on"
+        resp.oidc_button_icon_url = settings.oidc_button_icon_url or None
     elif resp.default_login_mode == "oidc":
         resp.default_login_mode = "magic_code"
     return resp

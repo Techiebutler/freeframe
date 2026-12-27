@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
     oidc_button_label: str = ""
+    oidc_button_icon_url: str = ""
     # Live event streams (GET /events/{project_id}). Authorization is checked
     # again for as long as a stream stays open, not only when it connects, so a
     # subscriber who loses access (removed from the project, deactivated, token
@@ -192,7 +193,7 @@ class Settings(BaseSettings):
             )
         return value
 
-    @field_validator("oidc_issuer", "oidc_client_id", "oidc_client_secret", "oidc_button_label")
+    @field_validator("oidc_issuer", "oidc_client_id", "oidc_client_secret", "oidc_button_label", "oidc_button_icon_url")
     @classmethod
     def _strip_oidc(cls, value: str) -> str:
         return value.strip()

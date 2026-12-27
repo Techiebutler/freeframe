@@ -77,6 +77,7 @@ class InstanceBrandingResponse(BaseModel):
     default_login_mode: LoginMode = "magic_code"
     # The sign-in button's text; null while single sign-on is not set up.
     oidc_button_label: Optional[str] = None
+    oidc_button_icon_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

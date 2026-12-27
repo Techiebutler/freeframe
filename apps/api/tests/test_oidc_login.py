@@ -603,7 +603,12 @@ def test_the_default_sign_in_method_can_be_the_provider_only_while_configured(ap
     monkeypatch.setattr(settings, "oidc_button_label", "")
     assert api.get("/instance/branding").json()["oidc_button_label"] == "Sign in with single sign-on"
 
+    assert shown["oidc_button_icon_url"] is None
+    monkeypatch.setattr(settings, "oidc_button_icon_url", "https://id.example.com/icon.svg")
+    assert api.get("/instance/branding").json()["oidc_button_icon_url"] == "https://id.example.com/icon.svg"
+
     monkeypatch.setattr(settings, "oidc_issuer", "")
     shown = api.get("/instance/branding").json()
     assert (shown["default_login_mode"], shown["oidc_button_label"]) == ("magic_code", None)
+    assert shown["oidc_button_icon_url"] is None
     assert api.put("/instance/branding", json={"default_login_mode": "oidc"}, headers=headers).status_code == 422
