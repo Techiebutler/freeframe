@@ -6,17 +6,20 @@ import { api, ApiError } from '@/lib/api'
 import { setTokens } from '@/lib/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { useBranding } from '@/components/shared/branding-provider'
+import { OidcButton } from '@/components/auth/oidc-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import type { VerifyCodeResponse, AuthTokens } from '@/types'
 
-type Step = 'email' | 'code' | 'password' | 'classic'
+type Step = 'email' | 'code' | 'password' | 'classic' | 'oidc'
 
 export function LoginForm() {
   const router = useRouter()
-  const { defaultLoginMode } = useBranding()
-  const initialStep: Step = defaultLoginMode === 'password' ? 'classic' : 'email'
+  const { defaultLoginMode, oidcButtonLabel } = useBranding()
+  const initialStep: Step = defaultLoginMode === 'password'
+    ? 'classic'
+    : defaultLoginMode === 'oidc' && oidcButtonLabel ? 'oidc' : 'email'
   const [step, setStep] = useState<Step>(initialStep)
   const choseStep = useRef(false)
   const [email, setEmail] = useState('')
@@ -38,7 +41,7 @@ export function LoginForm() {
 
   useEffect(() => {
     if (choseStep.current || email || classicEmail || classicPassword) return
-    if (step === 'email' || step === 'classic') setStep(initialStep)
+    if (step === 'email' || step === 'classic' || step === 'oidc') setStep(initialStep)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialStep])
 
@@ -245,6 +248,36 @@ export function LoginForm() {
 
   // ─── Render ──────────────────────────────────────────────────────────────
 
+  if (step === 'oidc' && oidcButtonLabel) {
+    return (
+      <div className="animate-slide-up">
+        <div className="mb-8">
+          <h1 className="text-xl font-semibold text-text-primary mb-1">Sign in</h1>
+          <p className="text-sm text-text-secondary">Use your organization&apos;s login to continue.</p>
+        </div>
+
+        <OidcButton label={oidcButtonLabel} variant="primary" />
+
+        <div className="mt-6 text-center space-y-2">
+          <button
+            type="button"
+            onClick={() => { choseStep.current = true; setStep('email') }}
+            className="block w-full text-base text-text-tertiary hover:text-text-secondary transition-colors"
+          >
+            Sign in with magic code instead
+          </button>
+          <button
+            type="button"
+            onClick={() => { choseStep.current = true; setStep('classic') }}
+            className="block w-full text-base text-text-tertiary hover:text-text-secondary transition-colors"
+          >
+            Sign in with password instead
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   if (step === 'classic') {
     return (
       <div className="animate-slide-up">
@@ -282,6 +315,12 @@ export function LoginForm() {
             Sign in
           </Button>
         </form>
+
+        {oidcButtonLabel && (
+          <div className="mt-3">
+            <OidcButton label={oidcButtonLabel} variant="secondary" />
+          </div>
+        )}
 
         <div className="mt-6 text-center">
           <button
@@ -441,6 +480,12 @@ export function LoginForm() {
           Send magic code
         </Button>
       </form>
+
+      {oidcButtonLabel && (
+        <div className="mt-3">
+          <OidcButton label={oidcButtonLabel} variant="secondary" />
+        </div>
+      )}
 
       <div className="mt-6 text-center">
         <button

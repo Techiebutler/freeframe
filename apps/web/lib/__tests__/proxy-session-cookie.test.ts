@@ -48,3 +48,9 @@ it('checks authentication on the first request that caches setup', async () => {
   expect(response.headers.get('location')).toBe(`${origin}/login?from=%2Fprojects`)
   expect(response.headers.get('set-cookie')).toMatch(/ff_setup_done=1;.*Secure;.*HttpOnly;.*SameSite=lax/i)
 })
+
+it('lets the identity provider send people back without a session', async () => {
+  const { proxy } = await import('../../proxy')
+  const response = await proxy(request('/login/oidc?code=c1&state=s1', ''))
+  expect(response.headers.get('location')).toBeNull()
+})

@@ -16,14 +16,16 @@ vi.mock('@/lib/api', () => ({
   },
 }))
 vi.mock('@/lib/auth', () => ({ setTokens: vi.fn() }))
+const startOidc = vi.fn()
+vi.mock('@/lib/oidc', () => ({ startOidc: (...args: unknown[]) => startOidc(...args) }))
 
 import { LoginForm } from '../login-form'
 import { useBrandingStore, type LoginMode } from '@/stores/branding-store'
 
 // The form reads branding through the real useBranding, with no provider
 // mounted, so the store is what decides the sign-in method.
-function setBranding(state: { loaded: boolean; defaultLoginMode?: LoginMode }) {
-  act(() => useBrandingStore.setState({ defaultLoginMode: 'magic_code', ...state }))
+function setBranding(state: { loaded: boolean; defaultLoginMode?: LoginMode; oidcButtonLabel?: string }) {
+  act(() => useBrandingStore.setState({ defaultLoginMode: 'magic_code', oidcButtonLabel: null, ...state }))
 }
 
 /** Walk the email step and land on the code screen for `email`. */
@@ -102,6 +104,76 @@ describe('LoginForm default sign-in method', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /sign in with magic code instead/i }))
     expect(screen.getByRole('button', { name: /send magic code/i })).toBeInTheDocument()
+  })
+})
+
+describe('LoginForm with single sign-on', () => {
+  const oidcButtonLabel = 'Sign in with Example'
+  const oidcButton = () => screen.queryByRole('button', { name: oidcButtonLabel })
+
+  beforeEach(() => {
+    vi.resetAllMocks()
+  })
+
+  it('shows no button while it is not set up', () => {
+    setBranding({ loaded: true })
+    render(<LoginForm />)
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+  })
+
+  it('opens on the button when it is the default, and leaves on a click only', async () => {
+    setBranding({ loaded: true, defaultLoginMode: 'oidc', oidcButtonLabel })
+    render(<LoginForm />)
+    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument()
+    expect(startOidc).not.toHaveBeenCalled()
+
+    fireEvent.click(oidcButton()!)
+    await waitFor(() => expect(startOidc).toHaveBeenCalledExactlyOnceWith('login', null))
+  })
+
+  it('remembers the page the visitor came for', async () => {
+    window.history.replaceState(null, '', '/login?from=/projects/7')
+    setBranding({ loaded: true, oidcButtonLabel })
+    render(<LoginForm />)
+    fireEvent.click(oidcButton()!)
+    await waitFor(() => expect(startOidc).toHaveBeenCalledExactlyOnceWith('login', '/projects/7'))
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('keeps the other methods within reach, with the button on each', () => {
+    setBranding({ loaded: true, defaultLoginMode: 'oidc', oidcButtonLabel })
+    render(<LoginForm />)
+    fireEvent.click(screen.getByRole('button', { name: /sign in with magic code instead/i }))
+    expect(screen.getByRole('button', { name: /send magic code/i })).toBeInTheDocument()
+    expect(oidcButton()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /sign in with password instead/i }))
+    expect(screen.getByLabelText(/password/i)).toBeInTheDocument()
+    expect(oidcButton()).toBeInTheDocument()
+  })
+
+  it('goes straight to password from the button', () => {
+    setBranding({ loaded: true, defaultLoginMode: 'oidc', oidcButtonLabel })
+    render(<LoginForm />)
+    fireEvent.click(screen.getByRole('button', { name: /sign in with password instead/i }))
+    expect(screen.getByLabelText(/password/i)).toBeInTheDocument()
+  })
+
+  it('switches to the button when branding arrives late, and back to magic code without it', () => {
+    setBranding({ loaded: false })
+    render(<LoginForm />)
+    setBranding({ loaded: true, defaultLoginMode: 'oidc', oidcButtonLabel })
+    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument()
+    setBranding({ loaded: true, defaultLoginMode: 'oidc' })
+    expect(screen.getByRole('button', { name: /send magic code/i })).toBeInTheDocument()
+  })
+
+  it('says why the provider could not be opened', async () => {
+    startOidc.mockRejectedValue(new Error('down'))
+    setBranding({ loaded: true, oidcButtonLabel })
+    render(<LoginForm />)
+    fireEvent.click(oidcButton()!)
+    expect(await screen.findByText(/something went wrong/i)).toBeInTheDocument()
+    expect(oidcButton()).toBeEnabled()
   })
 })
 

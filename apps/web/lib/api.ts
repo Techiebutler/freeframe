@@ -3,7 +3,7 @@ import { API_URL, usesRefreshCookie, webClientHeaders } from './auth-transport'
 import { subjectOf } from './upload-owner'
 
 // Serialize the requests that can set the refresh cookie with refresh/logout.
-const COOKIE_ISSUERS = new Set(['/auth/login', '/auth/verify-magic-code', '/auth/accept-invite',
+const COOKIE_ISSUERS = new Set(['/auth/login', '/auth/oidc/login', '/auth/verify-magic-code', '/auth/accept-invite',
   '/auth/change-password', '/setup/create-superadmin'])
 
 export class ApiError extends Error {

@@ -4,7 +4,7 @@ import { withBasePath } from './lib/base-path'
 import { INTERNAL_API_URL } from './lib/server-api'
 import { HOST_REFRESH_COOKIE, LEGACY_REFRESH_COOKIE } from './lib/auth-transport'
 
-const PUBLIC_ROUTES = ['/login', '/setup']
+const PUBLIC_ROUTES = ['/login', '/login/oidc', '/setup']
 // `/s/` holds short share links (app/s/[code]), which redirect to a public
 // share page — visitors following one are anonymous by design.
 const PUBLIC_PREFIXES = ['/invite/', '/share/', '/s/']
