@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A video's poster follows the version that is current.** When a new version finished while an older one was on screen, or **Set as current** changed the current version, the new version could show the previous version's thumbnail until the first click or key press. (#742)
+
 ## [1.25.0] - 2026-12-26
 
 Comments and exported markers land on the frame that was on screen, videos show their thumbnail before playback, share links preview with a thumbnail or logo and their title, and Flatten Folders lists what is in the folders, with fixes for the review page and the version menu.
