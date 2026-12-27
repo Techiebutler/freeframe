@@ -7,10 +7,13 @@ import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ProfileAvatarEditor } from '@/components/settings/profile-avatar-editor'
+import { OidcConnection } from '@/components/settings/oidc-connection'
+import { useBranding } from '@/components/shared/branding-provider'
 import { setTokens } from '@/lib/auth'
 
 export default function ProfilePage() {
   const { user, fetchUser } = useAuthStore()
+  const { oidcButtonLabel } = useBranding()
 
   const [name, setName] = React.useState(user?.name ?? '')
   const [isSavingProfile, setIsSavingProfile] = React.useState(false)
@@ -216,6 +219,8 @@ export default function ProfilePage() {
           </Button>
         </form>
       </section>
+
+      {oidcButtonLabel && <OidcConnection buttonLabel={oidcButtonLabel} />}
     </div>
   )
 }

@@ -55,6 +55,7 @@ export interface User {
   status: UserStatus;
   is_superadmin: boolean;
   email_verified: boolean;
+  oidc_connected?: boolean;
   invite_token?: string | null;
   preferences: Record<string, unknown>;
   created_at: string;

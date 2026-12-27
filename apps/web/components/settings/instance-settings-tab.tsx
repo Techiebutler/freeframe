@@ -15,6 +15,7 @@ import type { InstanceSettings } from "@/types";
 const LOGIN_MODE_LABELS: Record<LoginMode, string> = {
   magic_code: "Magic code",
   password: "Email & password",
+  oidc: "Single sign-on",
 };
 
 type PartSizeMode = "auto" | "fixed";
@@ -76,6 +77,7 @@ export function InstanceSettingsTab() {
   const {
     defaultLoginMode,
     setDefaultLoginMode,
+    oidcButtonLabel,
     loaded: brandingLoaded,
     fetchBranding,
   } = useBrandingStore();
@@ -86,6 +88,9 @@ export function InstanceSettingsTab() {
   const limitInFlight = React.useRef(false);
   const [limitError, setLimitError] = React.useState("");
   const [limitSaved, flashLimitSaved] = useSavedFlash();
+
+  const loginModes = (Object.keys(LOGIN_MODE_LABELS) as LoginMode[])
+    .filter((mode) => mode !== "oidc" || oidcButtonLabel);
 
   // The mode being saved. The select shows it while the PUT is in flight, since
   // the store only changes once the save succeeds and would otherwise snap the
@@ -760,7 +765,7 @@ export function InstanceSettingsTab() {
               disabled={!brandingLoaded || pendingMode !== null}
               className="w-full appearance-none cursor-pointer rounded-md border border-border bg-bg-secondary py-1.5 pl-3 pr-8 text-sm text-text-primary transition-colors hover:border-border-focus focus:outline-none focus:border-border-focus focus:ring-1 focus:ring-border-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {(Object.keys(LOGIN_MODE_LABELS) as LoginMode[]).map((mode) => (
+              {loginModes.map((mode) => (
                 <option key={mode} value={mode}>
                   {LOGIN_MODE_LABELS[mode]}
                 </option>
@@ -772,7 +777,8 @@ export function InstanceSettingsTab() {
             <p className="text-xs text-status-error">{modeError}</p>
           ) : (
             <p className="text-xs text-text-tertiary">
-              What the sign-in page shows first. People can still switch to the other method.
+              What the sign-in page shows first. People can still switch to{" "}
+              {oidcButtonLabel ? "the other methods" : "the other method"}.
             </p>
           )}
         </div>

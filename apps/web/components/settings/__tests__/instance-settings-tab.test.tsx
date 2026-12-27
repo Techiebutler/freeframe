@@ -64,7 +64,7 @@ describe('InstanceSettingsTab', () => {
     put.mockReset()
     put.mockResolvedValue({})
     h.data = h.DEFAULT
-    useBrandingStore.setState({ loaded: true, defaultLoginMode: 'magic_code' })
+    useBrandingStore.setState({ loaded: true, defaultLoginMode: 'magic_code', oidcButtonLabel: null })
   })
 
   it('has no Save button: each setting saves on its own', () => {
@@ -107,6 +107,17 @@ describe('InstanceSettingsTab', () => {
       expect(modeSelect()).not.toBeDisabled()
       expect(useBrandingStore.getState().defaultLoginMode).toBe('magic_code')
       expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+    })
+
+    it('offers single sign-on only while it is set up', async () => {
+      const { unmount } = render(<InstanceSettingsTab />)
+      expect(Array.from(modeSelect().options, (o) => o.value)).toEqual(['magic_code', 'password'])
+      unmount()
+
+      useBrandingStore.setState({ oidcButtonLabel: 'Sign in with Example' })
+      render(<InstanceSettingsTab />)
+      fireEvent.change(modeSelect(), { target: { value: 'oidc' } })
+      await waitFor(() => expect(put).toHaveBeenCalledWith('/instance/branding', { default_login_mode: 'oidc' }))
     })
 
     it('is disabled until branding has loaded', () => {
