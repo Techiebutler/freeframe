@@ -713,6 +713,37 @@ AWS_MAIL_REGION=us-east-1
 
 ---
 
+## Single Sign-On (OpenID Connect)
+
+Optional. People can sign in with a login they already have at an OpenID Connect provider your organization runs, such as Nextcloud, Keycloak or Authentik. Magic codes and passwords keep working next to it.
+
+1. At the provider, register a client for the authorization code flow with the redirect URI `https://your-domain.com/login/oidc` (your `FRONTEND_URL` plus `/login/oidc`). FreeFrame always uses PKCE, so a public client without a secret works too. It asks for the `openid` scope only.
+2. Configure it in `.env.prod`, then recreate the API with `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d api` (with the same `-f` files you start FreeFrame with):
+
+   ```
+   OIDC_ISSUER=https://id.your-domain.com
+   OIDC_CLIENT_ID=freeframe
+   # Leave empty for a public client.
+   OIDC_CLIENT_SECRET=
+   OIDC_BUTTON_LABEL=Sign in with Example
+   ```
+
+   `OIDC_ISSUER` has to be exactly the `issuer` in the provider's `/.well-known/openid-configuration`, trailing slash included. The API container must reach the provider under that address. Use `https://`: the keys that prove a sign-in are fetched from there.
+3. Everyone signs in once the way they did before and clicks **Connect** under **Settings → Profile → Single sign-on**. From then on the button on the sign-in page signs them in.
+
+What it does and does not do:
+
+- **Accounts are never created or matched by email address.** Only a login that its owner connected opens an account, and each login opens one account at most. Invites are still accepted on the invite screen.
+- **Log out ends the FreeFrame session only.** The provider keeps its own, so on a shared computer sign out there too. **Connect** asks the provider for a fresh sign-in (`prompt=login`), so that it does not pick up whoever is still signed in there; a provider that ignores this connects that person's login.
+- **A connection outlives a password change.** If someone else may have had access to an account, also check **Single sign-on** in its profile, and disconnect a login that is not yours.
+- **It is not offboarding.** Removing someone at the provider does not end their FreeFrame session or stop a magic code or password. Deactivate the account in FreeFrame.
+- **The button can come first.** Under **Settings → Instance → Instance settings**, *Default sign-in method* gains *Single sign-on*. The sign-in page then opens on the button, and never leaves for the provider by itself. Without the configuration it falls back to magic code.
+- **Changing `OIDC_ISSUER` means connecting again,** because a login counts only at the provider it was connected at.
+
+If the button reports that the provider is not answering, the API log names the reason (`docker compose logs api`, lines starting with `OIDC:`).
+
+---
+
 ## Configuration Reference
 
 All environment variables are documented in [`.env.example`](../.env.example). Key settings:
@@ -728,6 +759,9 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `S3_STORAGE_CLASS` | Storage class for media (uploaded originals, every transcoder output and watermarked renders), set by the server when each object is created. Avatars, logos and posters keep the bucket default. MinIO and Silo accept only `STANDARD` and `REDUCED_REDUNDANCY`; Garage ignores it; `GLACIER` and `DEEP_ARCHIVE` are refused at startup | (empty = bucket default) |
 | `CORS_ALLOW_ORIGINS` | Extra browser origins, comma-separated, allowed by the API and (non-AWS) the bucket. Avoid `*` with credentialed requests. | (empty) |
 | `JWT_SECRET` | Auth token signing key | (required, generate with `openssl rand -hex 64`) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | OpenID Connect provider for [single sign-on](#single-sign-on-openid-connect). Off until both are set | *(empty)* |
+| `OIDC_CLIENT_SECRET` | Secret of the client at that provider. Empty for a public client | *(empty)* |
+| `OIDC_BUTTON_LABEL` | Text of the button on the sign-in page. Keep it short, it stays on one line | `Sign in with single sign-on` |
 | `FRONTEND_URL` | Your FreeFrame URL (with https://) | (required) |
 | `DOMAIN` | Your domain; required with `docker-compose.https.yml`, which requests the certificate | (optional) |
 | `ACME_EMAIL` | Email for Let's Encrypt notifications; required with `docker-compose.https.yml` | (optional) |

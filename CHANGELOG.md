@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+- **This release adds one migration,** run by the API at start as usual: two empty columns on `users` for single sign-on (#748). It changes no other data. Going back needs the database put back first: restore the backup you took before upgrading, or migrate down to `b6f1d8a3c5e7` as described under **Rolling back to an earlier release** in the deployment guide. The downgrade forgets which logins were connected, and a default sign-in method of *Single sign-on* becomes *Magic code*.
+
+### Added
+- **Sign in with your own OpenID Connect provider.** Set `OIDC_ISSUER` and `OIDC_CLIENT_ID` (and `OIDC_CLIENT_SECRET` if the client has one), and the sign-in page shows a button for the login your organization already runs, such as Nextcloud, Keycloak or Authentik. Everyone connects their existing account once under **Settings → Profile → Single sign-on**; accounts are never created or matched by email address. Magic codes and passwords keep working, and an admin can make single sign-on the **Default sign-in method**, which decides what the sign-in page shows first. Without the settings nothing changes. See **Single Sign-On** in the deployment guide. (#748 by @Lennart-Pingpong)
+
 ### Changed
 - **The automatic thumbnail comes from the middle of a video.** It was chosen from the first hundred frames, about four seconds, so a video that opens on black, a slate, bars or a countdown had that as its thumbnail, its poster and its link preview. It is now the most typical frame of a short stretch in the middle. When that is black or white, the transcode looks elsewhere in the video, and uses the start only when there is nothing better. A thumbnail someone chose is never touched, and videos already processed keep the one they have. (#756 by @samleinen)
 
