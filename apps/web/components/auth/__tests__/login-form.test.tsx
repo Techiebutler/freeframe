@@ -23,6 +23,7 @@ vi.mock('@/lib/oidc', () => ({ startOidc: (...args: unknown[]) => startOidc(...a
 import { LoginForm } from '../login-form'
 import { useAuthStore } from '@/stores/auth-store'
 import { useBrandingStore, type LoginMode } from '@/stores/branding-store'
+import { makeInstanceBranding } from '@/test/branding-fixtures'
 
 // The form reads branding through the real useBranding, with no provider
 // mounted, so the store is what decides the sign-in method.
@@ -271,6 +272,14 @@ describe('OidcButton icon', () => {
     render(<LoginForm />)
     expect(icon()).toBeNull()
     setBranding({ loaded: true, oidcButtonLabel, oidcButtonIconUrl: 'https://id.example.com/icon.svg' })
+    expect(icon()).toHaveAttribute('src', 'https://id.example.com/icon.svg')
+  })
+
+  it('takes the picture from the API', () => {
+    render(<LoginForm />)
+    act(() => useBrandingStore.getState().syncBranding(makeInstanceBranding({
+      oidc_button_label: oidcButtonLabel, oidc_button_icon_url: 'https://id.example.com/icon.svg',
+    })))
     expect(icon()).toHaveAttribute('src', 'https://id.example.com/icon.svg')
   })
 
