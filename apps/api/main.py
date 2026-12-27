@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from .config import settings
-from .routers import auth, users, projects, upload, events, assets, me, comments, approvals, share, share_verdicts, metadata, branding, instance_branding, notifications, admin, setup, folders, hls_proxy, instance_settings, thumbnails
+from .routers import auth, oidc, users, projects, upload, events, assets, me, comments, approvals, share, share_verdicts, metadata, branding, instance_branding, notifications, admin, setup, folders, hls_proxy, instance_settings, thumbnails
 from .services.event_service import allow_streams, end_streams
 from .services.s3_service import run_startup_bucket_setup
 from .services.email_service import mail_is_configured
@@ -145,17 +145,24 @@ def _names_a_password(loc) -> bool:
     return any(isinstance(part, str) and "password" in part.lower() for part in loc)
 
 
+def _is_credential_body(loc, route_path: str) -> bool:
+    if route_path.startswith("/auth/oidc/"):
+        return True  # every field is one: the code, the state and the ticket
+    return loc == ("body",) and route_path in _PASSWORD_BODY_ROUTES
+
+
 def _without_password_input(request: Request, errors: list) -> list:
     """FastAPI's 422 detail echoes each failing value as `input`. Drop it (and
     `ctx`, which can repeat it) for errors about a password field, and for a
-    non-object body on a password route, so a password is never sent back in
-    an error. Every other error is passed through untouched."""
+    non-object body on a password route, and for everything on the OpenID Connect
+    routes, so a credential is never sent back in an error. Every other error is
+    passed through untouched."""
     route = request.scope.get("route")
-    route_path = getattr(route, "path", None)
+    route_path = getattr(route, "path", "")
     cleaned = []
     for error in errors:
         loc = tuple(error.get("loc", ()))
-        if _names_a_password(loc) or (loc == ("body",) and route_path in _PASSWORD_BODY_ROUTES):
+        if _names_a_password(loc) or _is_credential_body(loc, route_path):
             error = {k: v for k, v in error.items() if k not in ("input", "ctx")}
         cleaned.append(error)
     return cleaned
@@ -215,6 +222,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(oidc.router)
 app.include_router(users.router)
 app.include_router(projects.router)
 app.include_router(upload.router)

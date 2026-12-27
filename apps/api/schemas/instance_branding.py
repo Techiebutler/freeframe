@@ -7,7 +7,7 @@ from pydantic import BaseModel, field_validator
 # \Z (not $) so a trailing newline can't sneak past and overflow the String(7) column.
 HEX_COLOR_RE = r'^#[0-9A-Fa-f]{6}\Z'
 
-LoginMode = Literal["magic_code", "password"]
+LoginMode = Literal["magic_code", "password", "oidc"]
 
 
 def _validate_hex_color(v: Optional[str]) -> Optional[str]:
@@ -75,6 +75,8 @@ class InstanceBrandingResponse(BaseModel):
     primary_color: Optional[str] = None
     powered_by_freeframe: bool
     default_login_mode: LoginMode = "magic_code"
+    # The sign-in button's text; null while single sign-on is not set up.
+    oidc_button_label: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
