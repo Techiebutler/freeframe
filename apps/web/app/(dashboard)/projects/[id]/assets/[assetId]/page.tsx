@@ -26,6 +26,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useComments } from '@/hooks/use-comments'
 import { useSSE } from '@/hooks/use-sse'
 import { api } from '@/lib/api'
+import { isInDialogOrMenu } from '@/lib/key-target'
 import { projectFolderHref } from '@/lib/project-links'
 import { effectiveProjectRole } from '@/lib/project-role'
 import { useUploadStore, visibleFiles } from '@/stores/upload-store'
@@ -230,7 +231,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const refetchIfThisAsset = (eventAssetId: string) => {
     if (eventAssetId === asset?.id) refetchVersions()
   }
-  useSSE(asset?.project_id, {
+  const { isConnected } = useSSE(asset?.project_id, {
     onTranscodeProgress: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeComplete: (d) => refetchIfThisAsset(d.asset_id),
     onTranscodeFailed: (d) => refetchIfThisAsset(d.asset_id),
@@ -239,6 +240,13 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       if (d.asset_id === asset?.id) void globalMutate(verdictsKey(d.asset_id, d.version_id))
     },
   })
+
+  // Events sent while the stream was down are not sent again, so a transcode that
+  // finished in between is only found by asking. The first connect asks too, for
+  // what happened between loading the page and listening.
+  useEffect(() => {
+    if (isConnected) refetchVersions()
+  }, [isConnected, refetchVersions])
 
   // Transcode events are not the only thing that changes this list. Discarding
   // an upload deletes its version and produces no event at all, so the switcher
@@ -328,7 +336,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       // An open menu or dialog uses the arrows itself (the version switcher's
       // ⋯ opens and closes on Right and Left); leaving the asset under it
       // took the menu, and the keyboard focus, with it.
-      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return
+      if (isInDialogOrMenu(e.target)) return
       if (e.key === 'ArrowLeft' && prevAsset) {
         e.preventDefault()
         navigateAsset(prevAsset.id)

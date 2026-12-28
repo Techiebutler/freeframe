@@ -90,6 +90,9 @@ export function useVideoPlayer(
   // -Infinity until the first frame, so a clock that has never run never looks
   // alive, whatever the page's clock reads.
   const lastFrameRef = useRef(Number.NEGATIVE_INFINITY)
+  // Media time of the frame last put on screen while playing, for `pause` to
+  // settle on. Cleared by a seek, which a pause must not undo.
+  const presentedRef = useRef<number | null>(null)
   const [qualityLevels, setQualityLevels] = useState<QualityLevel[]>([])
   const [currentQuality, setCurrentQuality] = useState(-1) // -1 = no active rung reported
   const [selectedQuality, setSelectedQuality] = useState(-1) // -1 = auto
@@ -144,6 +147,7 @@ export function useVideoPlayer(
       const onFrame = (_now: number, meta: { mediaTime: number }) => {
         if (stopped) return
         lastFrameRef.current = performance.now()
+        if (!video.seeking) presentedRef.current = meta.mediaTime
         setCurrentTime(meta.mediaTime)
         handle = video.requestVideoFrameCallback!(onFrame)
       }
@@ -177,6 +181,7 @@ export function useVideoPlayer(
     // Allow seek even if duration isn't fully resolved yet (NaN/0)
     if (dur && Number.isFinite(dur)) {
       const clamped = Math.max(0, Math.min(seekTarget.time, dur))
+      presentedRef.current = null
       video.currentTime = clamped
       setCurrentTime(clamped)
       if (seekTarget.pause) {
@@ -268,6 +273,17 @@ export function useVideoPlayer(
     // is throttled and can drop this last value.
     const onPause = () => {
       setIsPlaying(false)
+      // The clock can stop a little behind the picture, in the frame before the
+      // one on screen, and a comment written now would name that one. Settle just
+      // inside the frame that is showing.
+      const presented = presentedRef.current
+      presentedRef.current = null
+      if (
+        !detached && presented !== null && !video.seeking && !video.ended &&
+        Math.abs(video.currentTime - presented) < 0.25
+      ) {
+        video.currentTime = presented + 0.001
+      }
       setCurrentTime(video.currentTime)
       if (!detached) setPlayheadTime(video.currentTime)
     }
@@ -426,6 +442,7 @@ export function useVideoPlayer(
     const video = videoRef.current
     if (!video) return
     const clamped = Math.max(0, Math.min(time, video.duration || 0))
+    presentedRef.current = null
     video.currentTime = clamped
     setCurrentTime(clamped)
     if (!detached) setPlayheadTime(clamped)

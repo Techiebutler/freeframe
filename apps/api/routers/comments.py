@@ -49,6 +49,8 @@ from ..schemas.comment import (
     GuestCommentCreate,
     ReactionCreate,
     ReactionResponse,
+    usable_drawing,
+    usable_timecode,
 )
 from ..services import s3_service
 from ..services import comment_export
@@ -460,7 +462,12 @@ def _build_comment_responses_batched(
             if guest else None
         )
         ann = annotations.get(comment.id)
-        resp.annotation = AnnotationResponse.model_validate(ann) if ann else None
+        # A drawing stored before its depth was checked would fail the whole
+        # listing, so it reads as no drawing.
+        resp.annotation = (
+            AnnotationResponse.model_validate(ann)
+            if ann and usable_drawing(ann.drawing_data) else None
+        )
         resp.attachments = [
             _build_attachment_response(a) for a in attachments_map.get(comment.id, [])
         ]
@@ -1126,8 +1133,8 @@ def export_comments(
             author_name=(author.name or author.email) if author else "Unknown",
             author_email=author.email if author else "",
             body=c.body,
-            timecode_start=c.timecode_start,
-            timecode_end=c.timecode_end,
+            timecode_start=usable_timecode(c.timecode_start),
+            timecode_end=usable_timecode(c.timecode_end),
             resolved=bool(c.resolved),
             created_at=c.created_at,
             version_number=version.version_number,

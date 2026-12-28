@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -50,6 +51,14 @@ def snap_fps(fps: float) -> Optional[FpsSpec]:
 
 def seconds_to_frames(seconds: float, spec: FpsSpec) -> int:
     return round(seconds * spec.fps)
+
+
+def frame_at(seconds: float, spec: FpsSpec) -> int:
+    """The frame on screen at `seconds`. Not the nearest one: a player paused in
+    the second half of a frame still shows that frame, and rounding would put
+    the marker on the next. The tolerance covers a frame's own start time
+    landing a hair low in floating point."""
+    return math.floor(seconds * spec.fps + 1e-3)
 
 
 def frames_to_tc(frames: int, spec: FpsSpec) -> str:
@@ -117,10 +126,14 @@ class Marker:
 
 
 def _descendants(parent_id: str, children_by_parent: dict) -> list[CommentRow]:
+    """Every reply below `parent_id`, each followed by its own. A loop, not
+    recursion: nothing limits how deep a stored chain of replies goes."""
     out: list[CommentRow] = []
-    for child in children_by_parent.get(parent_id, []):
-        out.append(child)
-        out.extend(_descendants(child.id, children_by_parent))
+    pending = children_by_parent.get(parent_id, [])[::-1]
+    while pending:
+        row = pending.pop()
+        out.append(row)
+        pending.extend(reversed(children_by_parent.get(row.id, [])))
     return out
 
 
@@ -140,7 +153,7 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             continue
         if not include_resolved and r.resolved:
             continue
-        frames = seconds_to_frames(r.timecode_start, spec)
+        frames = frame_at(r.timecode_start, spec)
         by_frame.setdefault(frames, []).append((r, _descendants(r.id, children_by_parent)))
 
     markers: list[Marker] = []
@@ -150,7 +163,7 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             texts.append(f"{top.author_name}: {top.body}")
             notes.extend(f"— {r.author_name}: {r.body}" for r in replies)
             if top.timecode_end is not None and top.timecode_end > top.timecode_start:
-                durations.append(max(1, seconds_to_frames(top.timecode_end, spec) - frames))
+                durations.append(max(1, frame_at(top.timecode_end, spec) - frames))
             else:
                 durations.append(1)
             resolved_flags.append(top.resolved)
@@ -179,7 +192,7 @@ def to_csv(rows: list[CommentRow], spec: Optional[FpsSpec]) -> str:
     for r in sorted(rows, key=lambda r: r.created_at):
         smpte = ""
         if spec is not None and r.timecode_start is not None:
-            smpte = frames_to_tc(seconds_to_frames(r.timecode_start, spec), spec)
+            smpte = frames_to_tc(frame_at(r.timecode_start, spec), spec)
         w.writerow([
             r.id, r.parent_id or "", r.version_number, smpte,
             "" if r.timecode_start is None else r.timecode_start,
@@ -221,6 +234,15 @@ def to_edl(markers: list[Marker], spec: FpsSpec, start_tc_frames: int, title: st
     return "\n".join(lines) + "\n"
 
 
+# What XML 1.0 cannot hold, not even escaped. ElementTree writes these as they
+# are, and no program then reads the file.
+_NOT_XML = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml_text(root: ET.Element) -> str:
+    return _NOT_XML.sub("", ET.tostring(root, encoding="unicode"))
+
+
 def _rational(frames: int, spec: FpsSpec) -> str:
     """Frame count -> FCPXML rational seconds, always a multiple of frameDuration."""
     return f"{frames * spec.frame_dur_num}/{spec.frame_dur_den}s"
@@ -259,7 +281,7 @@ def to_fcpxml(
         if m.resolved:
             attrs["completed"] = "1"
         ET.SubElement(gap, "marker", attrs)
-    body = ET.tostring(root, encoding="unicode")
+    body = _xml_text(root)
     return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + body + "\n"
 
 
@@ -294,4 +316,4 @@ def to_premiere_xml(markers: list[Marker], spec: FpsSpec, asset_name: str, total
         ET.SubElement(marker, "comment").text = comment_text
         ET.SubElement(marker, "in").text = str(m.frames)
         ET.SubElement(marker, "out").text = str(-1 if m.duration_frames <= 1 else m.frames + m.duration_frames)
-    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="unicode") + "\n"
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + _xml_text(root) + "\n"

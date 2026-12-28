@@ -72,6 +72,7 @@ vi.mock('@/hooks/use-comments', () => ({
 vi.mock('@/hooks/use-sse', () => ({
   useSSE: (_projectId: unknown, options: typeof sse.options) => {
     sse.options = options
+    return { isConnected: false }
   },
 }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))

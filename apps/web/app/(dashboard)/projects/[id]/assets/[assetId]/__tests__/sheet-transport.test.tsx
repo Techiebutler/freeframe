@@ -55,7 +55,7 @@ vi.mock('@/hooks/use-comments', () => ({
     refetch: vi.fn(),
   }),
 }))
-vi.mock('@/hooks/use-sse', () => ({ useSSE: () => undefined }))
+vi.mock('@/hooks/use-sse', () => ({ useSSE: () => ({ isConnected: false }) }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))
 // A portrait phone: not `md`, not landscape, so the comments are a sheet.
 vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: () => false }))

@@ -22,7 +22,11 @@ interface ConfirmDialogProps {
   /** Extra content between the description and the buttons, such as a confirmation field. */
   children?: React.ReactNode
   onConfirm: () => void | Promise<void>
-  /** Where the keyboard focus goes on close; by default, what had it when the dialog opened. */
+  /**
+   * Where the keyboard focus goes on close: call `preventDefault()` and focus
+   * it here. Without this it falls to <body>. Radix returns it only to a
+   * Dialog.Trigger, and this dialog has none.
+   */
   onCloseAutoFocus?: (event: Event) => void
 }
 

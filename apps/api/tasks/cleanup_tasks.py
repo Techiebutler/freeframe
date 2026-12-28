@@ -139,21 +139,27 @@ def run_deferred(counts: PurgeCounts) -> None:
 
 def _purge_comment(db, comment_id, counts: PurgeCounts) -> None:
     """Hard-delete a comment and its whole subtree (replies, annotations, attachments (+S3),
-    reactions, mentions, comment-scoped notifications). Mutates db; does NOT commit."""
-    c = db.query(Comment).filter(Comment.id == comment_id).first()
-    if c is None:
-        return  # already removed by an overlapping root/recursion
-    for reply in db.query(Comment).filter(Comment.parent_id == comment_id).all():
-        _purge_comment(db, reply.id, counts)
-    for att in db.query(CommentAttachment).filter(CommentAttachment.comment_id == comment_id).all():
-        _reclaim(counts, "object", att.s3_key)
-    db.query(CommentAttachment).filter(CommentAttachment.comment_id == comment_id).delete(synchronize_session=False)
-    db.query(Annotation).filter(Annotation.comment_id == comment_id).delete(synchronize_session=False)
-    db.query(CommentReaction).filter(CommentReaction.comment_id == comment_id).delete(synchronize_session=False)
-    db.query(Mention).filter(Mention.comment_id == comment_id).delete(synchronize_session=False)
-    db.query(Notification).filter(Notification.comment_id == comment_id).delete(synchronize_session=False)
-    db.query(Comment).filter(Comment.id == comment_id).delete(synchronize_session=False)
-    counts.comments += 1
+    reactions, mentions, comment-scoped notifications). Mutates db; does NOT commit.
+
+    The subtree is walked level by level, not by recursion: nothing limits how deep
+    a chain of replies goes, and one past Python's recursion limit failed the purge
+    of everything else with it."""
+    level = [i for (i,) in db.query(Comment.id).filter(Comment.id == comment_id)]
+    subtree = {}  # a dict for its order: every comment after the one it answers
+    while level:
+        subtree.update(dict.fromkeys(level))
+        replies = db.query(Comment.id).filter(Comment.parent_id.in_(level))
+        level = [i for (i,) in replies if i not in subtree]
+    for cid in reversed(subtree):
+        for att in db.query(CommentAttachment).filter(CommentAttachment.comment_id == cid).all():
+            _reclaim(counts, "object", att.s3_key)
+        db.query(CommentAttachment).filter(CommentAttachment.comment_id == cid).delete(synchronize_session=False)
+        db.query(Annotation).filter(Annotation.comment_id == cid).delete(synchronize_session=False)
+        db.query(CommentReaction).filter(CommentReaction.comment_id == cid).delete(synchronize_session=False)
+        db.query(Mention).filter(Mention.comment_id == cid).delete(synchronize_session=False)
+        db.query(Notification).filter(Notification.comment_id == cid).delete(synchronize_session=False)
+        db.query(Comment).filter(Comment.id == cid).delete(synchronize_session=False)
+        counts.comments += 1
     db.flush()
 
 

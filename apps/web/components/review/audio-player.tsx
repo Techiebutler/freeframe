@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { cn, formatTime, formatTimecode, formatFrames } from '@/lib/utils'
 import { api } from '@/lib/api'
+import { isInDialogOrMenu } from '@/lib/key-target'
 import { useReviewStore, type TimeFormat } from '@/stores/review-store'
 import { useReview } from '@/components/review/review-provider'
 import { ProgressBar } from './progress-bar'
@@ -214,7 +215,7 @@ export function AudioPlayer({ asset, version, comments = [], className }: AudioP
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
       // Space picks an item in an open menu or dialog; it is not a play key there.
-      if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="menu"]')) return
+      if (isInDialogOrMenu(e.target)) return
       if (e.code === 'Space') {
         e.preventDefault()
         wavesurferRef.current?.playPause()

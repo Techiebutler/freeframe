@@ -445,7 +445,9 @@ def _build_share_validate_response(
     )
 
 
-@router.get("/share/{token}", response_model=ShareLinkValidateResponse, dependencies=[Depends(rate_limit("share_validate", 30, 60))])
+# Opening a link asks twice, once by the web server for the link preview's tags
+# and once by the page, so this allows 30 opens a minute from one address.
+@router.get("/share/{token}", response_model=ShareLinkValidateResponse, dependencies=[Depends(rate_limit("share_validate", 60, 60))])
 def validate_share_link_endpoint(
     token: str,
     log_open: bool = False,

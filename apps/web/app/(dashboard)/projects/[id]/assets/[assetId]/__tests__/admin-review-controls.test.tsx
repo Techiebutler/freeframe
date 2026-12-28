@@ -53,7 +53,7 @@ vi.mock('@/hooks/use-comments', () => ({
     refetch: vi.fn(),
   }),
 }))
-vi.mock('@/hooks/use-sse', () => ({ useSSE: () => undefined }))
+vi.mock('@/hooks/use-sse', () => ({ useSSE: () => ({ isConnected: false }) }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))
 vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: (query: string) => query === '(min-width: 768px)' && viewport.wide }))
 vi.mock('@/hooks/use-media-transport', () => ({

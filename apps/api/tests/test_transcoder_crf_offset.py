@@ -31,14 +31,17 @@ MAIN_DEFAULT_ENCODER_OPTIONS = [
     "-c:v:0", "libx264", "-preset", "fast",
     "-force_key_frames:v:0", "expr:gte(t,n_forced*2)",
     "-pix_fmt:v:0", "yuv420p", "-crf:v:0", "24",
+    "-bf:v:0", "0",  # frame-accurate comments: see _build_ffmpeg_cmd
     "-map", "[720p]",
     "-c:v:1", "libx264", "-preset", "fast",
     "-force_key_frames:v:1", "expr:gte(t,n_forced*2)",
     "-pix_fmt:v:1", "yuv420p", "-crf:v:1", "26",
+    "-bf:v:1", "0",  # frame-accurate comments: see _build_ffmpeg_cmd
     "-map", "[360p]",
     "-c:v:2", "libx264", "-preset", "fast",
     "-force_key_frames:v:2", "expr:gte(t,n_forced*2)",
     "-pix_fmt:v:2", "yuv420p", "-crf:v:2", "30",
+    "-bf:v:2", "0",  # frame-accurate comments: see _build_ffmpeg_cmd
 ]
 
 

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, literal, or_, select
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -30,6 +30,7 @@ from ..schemas.upload import (
     version_type_error,
 )
 from ..services.storage import choose_part_size, get_allow_non_media_uploads, upload_guard_error
+from ..services.folder_paths import live_subtree
 from ..services.restore_rules import RESTORABLE_STATUSES, version_comes_back
 from ..services.versions import UNVIEWABLE_STATUSES, current_version, end_current_version, next_version_number
 from ..services.s3_service import create_multipart_upload
@@ -253,6 +254,14 @@ def list_assets(
     project_id: uuid.UUID,
     include_failed: bool = Query(False, description="Include assets whose latest version failed processing"),
     folder_id: Optional[str] = Query(None, description="Filter by folder. 'root' for root level, UUID for specific folder."),
+    recursive: bool = Query(
+        False,
+        description=(
+            "Also list the assets in every folder below `folder_id`, as the Flatten Folders "
+            "view shows them. Folders in the trash, and everything below them, are left out. "
+            "With 'root' or no `folder_id`, the whole project."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -264,7 +273,11 @@ def list_assets(
         Asset.deleted_at.is_(None),
     )
 
-    if folder_id == "root":
+    if recursive:
+        top = None if folder_id in (None, "root") else uuid.UUID(folder_id)
+        below = Asset.folder_id.in_(live_subtree(project_id, top))
+        query = query.filter(below if top is not None else or_(Asset.folder_id.is_(None), below))
+    elif folder_id == "root":
         query = query.filter(Asset.folder_id.is_(None))
     elif folder_id is not None:
         query = query.filter(Asset.folder_id == uuid.UUID(folder_id))

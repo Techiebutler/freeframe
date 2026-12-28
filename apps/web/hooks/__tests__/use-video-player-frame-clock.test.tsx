@@ -87,6 +87,35 @@ afterEach(() => {
 })
 
 describe('useVideoPlayer: frame clock', () => {
+  it('settles on the frame that is showing when playback is paused (#720)', async () => {
+    const pending: FrameCb[] = []
+    stubFrameCallback(pending)
+    const { video, setTime } = mount()
+
+    await fire(video, 'play')
+    // 25 fps: frame 30 (1.2 s) is on screen, the clock still reads frame 29.
+    await act(async () => { pending.at(-1)!(0, { mediaTime: 1.2 }) })
+    setTime(1.195)
+    await fire(video, 'pause')
+
+    expect(Math.floor(video.currentTime * 25)).toBe(30)
+    expect(useReviewStore.getState().playheadTime).toBe(video.currentTime)
+  })
+
+  it('does not undo a seek made since the last frame', async () => {
+    const pending: FrameCb[] = []
+    stubFrameCallback(pending)
+    const { video } = mount()
+    Object.defineProperty(video, 'duration', { configurable: true, value: 60 })
+
+    await fire(video, 'play')
+    await act(async () => { pending.at(-1)!(0, { mediaTime: 1.2 }) })
+    await act(async () => { player.seek(1.3) })
+    await fire(video, 'pause')
+
+    expect(video.currentTime).toBe(1.3)
+  })
+
   it('follows every presented frame while playing (requestVideoFrameCallback)', async () => {
     const pending: FrameCb[] = []
     const cancel = stubFrameCallback(pending)

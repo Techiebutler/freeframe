@@ -28,8 +28,9 @@ const asset = {
   latest_version: { id: 'v1', version_number: 1, processing_status: 'ready' },
 }
 
-const { refetchVersions, viewState } = vi.hoisted(() => ({
+const { refetchVersions, sse, viewState } = vi.hoisted(() => ({
   refetchVersions: vi.fn(),
+  sse: { isConnected: false },
   viewState: { sortKey: 'custom', sortDirection: 'asc' } as Record<string, unknown>,
 }))
 
@@ -69,7 +70,7 @@ vi.mock('@/hooks/use-comments', () => ({
     refetch: vi.fn(),
   }),
 }))
-vi.mock('@/hooks/use-sse', () => ({ useSSE: () => undefined }))
+vi.mock('@/hooks/use-sse', () => ({ useSSE: () => ({ ...sse }) }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))
 vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: () => false }))
 vi.mock('@/hooks/use-media-transport', () => ({
@@ -135,14 +136,13 @@ const fulfilledParams = Object.assign(Promise.resolve(routeParams), {
   value: routeParams,
 })
 
-function renderPage() {
-  // The page tells the user through a toast when a version cannot be added.
-  return render(
-    <ToastProvider>
-      <ReviewPage params={fulfilledParams} />
-    </ToastProvider>,
-  )
-}
+// The page tells the user through a toast when a version cannot be added.
+const page = () => (
+  <ToastProvider>
+    <ReviewPage params={fulfilledParams} />
+  </ToastProvider>
+)
+const renderPage = () => render(page())
 
 /** What clicking New Version and picking a file does. */
 function pickNewVersion(container: HTMLElement, file: File) {
@@ -152,6 +152,7 @@ function pickNewVersion(container: HTMLElement, file: File) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  sse.isConnected = false
   testing.reset()
   window.localStorage.clear()
   useUploadStore.setState({ files: [], versionsRevision: 0, panelOpen: false })
@@ -330,5 +331,27 @@ describe('a new version waiting in the upload queue', () => {
       useUploadStore.setState((s) => ({ files: s.files.map((f) => ({ ...f, status: 'starting' as const })) }))
     })
     expect(screen.queryByText(QUEUED_LINE)).toBeNull()
+  })
+})
+
+// Events sent while the stream is down are lost, the one that says a transcode
+// finished included.
+describe('the version list and the event stream', () => {
+  it('refetches on every connect, and only then', () => {
+    const { rerender } = renderPage()
+    const setConnected = (isConnected: boolean) => {
+      sse.isConnected = isConnected
+      rerender(page())
+    }
+    expect(refetchVersions).not.toHaveBeenCalled()
+
+    setConnected(true)
+    expect(refetchVersions).toHaveBeenCalledTimes(1)
+    setConnected(true)
+    setConnected(false)
+    expect(refetchVersions).toHaveBeenCalledTimes(1)
+
+    setConnected(true)
+    expect(refetchVersions).toHaveBeenCalledTimes(2)
   })
 })

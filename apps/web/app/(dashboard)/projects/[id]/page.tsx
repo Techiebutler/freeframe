@@ -84,7 +84,7 @@ export default function ProjectDetailPage() {
   const [rightTab, setRightTab] = React.useState<"comments" | "fields">(
     "comments",
   );
-  const { rightPanelOpen } = useViewStore();
+  const { rightPanelOpen, flattenFolders } = useViewStore();
 
   const [currentFolderId, setCurrentFolderId] = React.useState<string | null>(
     searchParams.get("folder") || null,
@@ -209,9 +209,11 @@ export default function ProjectDetailPage() {
     );
   }, [currentFolderId, tree, projectId, setExtraCrumbs]);
 
-  const folderParam = currentFolderId
-    ? `folder_id=${currentFolderId}`
-    : "folder_id=root";
+  // Flatten Folders lists the assets of every folder below this one too, so a
+  // project kept in folders does not look empty with it on.
+  const folderParam =
+    (currentFolderId ? `folder_id=${currentFolderId}` : "folder_id=root") +
+    (flattenFolders ? "&recursive=true" : "");
   const {
     data: assets,
     isLoading: loadingAssets,
