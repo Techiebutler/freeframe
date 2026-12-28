@@ -30,4 +30,17 @@ describe('versionFps', () => {
     expect(versionFps({ files: [{ fps: NaN }, { fps: Infinity }, { fps: -25 }] })).toBeUndefined()
     expect(versionFps({ files: [{ fps: NaN }, { fps: 50 }] })).toBe(50)
   })
+
+  it('accepts 240 fps and ignores higher stored time bases', () => {
+    expect(versionFps({ files: [{ fps: 240 }] })).toBe(240)
+    expect(versionFps({ files: [{ fps: 240.01 }] })).toBeUndefined()
+    expect(versionFps({ files: [{ fps: 241 }] })).toBeUndefined()
+    expect(versionFps({ files: [{ fps: 1000 }] })).toBeUndefined()
+    expect(versionFps({ files: [{ fps: 90000 }] })).toBeUndefined()
+  })
+
+  it('skips an implausible frame rate and uses the next usable one', () => {
+    expect(versionFps({ files: [{ fps: 90000 }, { fps: 25 }] })).toBe(25)
+    expect(versionFps({ files: [{ fps: 1000 }, { fps: 30 }] })).toBe(30)
+  })
 })

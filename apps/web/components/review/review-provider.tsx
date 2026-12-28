@@ -217,7 +217,7 @@ export function ReviewProvider({
             created_by: "",
             created_at: v.created_at,
             deleted_at: null,
-            files: [],
+            files: v.fps ? [{ fps: v.fps }] : [],
           })) as AssetVersion[];
           setVersions(mapped);
           // Open on the version the link streamed first: the current one, which

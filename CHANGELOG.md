@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **The player and comment box timecode counts at the version's frame rate.** The timecode under the player and the one in the comment box always counted at 24 fps, whatever the clip's frame rate, so on a 25 fps or 29.97 fps clip the frame number was wrong. Both now use the frame rate recorded for the version, in the timecode and frames formats, and versions with no recorded frame rate keep counting at 24 fps. Fractional frame rates such as 29.97, 23.976 and 59.94 show non-drop-frame timecode counted on the rounded whole frame rate (30, 24 and 60), so the frame number is always a whole number. (#721)
+- **The player and comment box timecode counts at the version's frame rate.** The timecode under the player and the one in the comment box always counted at 24 fps, whatever the clip's frame rate, so on a 25 fps or 29.97 fps clip the frame number was wrong. Both now use the frame rate recorded for the version, in the timecode and frames formats, and versions with no recorded frame rate keep counting at 24 fps. Fractional frame rates such as 29.97, 23.976 and 59.94 show non-drop-frame timecode counted on the rounded whole frame rate (30, 24 and 60), so the frame number is always a whole number. A stored frame rate above 240, such as a time base of 1000 or 90000, is ignored and the timecode falls back to 24 fps. Share links now count at the version's frame rate as well. CSV exports still use drop-frame at 29.97 and 59.94, while the player uses non-drop-frame. (#721)
 
 ## [1.25.0] - 2026-12-26
 
