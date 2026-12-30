@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A drawing keeps its place when the picture changes size.** Resizing the window, rotating a phone or showing and hiding the comments column while drawing left the marks where they were on the screen while the picture moved under them, and the comment was saved with the marks in the wrong place. The marks now scale with the picture.
+
 ## [1.25.0] - 2026-12-26
 
 Comments and exported markers land on the frame that was on screen, videos show their thumbnail before playback, share links preview with a thumbnail or logo and their title, and Flatten Folders lists what is in the folders, with fixes for the review page and the version menu.
