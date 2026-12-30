@@ -455,7 +455,7 @@ export function AssetGrid({
                       'absolute top-2 left-2 z-10 h-5 w-5 rounded border flex items-center justify-center transition-all',
                       isFolderSelected
                         ? 'bg-accent border-accent text-accent-foreground opacity-100'
-                        : 'bg-black/40 border-white/30 text-transparent opacity-0 group-hover/folder:opacity-100',
+                        : 'bg-black/40 border-white/30 text-transparent [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/folder:opacity-100',
                     )}
                     onClick={(e) => handleFolderCheckbox(folder.id, e)}
                   >
@@ -464,6 +464,9 @@ export function AssetGrid({
                   <FolderCard
                     folder={folder}
                     onOpen={shareMode ? () => {} : onFolderOpen!}
+                    // One tap opens on touch, as for an asset. On the card, not
+                    // the wrapper: the rename dialog's clicks bubble to that.
+                    onSelect={() => { if (!shareMode && isCoarsePointer()) onFolderOpen?.(folder) }}
                     onRename={shareMode ? undefined : onFolderRename}
                     onDelete={shareMode ? undefined : onFolderDelete}
                     onShare={shareMode ? undefined : onFolderShare}

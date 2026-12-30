@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A folder in the project grid opens with one tap on a touchscreen.** It still needed a double tap, which opening an asset has not since v1.14. A mouse still selects and opens as before.
+
 ## [1.25.0] - 2026-12-26
 
 Comments and exported markers land on the frame that was on screen, videos show their thumbnail before playback, share links preview with a thumbnail or logo and their title, and Flatten Folders lists what is in the folders, with fixes for the review page and the version menu.
