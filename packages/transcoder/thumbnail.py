@@ -10,7 +10,9 @@ depends on which rung the player happened to be streaming.
 import json
 import logging
 import math
+import re
 import subprocess
+import time
 from pathlib import Path
 
 from .ffmpeg_transcoder import (
@@ -95,6 +97,95 @@ def frame_start(time_seconds: float, fps: float, duration: float) -> float:
         last = max(0, math.ceil(duration * fps - _FRAME_EPSILON) - 1)
         frame = min(frame, last)
     return frame / fps
+
+
+#: Where to take an automatic thumbnail, as parts of the video's length. The
+#: middle, and the rest only when that is blank.
+_PLACES = (0.5, 0.3, 0.7, 0.4, 0.6, 0.2, 0.85)
+#: How much of a picture has to be black, or white, for it to count as blank.
+#: Measured on real videos: openings on black, fades and a few stray lights are
+#: 99 % and up, night scenes with a practical light or two 80 to 90 %.
+_BLANK_PERCENT = 96
+#: Looking on from a blank middle, the first place with this little of either
+#: will do.
+_CLEAR_PERCENT = 70
+#: A better thumbnail is not worth holding up a conversion for longer than this.
+_LOOK_SECONDS = 60
+
+
+def blank_percent(picture: str | Path) -> int:
+    """How much of a picture is black, or how much is white, whichever is more."""
+    most = 0
+    for look in ("", "negate,"):
+        out = _run(
+            [
+                "ffmpeg", "-v", "error", "-i", str(picture),
+                "-vf", f"scale=320:-2,format=gray,{look}blackframe=amount=0:threshold=24,metadata=print:file=-",
+                "-f", "null", "-",
+            ],
+            timeout=_FRAME_TIMEOUT_SECONDS,
+            failure="The thumbnail could not be read",
+        )
+        found = re.search(r"blackframe\.pblack=(\d+)", out)
+        # Nothing reported: take the picture as it is.
+        most = max(most, int(found.group(1)) if found else 0)
+    return most
+
+
+def automatic_thumbnail(
+    input_url: str, out_path: str | Path, duration: float, vf: str, *, local: bool = False,
+) -> bool:
+    """Write a thumbnail from the middle of a video, or near it if that is blank.
+
+    The start of a video is often black, a slate, bars or a countdown. `vf` is
+    `_thumbnail_filter`'s, whose `thumbnail` picks the most typical frame; here
+    out of a short stretch, so a cut or a flash is not what is taken.
+
+    Returns whether there is a picture. False leaves nothing at `out_path` and
+    means: use the start. Never raises, as a thumbnail is no reason to fail a
+    conversion.
+    """
+    out = Path(out_path)
+    if not duration or duration <= 0:
+        return False
+    vf = vf.replace("thumbnail,", "thumbnail=24,", 1)
+    best, least = None, _BLANK_PERCENT
+    until = time.monotonic() + _LOOK_SECONDS
+    try:
+        for number, part in enumerate(_PLACES):
+            left = until - time.monotonic()
+            if left <= 0:
+                break
+            candidate = out.with_name(f"{out.stem}_place{number}.jpg")
+            try:
+                _run(
+                    [
+                        "ffmpeg", "-y", "-v", "error", "-ss", f"{duration * part:.3f}",
+                        *upload_input_args(local=local), "-i", input_url,
+                        "-map", f"0:{_PRIMARY_VIDEO_STREAM}",
+                        "-vf", vf, "-q:v", "2", "-frames:v", "1", str(candidate),
+                    ],
+                    timeout=left,
+                    failure="No frame there",
+                )
+                blank = blank_percent(candidate)
+            except ThumbnailError:
+                continue
+            if blank < least:
+                least, best = blank, candidate
+            # The middle only has to be a picture. Elsewhere, a clear one.
+            if best is not None and (number == 0 or least <= _CLEAR_PERCENT):
+                break
+        if best is None:
+            return False
+        best.replace(out)
+        return True
+    except Exception as e:  # noqa: BLE001 - see above
+        log.warning("No thumbnail from the middle: %s", redact_presigned_urls(str(e)))
+        return False
+    finally:
+        for leftover in out.parent.glob(f"{out.stem}_place*.jpg"):
+            leftover.unlink(missing_ok=True)
 
 
 def render_frame(

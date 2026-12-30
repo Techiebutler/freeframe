@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The automatic thumbnail comes from the middle of a video.** It was chosen from the first hundred frames, about four seconds, so a video that opens on black, a slate, bars or a countdown had that as its thumbnail, its poster and its link preview. It is now the most typical frame of a short stretch in the middle. When that is black or white, the transcode looks elsewhere in the video, and uses the start only when there is nothing better. A thumbnail someone chose is never touched, and videos already processed keep the one they have.
+
 ## [1.25.0] - 2026-12-26
 
 Comments and exported markers land on the frame that was on screen, videos show their thumbnail before playback, share links preview with a thumbnail or logo and their title, and Flatten Folders lists what is in the folders, with fixes for the review page and the version menu.
