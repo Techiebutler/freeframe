@@ -173,9 +173,12 @@ export function ShareLinkActivityPanel({ token }: ShareLinkActivityPanelProps) {
               const initial = displayName.charAt(0).toUpperCase()
               const colorClass = avatarColor(activity.actor_email)
               const rendition = activity.rendition ? RENDITION_LABELS[activity.rendition] : null
-              const actionLabel = rendition
-                ? `${ACTION_LABELS[activity.action]} (${rendition})`
-                : ACTION_LABELS[activity.action]
+              const actionLabel =
+                activity.action === 'viewed_asset' && activity.rendition === 'original'
+                  ? 'Offered Original'
+                  : rendition
+                    ? `${ACTION_LABELS[activity.action]} (${rendition})`
+                    : ACTION_LABELS[activity.action]
               const actionColor = actionLabelColor(activity.action)
 
               return (

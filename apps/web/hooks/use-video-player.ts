@@ -45,6 +45,8 @@ export interface VideoPlayerControls {
   requestOriginalProbe: () => void
   /** Convert a value read from the element into the ladder's canonical time. */
   toLadderTime: (time: number) => number
+  /** Convert a ladder time into the active source element's own clock. */
+  fromLadderTime: (time: number) => number
   setVolume: (volume: number) => void
   toggleMute: () => void
   toggleFullscreen: (containerEl: HTMLElement) => void
@@ -124,6 +126,9 @@ export function useVideoPlayer(
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  // The ladder's duration, read from the element. Kept in a ref so event
+  // handlers built before a state update still clamp against the right clock.
+  const durationRef = useRef(0)
   const [buffered, setBuffered] = useState(0)
   const [volume, setVolumeState] = useState(1)
   const [isMuted, setIsMuted] = useState(false)
@@ -202,11 +207,23 @@ export function useVideoPlayer(
   // in the ladder's time, so a value read from the element is converted on the
   // way in and converted back on the way out. `timeline_offset_seconds` is
   // `ladder_time - original_time`, measured once by the transcoder.
+  const clampLadderTime = useCallback((time: number): number => {
+    if (!Number.isFinite(time)) return 0
+    const ladderDuration = durationRef.current
+    const max = Number.isFinite(ladderDuration) && ladderDuration > 0
+      ? ladderDuration
+      : Number.POSITIVE_INFINITY
+    return Math.max(0, Math.min(time, max))
+  }, [])
+
   const sourceTime = useCallback((source: PlaybackSource, time: number): number => {
     if (source !== 'original') return time
     const offset = originalRef.current?.timeline_offset_seconds
-    return typeof offset === 'number' && Number.isFinite(offset) ? time + offset : time
-  }, [])
+    const mapped = typeof offset === 'number' && Number.isFinite(offset)
+      ? time + offset
+      : time
+    return clampLadderTime(mapped)
+  }, [clampLadderTime])
 
   const ladderTimeForSource = useCallback((source: PlaybackSource, time: number): number => {
     if (source !== 'original') return time
@@ -217,6 +234,11 @@ export function useVideoPlayer(
   const toLadderTime = useCallback(
     (time: number): number => sourceTime(activeSourceRef.current, time),
     [sourceTime],
+  )
+
+  const fromLadderTime = useCallback(
+    (time: number): number => ladderTimeForSource(activeSourceRef.current, time),
+    [ladderTimeForSource],
   )
 
   // Point the element at the other file without losing where the viewer was.
@@ -262,6 +284,9 @@ export function useVideoPlayer(
       if (activeSourceRef.current !== 'original') return
       const video = videoRef.current
       if (!video) return
+      // A paused player never moves: picking Original from the quality menu on
+      // a frame is a deliberate pause, not a stalled download.
+      if (video.paused && video.readyState >= 2) return
       if (sourceTime('original', video.currentTime) > stallBaselineRef.current + 0.5) return
       fallBackToHls()
     }, ORIGINAL_STALL_TIMEOUT_MS)
@@ -425,16 +450,16 @@ export function useVideoPlayer(
     if (!seekTarget) return
     const video = videoRef.current
     if (!video) return
-    // The comment's time is in the ladder's clock; seek the file's own clock.
+    // The comment's time is in the ladder's clock; clamp there against the
+    // ladder's duration, then seek the file's own clock. The original's own
+    // reported duration is not the ladder's timeline (a nonzero start makes
+    // them differ), so clamping against it would land on the wrong frame.
     const seekInSource = (time: number) => {
       const source = activeSourceRef.current
-      const target = ladderTimeForSource(source, time)
-      const d = video.duration
-      const clamped = d && Number.isFinite(d)
-        ? Math.max(0, Math.min(target, d))
-        : Math.max(0, target)
-      video.currentTime = clamped
-      setCurrentTime(sourceTime(source, clamped))
+      const ladderTarget = clampLadderTime(time)
+      const target = Math.max(0, ladderTimeForSource(source, ladderTarget))
+      video.currentTime = target
+      setCurrentTime(sourceTime(source, target))
     }
     const dur = video.duration
     // Allow seek even if duration isn't fully resolved yet (NaN/0)
@@ -462,7 +487,7 @@ export function useVideoPlayer(
       video.addEventListener('loadedmetadata', onLoaded)
       return () => video.removeEventListener('loadedmetadata', onLoaded)
     }
-  }, [seekTarget, detached, cancelPlayRetry, ladderTimeForSource, sourceTime])
+  }, [seekTarget, detached, cancelPlayRetry, ladderTimeForSource, sourceTime, clampLadderTime])
 
   // Fullscreen change listener.
   //
@@ -500,9 +525,14 @@ export function useVideoPlayer(
     // fallback clock starts when the original is attached. The baseline is
     // the ladder time the viewer is resuming at, not the element's zero.
     if (activeSource === 'original') {
-      armStallTimer(
-        resumeRef.current?.time ?? sourceTime('original', video.currentTime),
-      )
+      const wasPlaying = resumeRef.current
+        ? resumeRef.current.playing
+        : !video.paused
+      if (wasPlaying) {
+        armStallTimer(
+          resumeRef.current?.time ?? sourceTime('original', video.currentTime),
+        )
+      }
     }
 
     const onLoadedMetadata = () => {
@@ -512,18 +542,21 @@ export function useVideoPlayer(
       // The original's own container can report a different length (audio
       // past the picture, or a nonzero start), and copying that here would
       // move every marker on screen. The ladder is the canonical timeline.
-      if (source !== 'original') setDuration(video.duration)
+      if (source !== 'original') {
+        durationRef.current = video.duration
+        setDuration(video.duration)
+      }
       setIsLoading(false)
       // A quality switch resumes where the other file left off. A version
       // change never set this, so it still starts at the beginning.
       const resume = resumeRef.current
       if (resume) {
         resumeRef.current = null
-        // `resume.time` is ladder time; the file being opened has its own.
-        const sourceTarget = ladderTimeForSource(source, resume.time)
-        const target = Number.isFinite(video.duration) && video.duration > 0
-          ? Math.min(sourceTarget, video.duration)
-          : sourceTarget
+        // `resume.time` is ladder time; clamp it against the ladder's own
+        // duration first, then convert to the file being opened. Clamping
+        // against the original's duration would clip a nonzero-start master.
+        const ladderTarget = clampLadderTime(resume.time)
+        const target = Math.max(0, ladderTimeForSource(source, ladderTarget))
         if (target > 0) video.currentTime = target
         video.playbackRate = resume.rate
         if (resume.playing) {
@@ -556,7 +589,13 @@ export function useVideoPlayer(
       }
     }
 
-    const onPlay = () => { setIsPlaying(true); if (!detached) setActiveAnnotation(null) }
+    const onPlay = () => {
+      setIsPlaying(true)
+      if (!detached) setActiveAnnotation(null)
+      if (activeSourceRef.current === 'original' && stallTimerRef.current === null) {
+        armStallTimer(sourceTime('original', video.currentTime))
+      }
+    }
     // Settle the display AND the store on the paused position at once, within
     // a frame of the picture, so a comment written now is anchored there
     // rather than wherever a later update lands. The player's own store sync
@@ -717,7 +756,7 @@ export function useVideoPlayer(
   }, [
     src, activeSource, original?.url, setPlayheadTime, cancelPlayRetry,
     clearStallTimer, fallBackToHls, armStallTimer, restartStallTimer,
-    sourceTime, ladderTimeForSource, detached,
+    sourceTime, ladderTimeForSource, clampLadderTime, detached,
   ])
 
   // ─── Controls ───────────────────────────────────────────────────────────────
@@ -765,14 +804,16 @@ export function useVideoPlayer(
     const video = videoRef.current
     if (!video) return
     // The caller's time is in the ladder's clock, the same as a comment's.
+    // Clamp against the ladder's duration, not the original's own duration,
+    // then convert to the active file's clock.
     const source = activeSourceRef.current
-    const sourceTarget = ladderTimeForSource(source, time)
-    const clamped = Math.max(0, Math.min(sourceTarget, video.duration || 0))
-    video.currentTime = clamped
-    const canonical = sourceTime(source, clamped)
+    const ladderTarget = clampLadderTime(time)
+    const target = Math.max(0, ladderTimeForSource(source, ladderTarget))
+    video.currentTime = target
+    const canonical = sourceTime(source, target)
     setCurrentTime(canonical)
     if (!detached) setPlayheadTime(canonical)
-  }, [setPlayheadTime, detached, ladderTimeForSource, sourceTime])
+  }, [setPlayheadTime, detached, ladderTimeForSource, sourceTime, clampLadderTime])
 
   const setPlaybackRate = useCallback((rate: number) => {
     const video = videoRef.current
@@ -890,6 +931,7 @@ export function useVideoPlayer(
     setQuality,
     requestOriginalProbe,
     toLadderTime,
+    fromLadderTime,
     setVolume,
     toggleMute,
     toggleFullscreen,

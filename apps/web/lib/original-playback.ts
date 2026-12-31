@@ -55,8 +55,8 @@ export const ORIGINAL_HEADROOM = 1.5
 const DIRECT_PLAY_AUDIO_CODECS = new Set([
   'aac', 'mp3', 'opus',
   'pcm_s16le', 'pcm_s24le', 'pcm_s32le',
-  'pcm_s16be', 'pcm_s24be', 'pcm_s32be',
-  'pcm_f32le', 'pcm_f32be', 'pcm_u8',
+  'pcm_s16be', 'pcm_s24be',
+  'pcm_f32le', 'pcm_u8',
 ])
 
 /** The file's average bitrate, or null when nothing here can establish it. */
@@ -199,11 +199,13 @@ export function probeOriginalPlayable(
     video.style.pointerEvents = 'none'
 
     let settled = false
+    let gotMetadata = false
     const finish = (playable: boolean, definite: boolean) => {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
+      video.removeEventListener('loadedmetadata', onLoadedMetadata)
       video.removeEventListener('loadeddata', onLoadedData)
       video.removeEventListener('error', onError)
       video.removeAttribute('src')
@@ -211,17 +213,20 @@ export function probeOriginalPlayable(
       video.remove()
       resolve({ playable, definite })
     }
+    const onLoadedMetadata = () => { gotMetadata = true }
     const onLoadedData = () => finish(video.videoWidth > 0 && video.videoHeight > 0, true)
     const onError = () => {
-      // MediaError.MEDIA_ERR_DECODE (3) and MEDIA_ERR_SRC_NOT_SUPPORTED (4)
-      // are the browser saying it cannot decode the file. A network error is
-      // not a verdict and is not remembered.
+      // MEDIA_ERR_DECODE (3) is always a decode verdict. Chrome and WebKit
+      // both report MEDIA_ERR_SRC_NOT_SUPPORTED (4) for an HTTP 404 or a
+      // refused connection too, so code 4 is only remembered once the element
+      // has actually parsed metadata; a failed fetch is not a codec verdict.
       const code = video.error?.code
-      finish(false, code === 3 || code === 4)
+      finish(false, code === 3 || (code === 4 && gotMetadata))
     }
     const onAbort = () => finish(false, false)
     const timer = window.setTimeout(() => finish(false, false), timeoutMs)
 
+    video.addEventListener('loadedmetadata', onLoadedMetadata)
     video.addEventListener('loadeddata', onLoadedData)
     video.addEventListener('error', onError)
     signal?.addEventListener('abort', onAbort, { once: true })

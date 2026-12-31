@@ -48,8 +48,8 @@ ORIGINAL_STREAM_EXPIRY_SECONDS = 24 * 60 * 60
 _DIRECT_PLAY_AUDIO_CODECS = frozenset({
     "aac", "mp3", "opus",
     "pcm_s16le", "pcm_s24le", "pcm_s32le",
-    "pcm_s16be", "pcm_s24be", "pcm_s32be",
-    "pcm_f32le", "pcm_f32be", "pcm_u8",
+    "pcm_s16be", "pcm_s24be",
+    "pcm_f32le", "pcm_u8",
 })
 
 

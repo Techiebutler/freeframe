@@ -1596,18 +1596,22 @@ class FFmpegTranscoder(BaseTranscoder):
     ) -> Optional[float]:
         """Where the ladder's clock sits relative to the uploaded file's.
 
-        hls.js zeroes its clock at the first fragment's earliest presentation
-        time, which is usually the audio track's first packet. The uploaded
-        file keeps its own container timeline: a master with a three-second
-        start begins at three seconds, and AAC priming can put the picture a
-        frame or two after the audio. The difference is one number, and the
-        player needs it to keep a comment on the same frame when it swaps
-        files: `ladder_time = original_time + offset`.
+        hls.js zeroes its clock at the lowest decode timestamp across tracks:
+        min(first audio PTS, first video DTS) of the first fragment, not at the
+        stream's `start_time`. The first picture sits on the ladder at its PTS
+        minus that zero. The uploaded file keeps its own container timeline: a
+        master with a three-second start begins at three seconds, and AAC
+        priming can put the picture a frame or two after the audio. The
+        difference is one number, and the player needs it to keep a comment on
+        the same frame when it swaps files: `ladder_time = original_time +
+        offset`.
 
-        The first segment is measured rather than assumed from the source: an
-        encoder may introduce its own priming even when the source had none.
-        None when the measurement cannot be made; direct playback is withheld
-        then rather than risking a comment on the wrong frame.
+        The encode command uses `-fps_mode passthrough` so ffmpeg does not pad
+        the start of the ladder with a duplicate of frame 0; with that in
+        place the first video packet in presentation order is the first real
+        frame. None when the measurement cannot be made (including a source
+        whose video `start_time` ffprobe does not state): direct playback is
+        withheld then rather than risking a comment on the wrong frame.
         """
         segments = sorted(hls_dir.glob("*/seg_*.ts"))
         if not segments:
@@ -1616,7 +1620,8 @@ class FFmpegTranscoder(BaseTranscoder):
             probe = self._run(
                 [
                     "ffprobe", "-v", "error", "-print_format", "json",
-                    "-show_entries", "stream=codec_type,start_time",
+                    "-show_entries",
+                    "stream=index,codec_type:packet=stream_index,pts_time,dts_time",
                     str(segments[0]),
                 ],
                 timeout=60,
@@ -1630,28 +1635,52 @@ class FFmpegTranscoder(BaseTranscoder):
             )
             return None
 
-        starts: list[float] = []
-        video_start: Optional[float] = None
+        kinds: dict[int, str] = {}
         for stream in data.get("streams") or []:
-            if stream.get("codec_type") not in ("video", "audio"):
+            index = stream.get("index")
+            codec_type = stream.get("codec_type")
+            if isinstance(index, int) and codec_type in ("video", "audio"):
+                kinds[index] = codec_type
+        video_pts: list[float] = []
+        video_dts: list[float] = []
+        audio_pts: list[float] = []
+        for packet in data.get("packets") or []:
+            kind = kinds.get(packet.get("stream_index"))
+            if kind is None:
                 continue
             try:
-                start = float(stream.get("start_time"))
+                pts = float(packet.get("pts_time"))
             except (TypeError, ValueError):
-                continue
-            starts.append(start)
-            if stream.get("codec_type") == "video" and video_start is None:
-                video_start = start
-        if video_start is None or not starts:
+                pts = None
+            try:
+                dts = float(packet.get("dts_time"))
+            except (TypeError, ValueError):
+                dts = None
+            if kind == "video":
+                if pts is not None:
+                    video_pts.append(pts)
+                if dts is not None:
+                    video_dts.append(dts)
+            elif kind == "audio":
+                if pts is not None:
+                    audio_pts.append(pts)
+                elif dts is not None:
+                    audio_pts.append(dts)
+        if not video_pts or not video_dts:
             return None
-        # The segment's muxdelay is shared by every stream, so the picture's
-        # offset inside the first fragment is the only part that survives
-        # hls.js's zeroing.
-        ladder_video_start = video_start - min(starts)
+        # hls.js's mp4-remuxer sets initPTS to the lowest DTS across tracks:
+        # the first video DTS and (in an MPEG-TS fragment) the first audio PTS.
+        zero = min(video_dts)
+        if audio_pts:
+            zero = min(zero, min(audio_pts))
+        ladder_video_start = min(video_pts) - zero
+        raw_start = video_stream.get("start_time")
+        if raw_start is None or isinstance(raw_start, bool):
+            return None
         try:
-            source_video_start = float(video_stream.get("start_time"))
+            source_video_start = float(raw_start)
         except (TypeError, ValueError):
-            source_video_start = 0.0
+            return None
         return round(ladder_video_start - source_video_start, 6)
 
     def _get_presigned_url(self, s3_key: str, expires_in: int = 7200) -> str:
@@ -2603,6 +2632,11 @@ class FFmpegTranscoder(BaseTranscoder):
                 ffmpeg_cmd += color_args
                 segment_dir = hls_dir / "%v"
                 ffmpeg_cmd += [
+                    # Preserve the source frame timing instead of letting
+                    # ffmpeg pad the ladder's start with duplicates of frame 0.
+                    # The first video packet is then the first real frame, which
+                    # is what _timeline_offset_seconds measures against.
+                    "-fps_mode", "passthrough",
                     "-f", "hls",
                     "-hls_time", "2",
                     "-hls_playlist_type", "vod",

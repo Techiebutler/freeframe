@@ -20,6 +20,11 @@ let shuttle: UseShuttleReturn
 let video: FakeVideo
 let state: { isPlaying: boolean; playbackRate: number }
 const calls = { play: vi.fn(), pause: vi.fn(), togglePlay: vi.fn(), seek: vi.fn() }
+let mapping: {
+  toLadderTime?: (time: number) => number
+  fromLadderTime?: (time: number) => number
+} = {}
+let view: ReturnType<typeof render>
 
 function Harness() {
   const [playbackRate, setPlaybackRate] = React.useState(1)
@@ -33,8 +38,15 @@ function Harness() {
     togglePlay: React.useCallback(() => { calls.togglePlay(); setPaused(!video.paused) }, []),
     seek: React.useCallback((t: number) => { calls.seek(t); video.currentTime = t }, []),
     setPlaybackRate,
+    ...mapping,
   })
   return null
+}
+
+function remount(next: typeof mapping) {
+  view.unmount()
+  mapping = next
+  view = render(<Harness />)
 }
 
 function setPaused(paused: boolean) {
@@ -59,10 +71,11 @@ beforeEach(() => {
   video = Object.assign(new EventTarget(), { currentTime: 60, seeking: false, paused: true })
   queue = []
   now = 0
+  mapping = {}
   vi.spyOn(performance, 'now').mockImplementation(() => now)
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { queue.push(cb); return queue.length })
   vi.stubGlobal('cancelAnimationFrame', () => { queue = [] })
-  render(<Harness />)
+  view = render(<Harness />)
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -288,5 +301,31 @@ describe('K', () => {
     press(() => shuttle.togglePlay())
     expect(calls.togglePlay).toHaveBeenCalledTimes(2)
     expect(state.playbackRate).toBe(1.5)
+  })
+})
+
+describe('timeline mapping', () => {
+  it("writes the shuttle's final playhead through the ladder mapping", () => {
+    video.currentTime = 10
+    remount({ toLadderTime: (t) => t + 2.5 })
+    press(() => shuttle.shuttleReverse())
+    frame(500)
+    press(() => shuttle.togglePlay())
+    expect(calls.seek).toHaveBeenCalledOnce()
+    expect(calls.seek.mock.calls[0][0]).toBeCloseTo(12, 5)
+  })
+
+  it('floors reverse at the ladder start on the source clock', () => {
+    video.currentTime = 3.2
+    remount({
+      fromLadderTime: (t) => t + 2.92,
+      toLadderTime: (t) => t - 2.92,
+    })
+    press(() => shuttle.shuttleReverse())
+    frame(500)
+    // It stopped at source time 2.92 (ladder time 0) rather than walking
+    // below the master's start and writing a negative ladder time.
+    expect(shuttle.reverseRate).toBe(0)
+    expect(calls.seek).toHaveBeenCalledWith(0)
   })
 })

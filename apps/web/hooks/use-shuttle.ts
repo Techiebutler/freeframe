@@ -15,8 +15,9 @@ type ShuttlePlayer = Pick<
   UseVideoPlayerReturn,
   'videoRef' | 'playbackRate' | 'play' | 'pause' | 'togglePlay' | 'seek' | 'setPlaybackRate'
 > & {
-  /** The real player supplies this; a stand-in without it is on the ladder. */
+  /** The real player supplies these; a stand-in without them is on the ladder. */
   toLadderTime?: (time: number) => number
+  fromLadderTime?: (time: number) => number
 }
 
 export interface UseShuttleReturn {
@@ -54,7 +55,7 @@ export interface UseShuttleReturn {
  * element did.
  */
 export function useShuttle(player: ShuttlePlayer): UseShuttleReturn {
-  const { videoRef, playbackRate, play, seek, toLadderTime } = player
+  const { videoRef, playbackRate, play, seek, toLadderTime, fromLadderTime } = player
   const { pause: playerPause, togglePlay: playerTogglePlay, setPlaybackRate: setRate } = player
   const [reverseRate, setReverseRate] = useState(0)
   // Set while the forward speed came from L rather than the speed menu, so a
@@ -79,14 +80,18 @@ export function useShuttle(player: ShuttlePlayer): UseShuttleReturn {
 
     let last = performance.now()
     let owed = 0
+    // The ladder's start, on the active file's own clock. A master with a
+    // nonzero start cannot go below its container start; floor reverse there
+    // rather than at the element's zero.
+    const floor = Math.max(0, fromLadderTime ? fromLadderTime(0) : 0)
     rafRef.current = requestAnimationFrame(function step(now) {
       owed += ((now - last) / 1000) * reverseRate
       last = now
       if (!video.seeking) {
-        const next = Math.max(0, video.currentTime - owed)
+        const next = Math.max(floor, video.currentTime - owed)
         owed = 0
         video.currentTime = next
-        if (next === 0) {
+        if (next === floor) {
           setReverseRate(0)
           return
         }
@@ -116,7 +121,7 @@ export function useShuttle(player: ShuttlePlayer): UseShuttleReturn {
         seek(toLadderTime ? toLadderTime(video.currentTime) : video.currentTime)
       }
     }
-  }, [reverseRate, videoRef, seek, toLadderTime])
+  }, [reverseRate, videoRef, seek, toLadderTime, fromLadderTime])
 
   const stopReverse = useCallback(() => {
     cancelAnimationFrame(rafRef.current)

@@ -6,6 +6,8 @@ whether it can decode it, and the player's own measurements decide whether the
 connection can carry it. These tests pin the policy and the payload.
 """
 import uuid
+
+import pytest
 from unittest.mock import MagicMock, patch
 
 from apps.api.models.asset import AssetType, ProcessingStatus
@@ -117,12 +119,28 @@ def test_the_measured_timeline_offset_is_carried_to_the_player(
     assert source.timeline_offset_seconds == -2.9768
 
 
+@pytest.mark.parametrize("codec", ["ac3", "eac3", "dts", "truehd", "pcm_s32be", "pcm_f32be"])
 @patch("apps.api.services.playback.generate_presigned_get_url")
 @patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
 def test_a_master_whose_audio_the_browser_cannot_decode_is_not_offered(
+    _member, mock_presign, mock_db, codec,
+):
+    source = _source(mock_db, _asset(), _media_file(audio_codec=codec), user=MagicMock())
+
+    assert source is None
+    mock_presign.assert_not_called()
+
+
+@patch("apps.api.services.playback.generate_presigned_get_url")
+@patch("apps.api.services.downloads.get_project_member", return_value=MagicMock())
+def test_a_master_without_a_measured_audio_codec_is_not_offered(
     _member, mock_presign, mock_db,
 ):
-    source = _source(mock_db, _asset(), _media_file(audio_codec="ac3"), user=MagicMock())
+    source = _source(
+        mock_db, _asset(),
+        _media_file(timeline_offset_seconds=0.0, audio_codec=None),
+        user=MagicMock(),
+    )
 
     assert source is None
     mock_presign.assert_not_called()

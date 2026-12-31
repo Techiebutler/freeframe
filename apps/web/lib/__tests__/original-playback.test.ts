@@ -69,9 +69,14 @@ describe('the two server facts direct play depends on', () => {
     expect(hasDirectPlayAudio({ ...source, audio_codec: 'aac' })).toBe(true)
     expect(hasDirectPlayAudio({ ...source, audio_codec: 'mp3' })).toBe(true)
     expect(hasDirectPlayAudio({ ...source, audio_codec: 'pcm_s24le' })).toBe(true)
+    expect(hasDirectPlayAudio({ ...source, audio_codec: 'pcm_s24be' })).toBe(true)
+    expect(hasDirectPlayAudio({ ...source, audio_codec: 'pcm_f32le' })).toBe(true)
     // A file with no audio is fine; an AC-3 track is not.
     expect(hasDirectPlayAudio({ ...source, audio_codec: '' })).toBe(true)
     expect(hasDirectPlayAudio({ ...source, audio_codec: 'ac3' })).toBe(false)
+    // These two big-endian PCM variants play silent in Chrome.
+    expect(hasDirectPlayAudio({ ...source, audio_codec: 'pcm_s32be' })).toBe(false)
+    expect(hasDirectPlayAudio({ ...source, audio_codec: 'pcm_f32be' })).toBe(false)
     // Not measured is not a pass.
     expect(hasDirectPlayAudio({ ...source, audio_codec: null })).toBe(false)
     expect(hasDirectPlayAudio(source)).toBe(false)
@@ -101,9 +106,36 @@ describe('probeOriginalPlayable', () => {
 
   it('answers no when the browser reports it cannot decode the file', async () => {
     const result = probeOriginalPlayable('https://s3.example/b.mp4?sig=1', { timeoutMs: 200 })
-    decodeError(videoInBody()!, 4)
+    const video = videoInBody()!
+    video.dispatchEvent(new Event('loadedmetadata'))
+    decodeError(video, 3)
 
     expect(await result).toEqual({ playable: false, definite: true })
+  })
+
+  it('answers no when an unsupported container was parsed but cannot play', async () => {
+    const result = probeOriginalPlayable('https://s3.example/b2.mp4?sig=1', { timeoutMs: 200 })
+    const video = videoInBody()!
+    // Code 4 is only a codec verdict once metadata was parsed; before that it
+    // is also what Chrome and WebKit report for an HTTP 404.
+    video.dispatchEvent(new Event('loadedmetadata'))
+    decodeError(video, 4)
+
+    expect(await result).toEqual({ playable: false, definite: true })
+  })
+
+  it('does not remember an HTTP failure that reported code 4 before metadata', async () => {
+    const first = probeOriginalPlayable('https://s3.example/http404.mp4?sig=1', { timeoutMs: 200 })
+    decodeError(videoInBody()!, 4)
+    expect(await first).toEqual({ playable: false, definite: false })
+
+    // A retry gets a fresh element and can still answer yes.
+    const second = probeOriginalPlayable('https://s3.example/http404.mp4?sig=2', { timeoutMs: 200 })
+    const video = videoInBody()!
+    Object.defineProperty(video, 'videoWidth', { value: 1920 })
+    Object.defineProperty(video, 'videoHeight', { value: 1080 })
+    video.dispatchEvent(new Event('loadeddata'))
+    expect(await second).toEqual({ playable: true, definite: true })
   })
 
   it('does not remember a timeout or a network error as a decode verdict', async () => {
@@ -116,14 +148,18 @@ describe('probeOriginalPlayable', () => {
     // A later attempt gets a fresh element, so a slow first byte does not hide
     // Original for the rest of the session.
     const second = probeOriginalPlayable('https://s3.example/c.mp4?sig=1', { timeoutMs: 50 })
-    expect(videoInBody()).not.toBeNull()
-    decodeError(videoInBody()!, 4)
+    const video = videoInBody()!
+    expect(video).not.toBeNull()
+    video.dispatchEvent(new Event('loadedmetadata'))
+    decodeError(video, 4)
     expect(await second).toEqual({ playable: false, definite: true })
   })
 
   it('treats a network error as indefinite, not as unsupported', async () => {
     const result = probeOriginalPlayable('https://s3.example/e.mp4?sig=1', { timeoutMs: 200 })
-    decodeError(videoInBody()!, 2)
+    const video = videoInBody()!
+    video.dispatchEvent(new Event('loadedmetadata'))
+    decodeError(video, 2)
 
     expect(await result).toEqual({ playable: false, definite: false })
   })

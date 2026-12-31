@@ -348,12 +348,28 @@ describe('direct playback of the original', () => {
   it('starts the slow-first-byte clock when the original is attached', async () => {
     const rendered = renderPlayer()
     await askForOriginal(rendered.player)
+    Object.defineProperty(rendered.video, 'paused', { value: false, configurable: true })
     vi.useFakeTimers()
     try {
       act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
       expect(rendered.player.activeSource).toBe('original')
       await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
       expect(rendered.player.activeSource).toBe('hls')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the original when picked from the menu while paused', async () => {
+    const rendered = renderPlayer()
+    await askForOriginal(rendered.player)
+    vi.useFakeTimers()
+    try {
+      act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+      expect(rendered.player.activeSource).toBe('original')
+      await act(async () => { await vi.advanceTimersByTimeAsync(7000) })
+      expect(rendered.player.activeSource).toBe('original')
+      expect(rendered.player.selectedQuality).toBe(ORIGINAL_QUALITY)
     } finally {
       vi.useRealTimers()
     }
@@ -531,6 +547,112 @@ describe('direct playback of the original', () => {
     act(() => { rendered.video.dispatchEvent(new Event('loadedmetadata')) })
 
     expect(rendered.video.currentTime).toBe(0)
+  })
+
+  it('clamps a switch in ladder time, not against the original duration', async () => {
+    const offset = -2.92
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: offset })
+    await askForOriginal(rendered.player)
+    setDuration(rendered.video, 20)
+    act(() => { rendered.video.dispatchEvent(new Event('loadedmetadata')) })
+    act(() => { rendered.video.currentTime = 19 })
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+
+    // The original reports its own (shorter) duration, as Chrome does for a
+    // nonzero-start master; the target is ladder 19 converted, not clipped.
+    setDuration(rendered.video, 20.02)
+    act(() => { rendered.video.dispatchEvent(new Event('loadedmetadata')) })
+
+    expect(rendered.video.currentTime).toBeCloseTo(19 - offset, 3)
+  })
+
+  it('does not clamp a comment seek against the original duration', async () => {
+    const offset = -2.92
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: offset })
+    await askForOriginal(rendered.player)
+    setDuration(rendered.video, 20)
+    act(() => { rendered.video.dispatchEvent(new Event('loadedmetadata')) })
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+    setDuration(rendered.video, 20.02)
+
+    act(() => { useReviewStore.getState().seekTo(19) })
+
+    expect(rendered.video.currentTime).toBeCloseTo(19 - offset, 3)
+    expect(rendered.player.currentTime).toBeCloseTo(19, 3)
+  })
+
+  it('clamps sourceTime to the ladder range', async () => {
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: -2.92 })
+    await askForOriginal(rendered.player)
+    setDuration(rendered.video, 20)
+    act(() => { rendered.video.dispatchEvent(new Event('loadedmetadata')) })
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+
+    expect(rendered.player.toLadderTime(0)).toBe(0)
+    expect(rendered.player.toLadderTime(30)).toBe(20)
+  })
+
+  it('keeps the store playhead non-negative when seeking before metadata', async () => {
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: -2.92 })
+    await askForOriginal(rendered.player)
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+    setDuration(rendered.video, 0)
+
+    act(() => rendered.player.seek(0))
+
+    expect(rendered.player.toLadderTime(rendered.video.currentTime)).toBeGreaterThanOrEqual(0)
+    expect(useReviewStore.getState().playheadTime).toBeGreaterThanOrEqual(0)
+  })
+
+  it('writes the ladder playhead on the 250 ms store sync', async () => {
+    vi.useFakeTimers()
+    try {
+      const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: 2.5 })
+      await askForOriginal(rendered.player)
+      act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+      Object.defineProperty(rendered.video, 'paused', { value: false, configurable: true })
+      act(() => { rendered.video.currentTime = 10 })
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      expect(useReviewStore.getState().playheadTime).toBeCloseTo(12.5, 3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('writes the ladder playhead when paused', async () => {
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: 2.5 })
+    await askForOriginal(rendered.player)
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+    act(() => {
+      rendered.video.currentTime = 10
+      rendered.video.dispatchEvent(new Event('pause'))
+    })
+    expect(useReviewStore.getState().playheadTime).toBeCloseTo(12.5, 3)
+  })
+
+  it('seeks the element from a comment timecode on the ladder clock', async () => {
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: 2.5 })
+    await askForOriginal(rendered.player)
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+    setDuration(rendered.video, 100)
+
+    act(() => { useReviewStore.getState().seekTo(30) })
+
+    expect(rendered.video.currentTime).toBeCloseTo(27.5, 3)
+    expect(rendered.player.currentTime).toBeCloseTo(30, 3)
+  })
+
+  it('seek() converts a ladder time to the active source clock', async () => {
+    const rendered = renderPlayer({ ...ORIGINAL, timeline_offset_seconds: 2.5 })
+    await askForOriginal(rendered.player)
+    act(() => rendered.player.setQuality(ORIGINAL_QUALITY))
+    setDuration(rendered.video, 100)
+
+    act(() => rendered.player.seek(30))
+
+    expect(rendered.video.currentTime).toBeCloseTo(27.5, 3)
+    expect(rendered.player.currentTime).toBeCloseTo(30, 3)
+    expect(useReviewStore.getState().playheadTime).toBeCloseTo(30, 3)
   })
 
   it('aborts a probe when the offered file changes', async () => {
