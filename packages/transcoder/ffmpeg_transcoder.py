@@ -1035,6 +1035,34 @@ def thread_plan(budget: Optional[int], rung_count: int) -> Optional[tuple[list[i
     return per_rung, max(1, budget // 2)
 
 
+# How long one ffmpeg run may take before it counts as hung. A constant cannot
+# say: with fewer cores, or a longer master, the same work takes longer.
+_RUN_SECONDS_MIN = 4 * 3600
+# The length comes out of the file's header, which can claim anything.
+_RUN_SECONDS_MAX = 48 * 3600
+# Core-seconds one rung may take for each second of video. Three rungs at one
+# thread each took 1.5 s per second of 1080p30 on a 16-core host (#398), and 1.1
+# to 3.6 on a laptop, the most for 1080p full of noise. Twice that, for a slower
+# machine: a run that is stopped too early has wasted all it did.
+_RUN_CORE_SECONDS = 8
+
+
+def run_timeout(duration_seconds: float | None, rung_count: int, cores: int) -> int:
+    """Seconds one ffmpeg run may take, for a ladder of `rung_count` on `cores`."""
+    wanted = (duration_seconds or 0) * _RUN_CORE_SECONDS * rung_count / max(1, cores)
+    # In this order a length that is not a number ends at the minimum.
+    return int(min(_RUN_SECONDS_MAX, max(_RUN_SECONDS_MIN, wanted)))
+
+
+def _timeout_error(seconds: int, budget: Optional[int]) -> str:
+    """What an operator reads when the last attempt ran out of time."""
+    text = f"ffmpeg did not finish within {seconds / 3600:.3g} hours and was stopped"
+    if budget is not None:
+        text += (f". {_CPU_LIMIT_ENV} gives it {budget} of {available_cpus()} core(s): "
+                 "raise it, or ask for fewer TRANSCODER_QUALITIES")
+    return text
+
+
 # Output codec / quality selection (TRANSCODER_OUTPUT).
 #   h264_8  -> H.264 8-bit, DEFAULT (broad device compatibility, smaller files)
 #   h265_10 -> HEVC 10-bit, high quality (opt-in via the env var below)
@@ -1694,8 +1722,8 @@ class FFmpegTranscoder(BaseTranscoder):
                 # Deadline-driven select rather than `for line in proc.stdout`.
                 # Iterating the pipe blocks until it is closed, and killing the
                 # child does not necessarily close it -- any grandchild that
-                # inherited the descriptor keeps it open. That turns the 4-hour
-                # ceiling into an unbounded hang, which is the exact failure the
+                # inherited the descriptor keeps it open. That turns the time
+                # limit into an unbounded hang, which is the exact failure the
                 # ceiling exists to stop. Waiting on the descriptor instead means
                 # the deadline holds no matter who is holding the pipe.
                 while True:
@@ -2283,7 +2311,12 @@ class FFmpegTranscoder(BaseTranscoder):
             # job that goes on to stream-copy is harmless -- a copy only happens
             # when the ladder has resolved to a single rung, and a single rung
             # is never short of threads.
-            cpu_plan = thread_plan(get_cpu_budget(), len(qualities))
+            cpu_budget = get_cpu_budget()
+            cpu_plan = thread_plan(cpu_budget, len(qualities))
+            run_seconds = run_timeout(
+                meta.duration_seconds, len(qualities),
+                sum(cpu_plan[0]) if cpu_plan else available_cpus(),
+            )
             # Read once for the same reason: a typo is reported once per job.
             audio_bitrate = get_audio_bitrate() if has_audio else None
             crf_offset = job_crf_offset(job.crf_offset)
@@ -2636,7 +2669,6 @@ class FFmpegTranscoder(BaseTranscoder):
                 for q in qualities:
                     (hls_dir / q).mkdir(exist_ok=True)
 
-                # Timeout scales with expected duration - 4 hours for very large files
                 return ffmpeg_cmd
 
             # What the ladder will be held against. The video track's length,
@@ -2671,6 +2703,10 @@ class FFmpegTranscoder(BaseTranscoder):
             # A truly corrupt file then fails once more in software. An encoder
             # NVENC will not open skips the CPU-decode tier altogether, since it
             # would be handed the same frame (_NVENC_ENCODER_REFUSALS).
+            #
+            # An attempt that runs out of time counts as failed too. A GPU that
+            # hangs says nothing, so it goes straight to software, which gets
+            # the full time of its own; out of time there, the job has failed.
             encode_backend = get_backend() if primary_backend == "copy" else primary_backend
             attempts = _plan_attempts(primary_backend, encode_backend, _vid_stream, dv_software)
             if encode_backend in _CPU_DECODE_UPLOAD and not dv_software \
@@ -2704,18 +2740,22 @@ class FFmpegTranscoder(BaseTranscoder):
             attempt_index = 0
             while attempt_index < len(attempts):
                 attempt_backend, gpu_decode = attempts[attempt_index]
+                # A link for as long as this attempt may take: the one the probe
+                # used is good for two hours, which the attempt before this one
+                # may have used up. Read by both command builders.
+                input_url = self._get_presigned_url(job.input_s3_key, expires_in=run_seconds)
                 ffmpeg_cmd = _build_ffmpeg_cmd(attempt_backend, gpu_decode)
                 try:
                     if job.progress_cb:
                         self._run_with_progress(
                             ffmpeg_cmd,
-                            timeout=14400,
+                            timeout=run_seconds,
                             duration_seconds=(meta.duration_seconds if meta else None),
                             on_percent=job.progress_cb,
                             label="ffmpeg",
                         )
                     else:
-                        self._run(ffmpeg_cmd, timeout=14400, label="ffmpeg")
+                        self._run(ffmpeg_cmd, timeout=run_seconds, label="ffmpeg")
                     # Exit 0 is not the same as "wrote the whole source" -- see
                     # refuse_a_truncated_result. Checked before the backend is
                     # accepted, so a short ladder is not uploaded while there is
@@ -2742,17 +2782,23 @@ class FFmpegTranscoder(BaseTranscoder):
                     # costs the remux retries, and the final attempt then
                     # stores the remux's ladder.
                     raise
-                except RuntimeError as exc:
+                except (RuntimeError, subprocess.TimeoutExpired) as exc:
                     is_last = attempt_index == len(attempts) - 1
+                    timed_out = isinstance(exc, subprocess.TimeoutExpired)
+                    if timed_out and is_last:
+                        raise RuntimeError(_timeout_error(run_seconds, cpu_budget)) from None
+                    # A timeout quotes the command, which names the hardware and
+                    # so would read like any of its failures.
+                    failure = f"no end after {run_seconds} s" if timed_out else str(exc)
                     remux = attempt_backend == "copy"
                     cpu_decode_tier = (attempt_backend in _CPU_DECODE_UPLOAD
                                        and not gpu_decode and not dv_software)
-                    recognised = _is_hw_runtime_failure(str(exc))
-                    if is_last or not (remux or cpu_decode_tier or recognised):
+                    recognised = _is_hw_runtime_failure(failure)
+                    if is_last or not (remux or cpu_decode_tier or recognised or timed_out):
                         raise
                     next_index = attempt_index + 1
                     if (attempt_backend in _CPU_DECODE_UPLOAD and gpu_decode
-                            and not _is_gpu_decode_failure(str(exc))):
+                            and not _is_gpu_decode_failure(failure)):
                         # The device itself is in trouble, not its decoder, and
                         # the CPU-decode tier would hit it too: go to software.
                         next_index = next(
@@ -2762,15 +2808,16 @@ class FFmpegTranscoder(BaseTranscoder):
                     if remux:
                         print(
                             f"[transcoder] remuxing {job.input_s3_key} failed; encoding "
-                            f"it instead ({str(exc).strip()[:200]})",
+                            f"it instead ({failure.strip()[:200]})",
                             flush=True,
                         )
                     else:
                         # _failure_detail redacts the presigned URL, a working
                         # credential until it expires, though _run already
                         # strips it from what it raises.
-                        detail = _failure_detail(str(exc))
-                        reason = (_hw_failure_reason(str(exc)) if recognised
+                        detail = _failure_detail(failure)
+                        reason = ("timed out" if timed_out
+                                  else _hw_failure_reason(failure) if recognised
                                   else "unrecognised failure on the CPU-decode attempt")
                         nxt = attempts[next_index]
                         print(

@@ -948,13 +948,14 @@ def _still_being_written(db: Session, project_ids: list, asset_ids: list, versio
     Explicitly discarded uploads can go. A processing version without its own
     stamp is in flight while its job runs: deleting an asset or a project stamps
     only the parent. The stuck-processing requeue sweep does not re-send such a
-    version; it marks it `failed` once no attempt has started on it for
+    version; it marks it `failed` once nothing has moved on it for
     `STUCK_PROCESSING_TIMEOUT_HOURS`, or within minutes when the worker running
     it died, which ends the refusal. Until then, or with that sweep disabled, the refusal ends only when the job reaches `ready`
     or `failed`, or when the retention collector takes the parent. A version
     stamped itself is skipped by that sweep and goes once its last activity is
     older than the requeue window; every transcode attempt refreshes that age
-    when it starts, and the window clears the transcoder's 4-hour ceiling. A
+    when it starts and as it gets on, and the window clears the 4 hours an
+    encode without progress gets. A
     disabled sweep provides no age at which work is known to be abandoned.
     """
     if not project_ids and not asset_ids and not version_ids:
