@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A drawing at 0:00 opened from a notification shows over the first frame.** When the comments loaded before the video, the drawing lay over the asset's thumbnail until the first click or key press. (#741, #746 by @ysfce)
 - **The breadcrumb and search open the folder they name on the project page.** With the project already open, only the address changed, and the page stayed on the old folder until a reload. (#733, #747 by @ysfce)
 - **A transcode interrupted by a crash or a restart starts again within minutes.** When the worker was killed in the middle of one (a reboot, a power cut, an out-of-memory kill), its video stayed on **Processing** until the 6 hour sweep. A running transcode now keeps a heartbeat in Redis, and one whose heartbeat stopped is sent again, usually within five minutes. It counts towards `STUCK_PROCESSING_MAX_REQUEUES`, so a file that kills the worker every time ends as failed, and `STUCK_PROCESSING_TIMEOUT_HOURS=0` turns this off too. A second message for a video that is already being transcoded no longer starts a second transcode beside it. (#725, #757 by @samleinen)
+- **Videos encoded on an NVIDIA GPU or Intel Quick Sync are cut into 2 second segments.** They came out at 8 seconds and more, where the software encoder writes 2, so starting playback, seeking and changing quality had to load four times as much first. Videos processed before the upgrade keep their long segments and still play. (#761 by @nadirbakri)
 
 ## [1.25.0] - 2026-12-26
 

@@ -2565,7 +2565,14 @@ class FFmpegTranscoder(BaseTranscoder):
                         cq = _NVENC_CQ.get(get_output_mode(), 26)
                         ffmpeg_cmd += [f"-c:v:{i}", enc, "-preset", "p6", "-rc", "constqp",
                                        f"-qp:v:{i}", str(shift_quality(cq, crf_offset)),
-                                       f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
+                                       f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)",
+                                       # HLS can only cut at an IDR frame, and
+                                       # NVENC and QSV make a forced keyframe a
+                                       # plain I-frame unless asked, so segments
+                                       # ran to the encoder's own GOP, about 8 s
+                                       # (#761). The software encoders and VAAPI
+                                       # make it an IDR frame by themselves.
+                                       f"-forced-idr:v:{i}", "1"]
                         if family == "hevc":
                             ffmpeg_cmd += ["-profile:v", "main10" if ten_bit else "main"]
                         else:
@@ -2575,7 +2582,10 @@ class FFmpegTranscoder(BaseTranscoder):
                         ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}",
                                        str(shift_quality(crf, crf_offset)),
                                        "-look_ahead", "1",
-                                       f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)"]
+                                       f"-force_key_frames:v:{i}", "expr:gte(t,n_forced*2)",
+                                       # As on NVENC above, spelled with an
+                                       # underscore here.
+                                       f"-forced_idr:v:{i}", "1"]
                     elif backend == "vaapi":
                         enc = "hevc_vaapi" if family == "hevc" else "h264_vaapi"
                         ffmpeg_cmd += [f"-c:v:{i}", enc, f"-global_quality:v:{i}",

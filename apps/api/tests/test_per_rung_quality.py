@@ -64,6 +64,25 @@ def test_each_rung_carries_its_own_global_quality_on_a_hardware_encoder(backend)
     }
 
 
+@pytest.mark.parametrize("backend, option", [("nvenc", "-forced-idr"), ("qsv", "-forced_idr")])
+def test_a_forced_keyframe_is_one_hls_can_cut_at(backend, option):
+    # Without it these two encoders answer `-force_key_frames` with an I-frame
+    # that is not an IDR frame. The HLS muxer cannot cut there, and a segment
+    # ran to the encoder's own GOP: 8.3 s and 8.5 s at 30 fps, not 2 (#761).
+    cmd = _ffmpeg_cmd_for(LADDER, backend=backend)
+
+    assert _values_for(cmd, option) == {f"{option}:v:{i}": "1" for i in range(len(LADDER))}
+
+
+@pytest.mark.parametrize("backend", [None, "vaapi"])
+def test_an_encoder_without_the_option_is_not_given_it(backend):
+    # ffmpeg refuses to start on an option the encoder does not have, and VAAPI
+    # has neither spelling. It makes a forced keyframe an IDR frame by itself.
+    cmd = _ffmpeg_cmd_for(LADDER, backend=backend)
+
+    assert [t for t in cmd if t.startswith(("-forced-idr", "-forced_idr"))] == []
+
+
 def test_no_quality_option_is_left_without_a_stream_specifier():
     # The guard against the whole class rather than the two instances above: an
     # option emitted once per rung and applied to every stream is the shape of
@@ -72,5 +91,5 @@ def test_no_quality_option_is_left_without_a_stream_specifier():
     for backend in (None, "nvenc", "qsv", "vaapi"):
         cmd = _ffmpeg_cmd_for(LADDER, backend=backend)
         bare = [t for t in cmd if t in ("-crf", "-global_quality", "-pix_fmt", "-qp",
-                                        "-force_key_frames")]
+                                        "-force_key_frames", "-forced-idr", "-forced_idr")]
         assert bare == [], f"{backend or 'cpu'} emits {bare} with no stream specifier"
