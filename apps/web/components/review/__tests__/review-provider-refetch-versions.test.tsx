@@ -139,6 +139,23 @@ describe('ReviewProvider asset of a version that became ready', () => {
     expect(getAsset).toHaveBeenCalledTimes(2)
   })
 
+  // v2 finishes while v1 is on screen: v2 becomes current, and the asset still
+  // carries v1's thumbnail. It must load again, or v2 keeps v1's poster.
+  it('loads the asset again when another version becomes current while v1 is on screen', async () => {
+    const withCurrent = (list: AssetVersion[], currentId: string) =>
+      list.map((v) => ({ ...v, is_current: v.id === currentId })) as AssetVersion[]
+    getAsset.mockResolvedValue(assetWith(1, 'ready', 'v1.jpg'))
+    const result = await open(withCurrent([version(1, 'ready')], 'v-1'))
+    await waitFor(() => expect(result.current.asset?.thumbnail_url).toBe('v1.jpg'))
+
+    getAsset.mockResolvedValue(assetWith(2, 'ready', 'v2.jpg'))
+    getVersions.mockResolvedValue(withCurrent([version(2, 'ready'), version(1, 'ready')], 'v-2'))
+    await act(() => result.current.refetchVersions())
+
+    await waitFor(() => expect(result.current.asset?.thumbnail_url).toBe('v2.jpg'))
+    expect(shown()?.id).toBe('v-1')
+  })
+
   it('shows the version without a poster when the asset cannot be loaded again', async () => {
     const result = await open([version(1, 'processing')])
 

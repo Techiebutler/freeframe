@@ -236,7 +236,7 @@ export function FolderCard({
       <ContextMenuArea items={contextMenu ?? menuItems}>
       <div
         className={cn(
-          'group relative rounded-lg border bg-bg-tertiary/50 cursor-pointer transition-all hover:border-border-focus hover:scale-[1.01]',
+          'group relative rounded-lg border bg-bg-tertiary/50 cursor-pointer transition-all [@media(hover:hover)]:hover:border-border-focus [@media(hover:hover)]:hover:scale-[1.01]',
           selected ? 'ring-2 ring-accent border-accent/50' : 'border-border',
           (isDragOver || fileDragActive) && 'ring-2 ring-accent/50 bg-accent/5',
           className,
@@ -261,7 +261,7 @@ export function FolderCard({
               <DotsMenu items={menuItems}>
                 <button
                   aria-label={`${folder.name} menu`}
-                  className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 flex items-center justify-center h-6 w-6 rounded hover:bg-bg-hover transition-opacity shrink-0"
+                  className="opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 data-[state=open]:opacity-100 flex items-center justify-center h-6 w-6 rounded [@media(hover:hover)]:hover:bg-bg-hover transition-opacity shrink-0"
                   // Opening the menu is not a click on the folder.
                   onClick={(e) => e.stopPropagation()}
                 >

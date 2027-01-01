@@ -71,7 +71,8 @@ def _stuck_db(stuck, output=None, trashed=False):
     return db
 
 
-def _drive_process_asset(retries: int, retry_raises: BaseException):
+def _drive_process_asset(retries: int, retry_raises: BaseException,
+                         fails_with: BaseException | None = None):
     """Run the REAL process_asset body and force its transcode to fail.
 
     Deliberately not a re-implementation of the except-branch. The previous
@@ -104,7 +105,7 @@ def _drive_process_asset(retries: int, retry_raises: BaseException):
         with patch.object(transcode_tasks, "SessionLocal", return_value=db), \
              patch.object(transcode_tasks, "get_s3_client", return_value=MagicMock()), \
              patch.object(transcode_tasks, "_process_video",
-                          side_effect=RuntimeError("ffmpeg blew up")), \
+                          side_effect=fails_with or RuntimeError("ffmpeg blew up")), \
              patch.object(transcode_tasks, "_publish_event",
                           side_effect=lambda p, t, pl: (published.append(t), payloads.append(pl))), \
              patch.object(task, "retry", side_effect=retry_raises) as retry_mock:
@@ -113,6 +114,8 @@ def _drive_process_asset(retries: int, retry_raises: BaseException):
                 outcome = "returned"
             except Retry:
                 outcome = "retry_scheduled"
+            except SystemExit:
+                outcome = "stopped"
             except Exception:
                 outcome = "raised"
             retry_calls = retry_mock.call_count
