@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -20,13 +20,22 @@ const LABEL = 'Sign in with Example'
 beforeEach(() => {
   vi.resetAllMocks()
   h.user = { email: 'me@example.com', oidc_connected: false }
-  useBrandingStore.setState({ loaded: true, oidcButtonLabel: LABEL })
+  useBrandingStore.setState({ loaded: true, oidcButtonLabel: LABEL, oidcButtonIconUrl: null })
 })
 
 it('is not there while single sign-on is not set up', () => {
   useBrandingStore.setState({ oidcButtonLabel: null })
   render(<ProfilePage />)
   expect(screen.queryByText('Single sign-on')).not.toBeInTheDocument()
+})
+
+it.each([true, false])('shows the picture of the provider (connected: %s)', (connected) => {
+  h.user = { email: 'me@example.com', oidc_connected: connected }
+  const { container } = render(<ProfilePage />)
+  const icon = () => container.querySelector('img')
+  expect(icon()).toBeNull()
+  act(() => useBrandingStore.setState({ oidcButtonIconUrl: 'https://id.example.com/icon.svg' }))
+  expect(icon()).toHaveAttribute('src', 'https://id.example.com/icon.svg')
 })
 
 const button = (name: string) => screen.getByRole('button', { name })

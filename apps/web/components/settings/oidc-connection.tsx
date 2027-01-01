@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
 import { startOidc } from '@/lib/oidc'
+import { OidcIcon } from '@/components/auth/oidc-icon'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -105,11 +106,14 @@ export function OidcConnection({ buttonLabel }: { buttonLabel: string }) {
         </form>
       ) : (
         <>
-          <p className="text-sm text-text-secondary">
-            {connected
-              ? `Connected. You can use “${buttonLabel}” on the sign-in page.`
-              : `Connect your account once to use “${buttonLabel}” on the sign-in page. We’ll email you a code first.`}
-          </p>
+          <div className="flex items-center gap-3">
+            <OidcIcon />
+            <p className="text-sm text-text-secondary">
+              {connected
+                ? `Connected. You can use “${buttonLabel}” on the sign-in page.`
+                : `Connect your account once to use “${buttonLabel}” on the sign-in page. We’ll email you a code first.`}
+            </p>
+          </div>
           {error && <p className="text-xs text-status-error">{error}</p>}
           <Button
             ref={connectRef}

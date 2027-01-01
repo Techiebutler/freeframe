@@ -774,7 +774,7 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | OpenID Connect provider for [single sign-on](#single-sign-on-openid-connect). Off until both are set | *(empty)* |
 | `OIDC_CLIENT_SECRET` | Secret of the client at that provider. Empty for a public client | *(empty)* |
 | `OIDC_BUTTON_LABEL` | Text of the button on the sign-in page. Keep it short, it stays on one line | `Sign in with single sign-on` |
-| `OIDC_BUTTON_ICON_URL` | Address of a small square picture shown in that button, loaded by the visitor's browser. For Nextcloud, `/core/img/favicon.svg` on its domain | *(empty)* |
+| `OIDC_BUTTON_ICON_URL` | Address of a small square picture shown in that button and under **Settings → Profile → Single sign-on**, loaded by the visitor's browser. For Nextcloud, `/core/img/favicon.svg` on its domain | *(empty)* |
 | `FRONTEND_URL` | Your FreeFrame URL (with https://) | (required) |
 | `DOMAIN` | Your domain; required with `docker-compose.https.yml`, which requests the certificate | (optional) |
 | `ACME_EMAIL` | Email for Let's Encrypt notifications; required with `docker-compose.https.yml` | (optional) |
