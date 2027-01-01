@@ -84,8 +84,8 @@ def test_the_geometry_follows_the_tone_map(is_hdr, dv_software, colour_step):
 
 # ── the transcode ─────────────────────────────────────────────────────────────
 
-def _thumbnail_vf(video_stream: dict) -> str:
-    """The -vf of the poster-frame command a mocked transcode() runs."""
+def _thumbnail_commands(video_stream: dict) -> list[list[str]]:
+    """The poster-frame commands a mocked transcode() runs, none of which makes a file."""
     calls: list[list[str]] = []
 
     def run(cmd, **_kwargs):
@@ -112,14 +112,20 @@ def _thumbnail_vf(video_stream: dict) -> str:
          patch("shutil.rmtree"):
         asyncio.run(FFmpegTranscoder(s3, "bucket").transcode(job))
 
-    thumbs = [c for c in calls if "-frames:v" in c and "-vf" in c]
-    assert len(thumbs) == 1, calls
-    return thumbs[0][thumbs[0].index("-vf") + 1]
+    return [c for c in calls if "-frames:v" in c and "-vf" in c]
 
 
 @pytest.mark.parametrize("stream, is_hdr", [(SDR, False), (HDR, True)])
 def test_transcode_uses_the_thumbnail_filter(stream, is_hdr):
-    assert _thumbnail_vf(stream) == _thumbnail_filter(is_hdr=is_hdr, dv_software=False)
+    middle, start = _thumbnail_commands(stream)
+    expected = _thumbnail_filter(is_hdr=is_hdr, dv_software=False)
+
+    # The middle of six seconds, then the start since the first gave no picture:
+    # the same tone map and geometry either way.
+    assert middle[middle.index("-ss") + 1] == "3.000"
+    assert middle[middle.index("-vf") + 1] == expected.replace("thumbnail,", "thumbnail=24,", 1)
+    assert "-ss" not in start
+    assert start[start.index("-vf") + 1] == expected
 
 
 # ── on real ffmpeg ────────────────────────────────────────────────────────────

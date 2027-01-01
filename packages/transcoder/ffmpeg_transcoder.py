@@ -2810,7 +2810,12 @@ class FFmpegTranscoder(BaseTranscoder):
                 "-vf", thumb_vf, "-q:v", "2", "-frames:v", "1",
                 str(work_dir / "thumb_%04d.jpg"),
             ]
-            self._run(thumb_cmd, label="ffmpeg")
+            # Imported here: thumbnail.py builds on this module.
+            from .thumbnail import automatic_thumbnail
+            if not automatic_thumbnail(input_url, thumb_path, meta.duration_seconds or 0, thumb_vf):
+                # The start: too short to have a middle, blank all through, or not
+                # to be read from anywhere else.
+                self._run(thumb_cmd, label="ffmpeg")
             thumbnail_key = f"{job.output_s3_prefix}/thumbnail.jpg"
             uploaded_thumb = False
             if thumb_path.exists():
