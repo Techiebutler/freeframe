@@ -19,7 +19,7 @@ import {
   Globe,
   Lock,
 } from "lucide-react";
-import { cn, formatTime, formatTimecode, formatFrames } from "@/lib/utils";
+import { cn, formatTime, formatTimecode, formatFrames, versionFps } from "@/lib/utils";
 import { useReviewStore } from "@/stores/review-store";
 import { useReview } from "./review-provider";
 import { useDrawing } from "@/hooks/use-drawing";
@@ -223,6 +223,7 @@ export function CommentInput({
     setDrawingColor,
     setPendingAnnotation,
     setActiveAnnotation,
+    currentVersion,
   } = useReviewStore();
   const playheadTime = playheadTimeOverride ?? storePlayheadTime;
 
@@ -285,16 +286,18 @@ export function CommentInput({
   const canAnnotate = assetType !== "audio" && assetType !== "file" && !disableAnnotations;
   const hasTimecode = assetType === "video" || assetType === "audio";
 
+  const fps = versionFps(currentVersion) ?? 24;
+
   function displayTime(seconds: number): string {
     switch (timeFormat) {
       case "frames":
-        return formatFrames(seconds);
+        return formatFrames(seconds, fps);
       case "standard":
         return formatTime(seconds);
       case "timecode":
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
       default:
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
     }
   }
   const hasAnnotation =
@@ -442,6 +445,24 @@ export function CommentInput({
     }
   }
 
+  const sendButton = (
+    <button
+      // Keeps the text box focused. Losing it closes a phone's keyboard, and the
+      // button moves away before the tap lands.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={handleSubmit}
+      disabled={!body.trim() || submitting}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-accent text-text-primary hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+      title="Send (Enter)"
+    >
+      {submitting ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <Send className="h-3.5 w-3.5" />
+      )}
+    </button>
+  );
+
   return (
     <div
       className={cn(
@@ -487,6 +508,10 @@ export function CommentInput({
               }}
               rows={1}
             />
+            {/* The drawing tools take the whole line below, where Send usually is. */}
+            {canAnnotate && drawingActive && (
+              <span className="shrink-0 self-end p-1">{sendButton}</span>
+            )}
           </div>
 
           {/* Mention dropdown */}
@@ -699,19 +724,7 @@ export function CommentInput({
                 </div>
               )}
 
-              {/* Submit */}
-              <button
-                onClick={handleSubmit}
-                disabled={!body.trim() || submitting}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-accent text-text-primary hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                title="Send (Enter)"
-              >
-                {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {sendButton}
             </div>
           </div>
         )}
