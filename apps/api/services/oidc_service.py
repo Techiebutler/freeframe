@@ -21,6 +21,7 @@ import jwt
 from fastapi import HTTPException
 
 from ..config import settings
+from ..schemas.oidc import OidcCallback
 from .auth_service import decode_token
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,14 @@ SIGNING_ALGORITHMS = (
 
 UNAVAILABLE_DETAIL = "The sign-in provider is not answering right now. Try again in a moment."
 EXPIRED_DETAIL = "This sign-in has expired or was cancelled. Please start again."
+NOT_COMPLETED_DETAIL = (
+    "The sign-in provider could not complete this sign-in. Please start again, "
+    "and tell an admin if it keeps happening."
+)
+NOT_ACCEPTED_DETAIL = (
+    "The sign-in provider did not accept the request. Single sign-on may not be "
+    "set up correctly, so please tell an admin."
+)
 REFUSED_DETAIL = (
     "The sign-in provider's answer could not be accepted. Please start again, "
     "and tell an admin if it keeps happening."
@@ -53,6 +62,25 @@ _TOKEN_ERRORS = frozenset({
     "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
     "unsupported_grant_type", "invalid_scope",
 })
+
+# What the provider can send back in place of a code: RFC 6749 section 4.1.2.1 and
+# OpenID Connect Core section 3.1.2.6. It arrives through the browser, so nothing
+# else is logged.
+_AUTHORIZATION_ERRORS = frozenset({
+    "invalid_request", "unauthorized_client", "access_denied", "unsupported_response_type",
+    "invalid_scope", "server_error", "temporarily_unavailable", "interaction_required",
+    "login_required", "account_selection_required", "consent_required", "invalid_request_uri",
+    "invalid_request_object", "request_not_supported", "request_uri_not_supported",
+    "registration_not_supported",
+})
+
+# Any other one means the request itself was wrong, so the setup is.
+_ERROR_DETAILS = {
+    "access_denied": EXPIRED_DETAIL,
+    "server_error": NOT_COMPLETED_DETAIL,
+    # Overloaded, or Keycloak's answer to someone who took too long.
+    "temporarily_unavailable": NOT_COMPLETED_DETAIL,
+}
 
 _documents: dict[str, tuple[float, dict]] = {}
 
@@ -158,20 +186,28 @@ def start(purpose: Purpose, user_id: uuid.UUID | None = None) -> tuple[str, str]
 
 
 def redeem(
-    ticket: str, state: str, code: str, purpose: Purpose, user_id: uuid.UUID | None = None
+    callback: OidcCallback, purpose: Purpose, user_id: uuid.UUID | None = None
 ) -> tuple[str, str]:
     """Trade the provider's code for the verified (issuer, subject) behind it."""
-    attempt = decode_token(ticket)
+    attempt = decode_token(callback.ticket)
     if (
         not attempt
         or attempt.get("type") != TICKET_TYPE
         or attempt["purpose"] != purpose
         or attempt["user_id"] != (str(user_id) if user_id else None)
-        or attempt["state"] != state
+        or attempt["state"] != callback.state
     ):
         raise HTTPException(status_code=400, detail=EXPIRED_DETAIL)
+    if not callback.code:
+        logger.warning(
+            "OIDC: the provider sent someone back without a code (%s)",
+            callback.error if callback.error in _AUTHORIZATION_ERRORS else "no standard error code",
+        )
+        raise HTTPException(
+            status_code=400, detail=_ERROR_DETAILS.get(callback.error, NOT_ACCEPTED_DETAIL)
+        )
     provider = _provider()
-    id_token = _exchange_code(provider, code, attempt["verifier"])
+    id_token = _exchange_code(provider, callback.code, attempt["verifier"])
     try:
         claims = _verified_claims(provider, id_token, attempt["nonce"])
     except (jwt.PyJWTError, ValueError, TypeError, AttributeError) as exc:

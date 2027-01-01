@@ -86,7 +86,7 @@ def start(body: OidcStartRequest, current_user: User | None = Depends(get_option
 @router.post("/login", response_model=TokenResponse, response_model_exclude_none=True, dependencies=[Depends(require_same_origin_for_web), Depends(rate_limit("oidc_login", 30, 60))])
 def login(body: OidcCallback, request: Request, response: Response, db: Session = Depends(get_db)):
     """Sign in the account connected to this login. Never creates or connects one."""
-    issuer, subject = oidc_service.redeem(body.ticket, body.state, body.code, "login")
+    issuer, subject = oidc_service.redeem(body, "login")
     user = db.query(User).filter(
         User.oidc_issuer == issuer,
         User.oidc_subject == subject,
@@ -109,7 +109,7 @@ def connect(body: OidcCallback, db: Session = Depends(get_db), current_user: Use
     user_id = current_user.id
     # Hands the connection back to the pool while the provider takes its time.
     db.rollback()
-    identity = oidc_service.redeem(body.ticket, body.state, body.code, "connect", user_id)
+    identity = oidc_service.redeem(body, "connect", user_id)
     # Read again: the account may have been deleted or deactivated meanwhile.
     user = get_user_by_id(db, user_id)
     if not user or user.status == UserStatus.deactivated:

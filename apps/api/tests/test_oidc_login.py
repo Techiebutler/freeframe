@@ -743,6 +743,33 @@ def test_a_redirect_is_not_followed_but_logged(api, provider, person, caplog, pa
     assert "s3cret" not in line and "\x1b" not in line and "\u2028" not in line
 
 
+@pytest.mark.parametrize("error, logged, detail", [
+    ("access_denied", "access_denied", oidc_service.EXPIRED_DETAIL),
+    ("temporarily_unavailable", "temporarily_unavailable", oidc_service.NOT_COMPLETED_DETAIL),
+    ("server_error", "server_error", oidc_service.NOT_COMPLETED_DETAIL),
+    ("unauthorized_client", "unauthorized_client", oidc_service.NOT_ACCEPTED_DETAIL),
+    ("invalid_scope", "invalid_scope", oidc_service.NOT_ACCEPTED_DETAIL),
+    ("made up\nERROR forged line", "no standard error code", oidc_service.NOT_ACCEPTED_DETAIL),
+])
+@pytest.mark.parametrize("purpose", ["login", "connect"])
+def test_an_error_from_the_provider_is_logged_and_told_apart(api, provider, person, caplog, purpose, error, logged, detail):
+    headers = bearer(person())
+    body = {**begin(api, provider, purpose, headers), "code": "", "error": error}
+    answer = api.post(f"/auth/oidc/{purpose}", json=body, headers=headers)
+    assert (answer.status_code, answer.json()) == (400, {"detail": detail})
+    assert [r.getMessage() for r in caplog.records if r.name == oidc_service.__name__] == [
+        f"OIDC: the provider sent someone back without a code ({logged})"
+    ]
+    assert provider.fetched("/token") == 0
+
+
+@pytest.mark.parametrize("changes", [{"state": "other"}, {"ticket": "forged"}], ids=str)
+def test_an_error_without_an_attempt_behind_it_is_not_logged(api, provider, caplog, changes):
+    body = {**begin(api, provider), "code": "", "error": "unauthorized_client", **changes}
+    assert api.post("/auth/oidc/login", json=body).json() == {"detail": oidc_service.EXPIRED_DETAIL}
+    assert "OIDC" not in caplog.text
+
+
 @pytest.mark.parametrize("answer", [
     httpx.InvalidURL("control character"), httpx.Response(500, json={}), httpx.Response(404, json={}),
     httpx.Response(302, headers={"location": "/"}),
