@@ -99,8 +99,9 @@ class Settings(BaseSettings):
     # A `failed` version whose master is still in storage (a transcode that failed)
     # is kept.
     # A version claimed as `processing` whose transcode never ran is re-dispatched
-    # after this long. It must stay comfortably above the transcoder's own 4-hour
-    # ceiling, or a legitimately slow encode gets a second worker on top of it.
+    # after this long without a sign of work. It must stay comfortably above 4 hours,
+    # the limit for an encode of unknown length, which cannot show progress, or a
+    # legitimately slow one gets a second worker on top of it.
     # 0 disables the sweep, and with it the faster one for a transcode whose worker
     # died (every two minutes, `recover_dead_transcodes`).
     stuck_processing_timeout_hours: int = 6

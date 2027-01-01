@@ -662,16 +662,16 @@ def requeue_stuck_processing():
     (default 3), because one that kills its worker every time (OOM, a segfault)
     would otherwise be re-sent forever. `recover_dead_transcodes` below finds
     those within minutes and counts towards the same cap. Here each re-dispatch
-    stamps `last_activity_at`, and so does the start of every `process_asset`
-    attempt, so the version has to sit a full timeout window without an attempt
-    starting before it is counted again: with the defaults it is re-sent at 6, 12
-    and 18 hours and marked failed at 24.
+    stamps `last_activity_at`, and so do the start of every `process_asset`
+    attempt and an encode that is getting on, so the version has to sit a full
+    timeout window without either before it is counted again: with the defaults
+    it is re-sent at 6, 12 and 18 hours and marked failed at 24.
     A cap of 0 disables that limit.
 
     A version whose asset or project is in the trash is not re-sent; it is marked
-    failed once it is past the cutoff. No attempt has started on it for a full
-    timeout window, which is longer than the transcoder's 4-hour ceiling, so
-    nothing is still writing it, and leaving it at `processing` would keep Delete
+    failed once it is past the cutoff. Nothing has moved on it for a full
+    timeout window, which is longer than the 4 hours an encode without progress
+    gets, so nothing is still writing it, and leaving it at `processing` would keep Delete
     permanently and Empty trash refusing it.
     """
     hours = settings.stuck_processing_timeout_hours
@@ -709,8 +709,9 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
     cap marked failed. `now` is a parameter so a test can age rows between sweeps.
     """
     now = now or datetime.now(timezone.utc)
-    # The cutoff must clear the transcoder's own 4-hour ceiling, or a legitimately
-    # slow encode gets a second worker started on top of the one still running.
+    # An encode that shows progress moves `last_activity_at` (`_record_activity`).
+    # One of unknown length shows none and is stopped after 4 hours, which the
+    # cutoff must clear, or it gets a second worker on top of the one running.
     cutoff = now - timedelta(hours=hours)
     stuck = (
         db.query(AssetVersion, Asset.project_id, _parent_trashed())

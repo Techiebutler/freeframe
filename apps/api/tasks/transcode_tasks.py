@@ -4,6 +4,7 @@ import os
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
 
 # Ensure the workspace root is on the path
@@ -250,6 +251,37 @@ def _instance_compression_level(db):
     return row.compression_level if row else None
 
 
+# How often a transcode that is getting on says so. Far below the shortest
+# useful STUCK_PROCESSING_TIMEOUT_HOURS, and rare enough to cost nothing.
+_ACTIVITY_SECONDS = 300
+
+
+def _record_activity(version_id) -> None:
+    """Move `last_activity_at` of a version whose transcode is getting on.
+
+    The sweep for stuck versions and the storage page take a version that was
+    quiet for STUCK_PROCESSING_TIMEOUT_HOURS for abandoned, and the encode of a
+    long master can take longer than that.
+
+    In a session of its own: the task's is in the middle of its work. Best
+    effort, like the progress it comes with.
+    """
+    db = SessionLocal()
+    try:
+        db.query(AssetVersion).filter(
+            AssetVersion.id == version_id,
+            AssetVersion.processing_status == ProcessingStatus.processing,
+        ).update(
+            {AssetVersion.last_activity_at: datetime.now(timezone.utc)},
+            synchronize_session=False,
+        )
+        db.commit()
+    except Exception as exc:
+        log.warning("could not record activity for version %s: %s", version_id, exc)
+    finally:
+        db.close()
+
+
 def _process_video(
     db, asset, version, media_file, s3, output_prefix, *,
     final_attempt: bool = False,
@@ -265,8 +297,15 @@ def _process_video(
     # draining ffmpeg's stdout -- so paying it ~100 times would stall the encode
     # behind a full pipe. One failure is enough to stop trying for this job.
     progress_ok = {"enabled": True, "high_water": -1}
+    # The attempt stamped the version when it started.
+    activity = {"version_id": version.id, "at": time.monotonic()}
 
     def _on_progress(percent: int) -> None:
+        # Before anything that returns: this is the encode moving, whether or
+        # not there is someone to tell and how far an earlier attempt came.
+        if time.monotonic() - activity["at"] >= _ACTIVITY_SECONDS:
+            activity["at"] = time.monotonic()
+            _record_activity(activity["version_id"])
         if not progress_ok["enabled"]:
             return
         # A hardware attempt that fails at runtime is retried on the software
