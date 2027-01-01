@@ -24,6 +24,7 @@ from ..models.user import User
 from ..models.activity import Mention, ActivityLog, Notification
 from ..services.owned_keys import is_project_logo_key
 from ..services.asset_locks import lock_assets
+from ..services.transcode_heartbeat import forget, is_dead
 from ..services.versions import newer_version_ready
 from ..services.s3_service import (
     list_stale_multipart_uploads, abort_multipart_upload, delete_object, delete_prefix, list_keys,
@@ -658,11 +659,13 @@ def requeue_stuck_processing():
     broker restart.
 
     Re-dispatches of one version are capped by `stuck_processing_max_requeues`
-    (default 3), because a worker killed outright (OOM, a segfault) would
-    otherwise be re-sent forever. Each re-dispatch stamps `last_activity_at`, and
-    so does the start of every `process_asset` attempt, so the version has to sit
-    a full timeout window without an attempt starting before it is counted again:
-    with the defaults it is re-sent at 6, 12 and 18 hours and marked failed at 24.
+    (default 3), because one that kills its worker every time (OOM, a segfault)
+    would otherwise be re-sent forever. `recover_dead_transcodes` below finds
+    those within minutes and counts towards the same cap. Here each re-dispatch
+    stamps `last_activity_at`, and so does the start of every `process_asset`
+    attempt, so the version has to sit a full timeout window without an attempt
+    starting before it is counted again: with the defaults it is re-sent at 6, 12
+    and 18 hours and marked failed at 24.
     A cap of 0 disables that limit.
 
     A version whose asset or project is in the trash is not re-sent; it is marked
@@ -683,8 +686,13 @@ def requeue_stuck_processing():
     finally:
         db.close()
 
-    # Announce only what the commit made true, as `process_asset` does after its
-    # last retry. Only the cap path: a trashed asset has no page left to update.
+    _announce_capped(capped)
+    return requeued
+
+
+def _announce_capped(capped) -> None:
+    """Announce only what the commit made true, as `process_asset` does after its
+    last retry. Only the cap path: a trashed asset has no page left to update."""
     from .transcode_tasks import _notify_webhook, _publish_event
     for project_id, asset_id, version_id in capped:
         _publish_event(str(project_id), "transcode_failed", {
@@ -693,7 +701,6 @@ def requeue_stuck_processing():
             "error": "Transcode did not finish after repeated attempts",
         })
         _notify_webhook("transcode_failed", str(asset_id), str(version_id))
-    return requeued
 
 
 def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
@@ -705,12 +712,8 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
     # The cutoff must clear the transcoder's own 4-hour ceiling, or a legitimately
     # slow encode gets a second worker started on top of the one still running.
     cutoff = now - timedelta(hours=hours)
-    from .celery_app import send_task_safe
-    from .transcode_tasks import process_asset
-
-    parent_trashed = or_(Asset.deleted_at.isnot(None), Project.deleted_at.isnot(None))
     stuck = (
-        db.query(AssetVersion, Asset.project_id, parent_trashed)
+        db.query(AssetVersion, Asset.project_id, _parent_trashed())
         .join(Asset, Asset.id == AssetVersion.asset_id)
         .join(Project, Project.id == Asset.project_id)
         .filter(
@@ -731,10 +734,27 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
     if stuck:
         lock_assets(db, Asset.id.in_({v.asset_id for v, _, _ in stuck}))
 
+    requeued, capped = _recover(db, stuck, hours, now)
+    if stuck:
+        log.info("requeue: %s stuck, %s re-dispatched", len(stuck), requeued)
+    return requeued, capped
+
+
+def _recover(db, stuck, hours: int, now: datetime):
+    """Settle versions with no transcode behind them: `ready` if the output is
+    there, `failed` under a trashed parent or past the cap, sent again otherwise.
+    `stuck` holds (version, project_id, parent trashed), their assets locked.
+    """
+    from .celery_app import send_task_safe
+    from .transcode_tasks import process_asset
+
     requeued = 0
     capped = []
     cap = settings.stuck_processing_max_requeues
     for v, project_id, trashed in stuck:
+        # Before anything is sent, or it could be the new run's. Otherwise the
+        # sweep for dead workers would send this version a second time.
+        forget(v.id)
         # A version whose output is already written finished its transcode and
         # simply never had its status updated. Re-running it would redo hours
         # of work to reach the same bytes, so treat the output as the truth.
@@ -771,10 +791,80 @@ def _requeue_stuck_processing(db, hours: int, now: datetime | None = None):
         send_task_safe(process_asset, str(v.asset_id), str(v.id))
         log.info("requeue: re-dispatched transcode for version %s", v.id)
         requeued += 1
-
-    if stuck:
-        log.info("requeue: %s stuck, %s re-dispatched", len(stuck), requeued)
     return requeued, capped
+
+
+@celery_app.task(name="recover_dead_transcodes", ignore_result=True)
+def recover_dead_transcodes():
+    """Every two minutes: send a transcode again when the worker running it died.
+
+    Such a version has a heartbeat that stopped (see `transcode_heartbeat`), so
+    it need not wait out the timeout of the hourly sweep above. A version still
+    waiting in the queue never had one and is left to that sweep. Re-dispatches
+    count towards the same cap, so a file that kills its worker every time ends
+    as failed. Off together with the hourly sweep.
+    """
+    hours = settings.stuck_processing_timeout_hours
+    if hours <= 0:
+        return 0
+    db = SessionLocal()
+    try:
+        requeued, capped = _recover_dead_transcodes(db, hours)
+        db.commit()
+    finally:
+        db.close()
+    _announce_capped(capped)
+    return requeued
+
+
+def _recover_dead_transcodes(db, hours: int):
+    """The work of `recover_dead_transcodes` on `db`, without the commit."""
+    dead = _dead(_processing_version_ids(db))
+    if not dead:
+        return 0, []
+
+    # Assets first, then their versions: the order `_requeue_stuck_processing`
+    # explains. Everything is read again under the lock, since another pass may
+    # have dealt with a version meanwhile.
+    lock_assets(db, Asset.id.in_(
+        db.query(AssetVersion.asset_id).filter(AssetVersion.id.in_(dead))
+    ))
+    dead = _dead(dead)
+    stuck = (
+        db.query(AssetVersion, Asset.project_id, _parent_trashed())
+        .join(Asset, Asset.id == AssetVersion.asset_id)
+        .join(Project, Project.id == Asset.project_id)
+        .filter(
+            AssetVersion.id.in_(dead),
+            AssetVersion.processing_status == ProcessingStatus.processing,
+            AssetVersion.deleted_at.is_(None),
+        )
+        .populate_existing()
+        .all()
+    )
+    requeued, capped = _recover(db, stuck, hours, datetime.now(timezone.utc))
+    if stuck:
+        log.warning("recover: %s transcode(s) lost their worker, %s re-dispatched", len(stuck), requeued)
+    return requeued, capped
+
+
+def _dead(version_ids) -> list:
+    try:
+        return [version_id for version_id in version_ids if is_dead(version_id)]
+    except Exception as exc:
+        log.warning("recover: could not read the heartbeats: %s", exc)
+        return []
+
+
+def _processing_version_ids(db) -> list:
+    return [row[0] for row in db.query(AssetVersion.id).filter(
+        AssetVersion.processing_status == ProcessingStatus.processing,
+        AssetVersion.deleted_at.is_(None),
+    )]
+
+
+def _parent_trashed():
+    return or_(Asset.deleted_at.isnot(None), Project.deleted_at.isnot(None))
 
 
 def _fail_if_still_processing(db, version_id) -> bool:

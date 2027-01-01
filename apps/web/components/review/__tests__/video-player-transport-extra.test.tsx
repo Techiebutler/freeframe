@@ -95,7 +95,7 @@ describe('extra transport controls', () => {
 // Before playback the player shows the version's thumbnail rather than the
 // first frame, which is often black or a slate (#703).
 describe('poster', () => {
-  afterEach(() => useReviewStore.setState({ isDrawingMode: false }))
+  afterEach(() => useReviewStore.setState({ isDrawingMode: false, seekTarget: null }))
 
   /** The <video>, with a readyState and a currentTime that records seeks. */
   function renderWithPoster() {
@@ -153,6 +153,15 @@ describe('poster', () => {
     act(() => useReviewStore.setState({ isDrawingMode: true }))
     expect(video.hasAttribute('poster')).toBe(false)
     expect(seeks).toEqual([12.5])
+  })
+
+  it('drops it when a comment at 0:00 is opened before the metadata has loaded', () => {
+    stubWidth(1024)
+    const { container } = render(<VideoPlayer {...props} poster="https://s3/thumb.jpg" />)
+    const video = container.querySelector('video')!
+    expect(video.readyState).toBe(0)
+    act(() => useReviewStore.getState().seekTo(0, true))
+    expect(video.hasAttribute('poster')).toBe(false)
   })
 
   it('stays gone after it was dropped, a new thumbnail URL included', () => {

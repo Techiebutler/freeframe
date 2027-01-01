@@ -129,3 +129,36 @@ def test_share_comments_accepts_latest_only(
 
     assert resp.status_code == 200, resp.text
     assert resp.json() == []
+
+
+@patch("apps.api.routers.share.validate_asset_in_share")
+@patch("apps.api.routers.share._get_asset")
+@patch("apps.api.services.permissions.validate_share_link")
+def test_guest_versions_include_each_version_frame_rate(
+    mock_validate_link, mock_get_asset, mock_validate_in_share, client, mock_db
+):
+    link = MagicMock()
+    link.password_hash = None
+    link.show_versions = True
+    mock_validate_link.return_value = link
+
+    asset = MagicMock()
+    asset.id = uuid.uuid4()
+    asset.current_version_id = None
+    mock_get_asset.return_value = asset
+    mock_validate_in_share.return_value = None
+
+    versions = [_ready_version(2), _ready_version(1)]
+    files = [
+        SimpleNamespace(version_id=versions[0].id, fps=25.0),
+        SimpleNamespace(version_id=versions[1].id, fps=None),
+    ]
+    mock_db.order_by.return_value = mock_db
+    mock_db.all.side_effect = [versions, files]
+
+    resp = client.get(f"/share/tok/assets/{asset.id}/versions")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert [v["version_number"] for v in body] == [2, 1]
+    assert [v["fps"] for v in body] == [25.0, None]
