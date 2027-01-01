@@ -150,6 +150,26 @@ describe('LoginForm with single sign-on', () => {
     expect(oidcButton()).toBeInTheDocument()
   })
 
+  it.each(['magic_code', 'password', 'oidc'] as const)('offers the mailed code only, to connect a login (%s)', (defaultLoginMode) => {
+    setBranding({ loaded: true, defaultLoginMode, oidcButtonLabel })
+    render(<LoginForm connect={{ ticket: 't1', returnTo: null, onRefused: vi.fn() }} />)
+    expect(screen.getByRole('heading', { name: 'Connect your account' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'Send code' })])
+  })
+
+  it('signs in by code without a ticket, which the API would refuse', async () => {
+    setBranding({ loaded: true, oidcButtonLabel })
+    sendMagicCode.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('enough'))
+    await requestCodeFor('me@example.com')
+    fireEvent.paste(screen.getAllByRole('textbox')[0], { clipboardData: { getData: () => '246802' } })
+    await screen.findByText(/please try again/i)
+    // As it leaves the browser: JSON drops what is undefined, but not an empty string.
+    expect(JSON.parse(JSON.stringify(sendMagicCode.mock.calls))).toEqual([
+      ['/auth/send-magic-code', { email: 'me@example.com' }],
+      ['/auth/verify-magic-code', { email: 'me@example.com', code: '246802' }],
+    ])
+  })
+
   it('goes straight to password from the button', () => {
     setBranding({ loaded: true, defaultLoginMode: 'oidc', oidcButtonLabel })
     render(<LoginForm />)

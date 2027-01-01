@@ -8,6 +8,7 @@ import { ensureAccessToken, setTokens } from '@/lib/auth'
 import { takePendingOidc } from '@/lib/oidc'
 import { safeInternalPath } from '@/lib/safe-redirect'
 import { useAuthStore } from '@/stores/auth-store'
+import { LoginForm } from '@/components/auth/login-form'
 import { Button } from '@/components/ui/button'
 import type { AuthTokens } from '@/types'
 
@@ -20,6 +21,7 @@ export default function OidcReturnPage() {
   const [error, setError] = useState('')
   const [connecting, setConnecting] = useState(false)
   const [notConnected, setNotConnected] = useState(false)
+  const [offer, setOffer] = useState<{ name: string; ticket: string; returnTo: string | null } | null>(null)
   const started = useRef(false)
 
   useEffect(() => {
@@ -53,7 +55,14 @@ export default function OidcReturnPage() {
         await useAuthStore.getState().fetchUser()
         router.replace(safeInternalPath(pending.returnTo))
       } catch (err) {
-        setNotConnected(err instanceof ApiError && err.code === 'oidc_not_connected')
+        if (err instanceof ApiError && err.code === 'oidc_not_connected') {
+          const { name, connect_ticket: ticket } = err.data ?? {}
+          if (typeof name === 'string' && typeof ticket === 'string') {
+            setOffer({ name, ticket, returnTo: pending.returnTo })
+            return
+          }
+          setNotConnected(true)
+        }
         setError(err instanceof ApiError ? err.detail : 'Something went wrong. Please start again.')
       }
     }
@@ -61,6 +70,29 @@ export default function OidcReturnPage() {
   }, [router])
 
   // Everyone's first sign-in this way ends here, so it is a next step, not an error.
+  if (offer) {
+    return (
+      <>
+        {/* Above both steps: on a shared browser the provider may still have
+            someone else signed in, and their login would open this account. */}
+        <p role="status" className="mb-6 rounded-md border border-border bg-bg-secondary px-3 py-2.5 text-sm text-text-secondary">
+          You&apos;re signed in at your organization&apos;s login as{' '}
+          <bdi className="font-medium text-text-primary break-words">{offer.name}</bdi>.
+          {' '}Not you? Sign out there, then{' '}
+          <Link href="/login" className="text-text-primary underline underline-offset-2">start again</Link>.
+        </p>
+        <LoginForm
+          connect={{
+            ticket: offer.ticket,
+            returnTo: offer.returnTo,
+            onRefused: (message) => { setOffer(null); setError(message) },
+          }}
+        />
+      </>
+    )
+  }
+
+  // The provider did not say whose login it is, so the profile is the way.
   if (notConnected) {
     return (
       <div className="animate-slide-up">
