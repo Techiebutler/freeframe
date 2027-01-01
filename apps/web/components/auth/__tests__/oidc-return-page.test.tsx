@@ -78,7 +78,8 @@ it('restores the session before connecting, and returns to the profile', async (
 })
 
 it.each([
-  ['cancelled at the provider', '?error=access_denied&state=s1', { purpose: 'login', ticket: 't1', returnTo: null }],
+  ['answered without a state', '?error=invalid_request', { purpose: 'login', ticket: 't1', returnTo: null }],
+  ['answered with a state only', '?state=s1', { purpose: 'login', ticket: 't1', returnTo: null }],
   ['opened in another tab, or reloaded', '?code=c1&state=s1', null],
 ])('says so when the sign-in was %s', async (_case, query, pending) => {
   comeBack(query, pending)
@@ -86,6 +87,21 @@ it.each([
   expect(await screen.findByRole('alert')).toHaveTextContent('expired or was cancelled')
   expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login')
   expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['login', 'Back to sign in'],
+  ['connect', 'Back to your profile'],
+])('hands an error from the provider to the API, and shows what it says (%s)', async (purpose, back) => {
+  answers[`/auth/oidc/${purpose}`] = { status: 400, body: { detail: 'Please tell an admin.' } }
+  comeBack('?error=unauthorized_client&error_description=free+text&state=s1', { purpose, ticket: 't1', returnTo: null })
+  await renderPage()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Please tell an admin.')
+  expect(screen.getByRole('link', { name: back })).toBeInTheDocument()
+  expect(requests(`/auth/oidc/${purpose}`)).toHaveLength(1)
+  expect(JSON.parse(requests(`/auth/oidc/${purpose}`)[0][1].body as string))
+    .toEqual({ error: 'unauthorized_client', state: 's1', ticket: 't1' })
+  expect(screen.queryByText(/free text/)).not.toBeInTheDocument()
 })
 
 it('shows why the API refused, with the way back', async () => {

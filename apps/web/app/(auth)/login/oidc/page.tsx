@@ -32,12 +32,14 @@ export default function OidcReturnPage() {
       const params = new URLSearchParams(window.location.search)
       const code = params.get('code')
       const state = params.get('state')
+      const refusal = params.get('error')
       setConnecting(pending?.purpose === 'connect')
-      if (!pending || !code || !state) {
+      if (!pending || !state || !(code || refusal)) {
         setError('This sign-in has expired or was cancelled. Please start again.')
         return
       }
-      const body = { code, state, ticket: pending.ticket }
+      // The API logs an error from the provider, and words it for people.
+      const body = { ...(code ? { code } : { error: refusal }), state, ticket: pending.ticket }
       try {
         if (pending.purpose === 'connect') {
           // This page loaded from scratch, so the access token may have to be restored.
