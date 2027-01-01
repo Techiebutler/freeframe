@@ -713,6 +713,15 @@ def test_deleting_an_account_frees_its_login(api, provider, person):
     assert answer.status_code == 204
 
 
+def test_deactivating_an_account_forgets_its_login(api, provider, person):
+    admin, user = person(is_superadmin=True), person("alice")
+    for step in ("deactivate", "reactivate"):
+        assert api.patch(f"/admin/users/{user.id}/{step}", headers=bearer(admin)).status_code == 200
+        assert (user.oidc_issuer, user.oidc_subject) == (None, None)
+    answer = sign_in(api, provider)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (403, "oidc_not_connected")
+
+
 # ── the provider's side ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("answer", [
