@@ -21,8 +21,8 @@ beforeEach(() => {
     }
     if (url.includes('/share/tok/assets/a1/versions')) {
       return respond([
-        { id: 'v-2', version_number: 2, processing_status: 'ready', created_at: '', is_current: false },
-        { id: 'v-1', version_number: 1, processing_status: 'ready', created_at: '', is_current: true },
+        { id: 'v-2', version_number: 2, processing_status: 'ready', created_at: '', is_current: false, fps: 30 },
+        { id: 'v-1', version_number: 1, processing_status: 'ready', created_at: '', is_current: true, fps: 25 },
       ])
     }
     return respond([])
@@ -55,5 +55,18 @@ describe('ReviewProvider on a share link', () => {
     expect(result.current.versions.map((v) => [v.id, v.is_current])).toEqual([
       ['v-2', false], ['v-1', true]])
     expect(versionSetAsCurrent(result.current.versions)?.id).toBe('v-1')
+  })
+
+  it('keeps each shared version frame rate so the guest timecode can use it', async () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <ReviewProvider assetId="a1" shareToken="tok">{children}</ReviewProvider>
+    )
+    const { result } = renderHook(() => useReview(), { wrapper })
+    await waitFor(() => expect(result.current.versions).toHaveLength(2))
+
+    expect(result.current.versions.map((v) => [v.id, v.files?.map((f) => f.fps)])).toEqual([
+      ['v-2', [30]], ['v-1', [25]],
+    ])
+    expect(useReviewStore.getState().currentVersion?.files?.map((f) => f.fps)).toEqual([25])
   })
 })

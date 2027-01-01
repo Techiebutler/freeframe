@@ -1961,8 +1961,19 @@ def get_share_asset_versions(
 
     versions = shown_versions(db, link, asset)
     current = next((v for v in versions if v.id == asset.current_version_id), versions[0] if versions else None)
+    fps_by_version: dict[uuid.UUID, Optional[float]] = {}
+    if versions:
+        for media_file in db.query(MediaFile).filter(
+            MediaFile.version_id.in_([v.id for v in versions])
+        ).all():
+            version_id = getattr(media_file, "version_id", None)
+            if version_id is None or version_id in fps_by_version:
+                continue
+            fps_by_version[version_id] = getattr(media_file, "fps", None)
     return [
-        ShareAssetVersionItem.model_validate(v).model_copy(update={"is_current": v is current})
+        ShareAssetVersionItem.model_validate(v).model_copy(
+            update={"is_current": v is current, "fps": fps_by_version.get(v.id)}
+        )
         for v in versions
     ]
 
