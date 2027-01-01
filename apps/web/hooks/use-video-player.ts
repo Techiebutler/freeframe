@@ -277,7 +277,8 @@ export function useVideoPlayer(
       // one on screen, and a comment written now would name that one. Settle just
       // inside the frame that is showing.
       const presented = presentedRef.current
-      presentedRef.current = null
+      // At the end of the clip `ended` comes right after, and needs it.
+      if (!video.ended) presentedRef.current = null
       if (
         !detached && presented !== null && !video.seeking && !video.ended &&
         Math.abs(video.currentTime - presented) < 0.25
@@ -293,9 +294,19 @@ export function useVideoPlayer(
       setVolumeState(video.volume)
       setIsMuted(video.muted)
     }
+    // The picture stays on the last frame, but the clock has run on to the end
+    // of it, or past it where the sound is longer: a comment written now would
+    // name the frame after the last one (#736). Where no frame was reported near
+    // the end (a hidden tab), the clip's length is the closest there is.
     const onEnded = () => {
       setIsPlaying(false)
-      if (!detached) setPlayheadTime(video.duration)
+      const presented = presentedRef.current
+      presentedRef.current = null
+      if (detached) return
+      const shown = presented !== null && Math.abs(video.duration - presented) < 0.25
+      const end = shown ? presented + 0.001 : video.duration
+      setCurrentTime(end)
+      setPlayheadTime(end)
     }
     const onError = () => {
       setIsLoading(false)
