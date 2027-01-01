@@ -850,9 +850,9 @@ def _drive_a_transcode(
                 # is then refused, the run quietly becomes an encode, and a
                 # test that believes it covers the copy path covers nothing.
                 interval = cmd[cmd.index("-read_intervals") + 1]
-                start_text, _, length_text = interval.partition("%+")
+                start_text, _, end_text = interval.partition("%")
                 start = float(start_text) if start_text else 0.0
-                length = float(length_text)
+                length = float(end_text) - (0.0 if end_text.startswith("+") else start)
                 return 0, json.dumps({"packets": [
                     {"pts_time": f"{start + t:.3f}", "flags": "K_"}
                     for t in range(0, int(length) + 1, 2)

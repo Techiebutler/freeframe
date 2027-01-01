@@ -1834,7 +1834,10 @@ class FFmpegTranscoder(BaseTranscoder):
     ) -> str | None:
         """`_copy_keyframe_refusal` for one window, or None if it looks copyable."""
         where = "" if start <= 0 else f" at {start:g}s"
-        interval = f"{start:g}%+{length:g}" if start > 0 else f"%+{length:g}"
+        # An absolute end: ffprobe starts at the sync sample before `start` and
+        # counts a relative one from there, which can leave the last sync sample
+        # of the window unread.
+        interval = f"{start:g}%{start + length:g}" if start > 0 else f"%+{length:g}"
         try:
             probed = self._run(
                 [

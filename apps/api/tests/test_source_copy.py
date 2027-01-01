@@ -11,6 +11,8 @@ that must *not* copy outnumber the ones that must.
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -480,6 +482,29 @@ def test_a_master_that_changes_after_the_first_window_is_encoded():
     )
 
     assert not _copies(cmd)
+
+
+@pytest.mark.parametrize("seconds", [44.3, 61, 77.66])
+def test_the_last_sync_sample_of_a_long_master_is_read(tmp_path, monkeypatch, seconds):
+    # Probed for real (#768): sync samples every 10.4s, and a tail window that
+    # starts between two of them. ffprobe begins at the one before the window, so
+    # a length counted from there ended before the last one, and the stretch to
+    # the end of the file was reported as a gap of 13 to 19s.
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        pytest.skip("needs ffmpeg")
+    master = tmp_path / "master.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi",
+         "-i", f"testsrc=size=160x90:rate=24000/1001:duration={seconds}",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-g", "250", "-keyint_min", "250", "-sc_threshold", "0", str(master)],
+        check=True, timeout=60,
+    )
+    # The input policy only allows http(s), and this master is a local file.
+    monkeypatch.setattr("packages.transcoder.ffmpeg_transcoder.upload_input_args", lambda: [])
+
+    transcoder = FFmpegTranscoder(MagicMock(), "bucket")
+    assert transcoder._copy_keyframe_refusal(str(master), seconds) is None
 
 
 def test_a_trace_that_says_nothing_is_encoded_and_says_why(capsys):
