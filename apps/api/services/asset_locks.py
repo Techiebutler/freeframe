@@ -24,8 +24,8 @@ The convention, as the code keeps it:
 * Doors that write several assets take them here, in one statement: trashing
   and restoring a folder (`routers/folders`), the Storage page's delete
   (`admin_panel.check_gate`), the admin trash restore (`admin_panel.restore`)
-  and the stuck-processing sweep (`tasks/cleanup_tasks`). The sweep and the
-  Storage page then write versions, after the assets.
+  and the sweeps for stuck and for dead transcodes (`tasks/cleanup_tasks`).
+  The sweeps and the Storage page then write versions, after the assets.
 * The admin trash restore locks nothing it refuses (a trashed project, or
   for a version a trashed asset). Its projects in id order; then its assets
   whose project is live as the transaction sees it (the projects it just
