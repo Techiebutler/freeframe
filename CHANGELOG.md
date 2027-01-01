@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A folder in the project grid opens with one tap on a touchscreen.** It still needed a double tap, which opening an asset has not since v1.14. A mouse still selects and opens as before. (#754 by @samleinen)
 - **A share page says "Please try again" when the server is busy or failing.** It said **Link not found** for a rate limit, a server error or a lost connection too, so a client had no reason to reload a link that was fine. (#744, #745 by @ysfce)
 - **A drawing at 0:00 opened from a notification shows over the first frame.** When the comments loaded before the video, the drawing lay over the asset's thumbnail until the first click or key press. (#741, #746 by @ysfce)
+- **The breadcrumb and search open the folder they name on the project page.** With the project already open, only the address changed, and the page stayed on the old folder until a reload. (#733, #747 by @ysfce)
 
 ## [1.25.0] - 2026-12-26
 
