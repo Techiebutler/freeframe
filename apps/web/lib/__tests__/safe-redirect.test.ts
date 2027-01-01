@@ -28,6 +28,18 @@ describe('safeInternalPath', () => {
     expect(safeInternalPath('/\\/evil.example')).toBe('/projects')
   })
 
+  it('rejects a path that the browser resolves to a protocol-relative one', () => {
+    for (const from of ['/x/..//evil', '/.//evil.example', '/..//evil', '/x/%2e%2e//evil', '/x/..\\/evil', '/a/b/../..//evil?x=1']) {
+      expect(safeInternalPath(from), from).toBe('/projects')
+    }
+  })
+
+  it('returns other paths as they came, dot segments and all', () => {
+    for (const from of ['/projects/../settings', '/a//b', '/projects?next=//evil/..//x', '/projects?q=a%20b+c#//x']) {
+      expect(safeInternalPath(from), from).toBe(from)
+    }
+  })
+
   it('rejects targets with control characters or whitespace', () => {
     expect(safeInternalPath('/proj\tects')).toBe('/projects')
     expect(safeInternalPath('/\n//evil.example')).toBe('/projects')
