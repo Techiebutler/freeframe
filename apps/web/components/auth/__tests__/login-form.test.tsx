@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-const push = vi.fn()
-const replace = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace }) }))
-
 const sendMagicCode = vi.fn()
 vi.mock('@/lib/api', () => ({
   api: { post: (...args: unknown[]) => sendMagicCode(...args) },
@@ -230,8 +226,16 @@ describe('LoginForm destination after signing in', () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
-    window.history.replaceState(null, '', '/')
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
+
+  /** A full page load, so it is the address bar that changes, not the router. */
+  function arriveAt(search: string) {
+    const replace = vi.fn()
+    vi.stubGlobal('location', { search, replace })
+    return replace
+  }
 
   async function signInWithPassword() {
     setBranding({ loaded: true, defaultLoginMode: 'password' })
@@ -251,15 +255,34 @@ describe('LoginForm destination after signing in', () => {
     ['password', signInWithPassword],
     ['code', signInWithCode],
   ])('opens the page asked for after a %s sign-in', async (_method, signIn) => {
-    window.history.replaceState(null, '', '/login?from=%2Fsettings%2Fprofile')
+    const replace = arriveAt('?from=%2Fsettings%2Fprofile')
     await signIn()
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/settings/profile'))
   })
 
-  it.each(['/login', '/login?from=%2F%2Fevil.example'])('opens the projects from %s', async (url) => {
-    window.history.replaceState(null, '', url)
+  it.each(['', '?from=%2F%2Fevil.example'])('opens the projects from /login%s', async (search) => {
+    const replace = arriveAt(search)
     await signInWithPassword()
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/projects'))
+  })
+
+  it('opens it under the sub-path of the deployment', async () => {
+    vi.stubEnv('NEXT_PUBLIC_BASE_PATH', '/frame')
+    const replace = arriveAt('?from=%2Fprojects%2F7%3Ffolder%3D2')
+    await signInWithPassword()
+    await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/frame/projects/7?folder=2'))
+  })
+
+  it('opens it after setting the first password too', async () => {
+    const replace = arriveAt('?from=%2Fsettings%2Fprofile')
+    sendMagicCode.mockResolvedValue({ access_token: 'a', needs_password: true })
+    await signInWithCode()
+    for (const field of await screen.findAllByLabelText(/password/i)) {
+      fireEvent.change(field, { target: { value: 'secret-password' } })
+    }
+    expect(replace).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /set password/i }))
+    await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith('/settings/profile'))
   })
 })
 

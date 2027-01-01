@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useRef, useEffect, KeyboardEvent, ClipboardEvent } from 'react'
-import { useRouter } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { setTokens } from '@/lib/auth'
 import { useAuthStore } from '@/stores/auth-store'
@@ -9,19 +8,24 @@ import { useBranding } from '@/components/shared/branding-provider'
 import { OidcButton } from '@/components/auth/oidc-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { withBasePath } from '@/lib/base-path'
 import { safeInternalPath } from '@/lib/safe-redirect'
 import { cn } from '@/lib/utils'
 import type { VerifyCodeResponse, AuthTokens } from '@/types'
 
 type Step = 'email' | 'code' | 'password' | 'classic' | 'oidc'
 
-/** The page someone was on their way to when they had to sign in, or the projects. */
-function requestedPage(): string {
-  return safeInternalPath(new URLSearchParams(window.location.search).get('from'))
+/**
+ * Opens the page someone was on their way to when they had to sign in, or the
+ * projects. A full load: the router may still hold the redirect to /login that
+ * it got for that page while signed out, and would stay on the form.
+ */
+function openRequestedPage(): void {
+  const from = new URLSearchParams(window.location.search).get('from')
+  window.location.replace(withBasePath(safeInternalPath(from)))
 }
 
 export function LoginForm() {
-  const router = useRouter()
   const { defaultLoginMode, oidcButtonLabel } = useBranding()
   const initialStep: Step = defaultLoginMode === 'password'
     ? 'classic'
@@ -149,7 +153,7 @@ export function LoginForm() {
         setTokens(res.access_token, res.refresh_token)
         await useAuthStore.getState().fetchUser()
         const user = useAuthStore.getState().user
-        router.replace(requestedPage())
+        openRequestedPage()
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -204,7 +208,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace(requestedPage())
+      openRequestedPage()
     } catch (err) {
       if (err instanceof ApiError) {
         setGeneralError(err.detail)
@@ -240,7 +244,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace(requestedPage())
+      openRequestedPage()
     } catch (err) {
       if (err instanceof ApiError) {
         setClassicError(err.detail)
