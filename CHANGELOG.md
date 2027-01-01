@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A comment with a drawing can be sent by button.** While drawing, the tools took the place of the toolbar that holds **Send**, so only Enter could send the comment, and the one arrow on screen threw the drawing away. **Send** now stands in the comment box while the drawing tools are open. (#752 by @samleinen)
+- **A drawing keeps its place when the picture changes size.** Resizing the window, rotating a phone or showing and hiding the comments column while drawing left the marks where they were on the screen while the picture moved under them, and the comment was saved with the marks in the wrong place. The marks now scale with the picture. (#753 by @samleinen)
 
 ## [1.25.0] - 2026-12-26
 
