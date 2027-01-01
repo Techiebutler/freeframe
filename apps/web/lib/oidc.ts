@@ -13,11 +13,14 @@ interface PendingSignIn {
 // provider sends back to this same tab.
 const PENDING_KEY = 'ff_oidc_pending'
 
-/** Sends this tab to the identity provider, which returns it to /login/oidc. */
-export async function startOidc(purpose: Purpose, returnTo: string | null): Promise<void> {
+/**
+ * Sends this tab to the identity provider, which returns it to /login/oidc.
+ * Connecting takes the code that /auth/oidc/connect-code mailed.
+ */
+export async function startOidc(purpose: Purpose, returnTo: string | null, emailCode?: string): Promise<void> {
   const { authorization_url, ticket } = await api.post<{ authorization_url: string; ticket: string }>(
     '/auth/oidc/start',
-    { purpose },
+    { purpose, email_code: emailCode },
   )
   const pending: PendingSignIn = { purpose, ticket, returnTo }
   sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending))

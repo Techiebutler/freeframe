@@ -24,6 +24,13 @@ it('keeps the ticket in this tab and hands it out once', async () => {
   expect(takePendingOidc()).toBeNull()
 })
 
+it('sends the mailed code along to connect', async () => {
+  vi.stubGlobal('location', { assign: vi.fn() })
+  post.mockResolvedValue({ authorization_url: 'https://id.example.com/authorize', ticket: 't1' })
+  await startOidc('connect', null, '123456')
+  expect(post).toHaveBeenCalledWith('/auth/oidc/start', { purpose: 'connect', email_code: '123456' })
+})
+
 it('stays on the page when the provider cannot be reached', async () => {
   const assign = vi.fn()
   vi.stubGlobal('location', { assign })

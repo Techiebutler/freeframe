@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  user: null as { oidc_connected: boolean } | null,
+  user: null as { email: string; oidc_connected: boolean } | null,
   fetchUser: vi.fn(),
   post: vi.fn(),
   startOidc: vi.fn(),
@@ -19,7 +19,7 @@ const LABEL = 'Sign in with Example'
 
 beforeEach(() => {
   vi.resetAllMocks()
-  h.user = { oidc_connected: false }
+  h.user = { email: 'me@example.com', oidc_connected: false }
   useBrandingStore.setState({ loaded: true, oidcButtonLabel: LABEL })
 })
 
@@ -29,18 +29,68 @@ it('is not there while single sign-on is not set up', () => {
   expect(screen.queryByText('Single sign-on')).not.toBeInTheDocument()
 })
 
-it('sends an unconnected account to the provider', async () => {
+const button = (name: string) => screen.getByRole('button', { name })
+const codeField = () => screen.getByLabelText('6-digit code')
+
+async function askForCode() {
+  render(<ProfilePage />)
+  fireEvent.click(button('Connect'))
+  await waitFor(() => expect(codeField()).toHaveFocus())
+}
+
+function enterCode(code: string) {
+  fireEvent.change(codeField(), { target: { value: code } })
+  fireEvent.submit(codeField().closest('form')!)
+}
+
+it('sends an unconnected account to the provider with the code it was mailed', async () => {
   render(<ProfilePage />)
   expect(screen.getByText(new RegExp(LABEL))).toBeInTheDocument()
   const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
   expect(headings).toEqual(['Profile', 'Single sign-on', 'Change Password'])
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  await waitFor(() => expect(h.startOidc).toHaveBeenCalledWith('connect', null))
-  expect(h.post).not.toHaveBeenCalled()
+  fireEvent.click(button('Connect'))
+  await waitFor(() => expect(codeField()).toHaveFocus())
+  expect(h.post).toHaveBeenCalledExactlyOnceWith('/auth/oidc/connect-code')
+  expect(screen.getByRole('status')).toHaveTextContent('A 6-digit code is on its way to me@example.com.')
+  expect(h.startOidc).not.toHaveBeenCalled()
+  enterCode(' 123 456')
+  await waitFor(() => expect(h.startOidc).toHaveBeenCalledExactlyOnceWith('connect', null, '123456'))
+})
+
+it('asks for all six digits before it sends them', async () => {
+  await askForCode()
+  enterCode('123')
+  expect(screen.getByText('Enter the 6-digit code')).toBeInTheDocument()
+  expect(h.startOidc).not.toHaveBeenCalled()
+})
+
+it('takes another try after a wrong code, or a new code', async () => {
+  h.startOidc.mockRejectedValueOnce(new Error('Invalid or expired code.'))
+  await askForCode()
+  enterCode('111111')
+  expect(await screen.findByText('Invalid or expired code.')).toBeInTheDocument()
+  await waitFor(() => expect(codeField()).toHaveFocus())
+  expect(codeField()).toHaveValue('')
+
+  fireEvent.click(button('Send a new code'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('A new 6-digit code is on its way'))
+  await waitFor(() => expect(codeField()).toHaveFocus())
+  expect(h.post.mock.calls).toEqual([['/auth/oidc/connect-code'], ['/auth/oidc/connect-code']])
+  expect(screen.queryByText('Invalid or expired code.')).not.toBeInTheDocument()
+})
+
+it('can be cancelled, and starts afresh', async () => {
+  await askForCode()
+  fireEvent.click(button('Cancel'))
+  expect(screen.queryByLabelText('6-digit code')).not.toBeInTheDocument()
+  expect(button('Connect')).toHaveFocus()
+  fireEvent.click(button('Connect'))
+  await waitFor(() => expect(codeField()).toHaveValue(''))
+  expect(screen.getByRole('status')).toHaveTextContent('A 6-digit code')
 })
 
 it('disconnects a connected account and reads it again', async () => {
-  h.user = { oidc_connected: true }
+  h.user = { email: 'me@example.com', oidc_connected: true }
   render(<ProfilePage />)
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
   await waitFor(() => expect(h.fetchUser).toHaveBeenCalled())
@@ -48,10 +98,10 @@ it('disconnects a connected account and reads it again', async () => {
   expect(h.startOidc).not.toHaveBeenCalled()
 })
 
-it('shows why it did not work', async () => {
-  h.startOidc.mockRejectedValue(new Error('The sign-in provider is not answering right now.'))
+it('shows why no code could be sent', async () => {
+  h.post.mockRejectedValue(new Error('Too many requests.'))
   render(<ProfilePage />)
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  expect(await screen.findByText(/not answering/)).toBeInTheDocument()
+  expect(await screen.findByText('Too many requests.')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Connect' })).toBeEnabled()
 })
