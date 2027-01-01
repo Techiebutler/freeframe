@@ -19,7 +19,7 @@ import {
   Globe,
   Lock,
 } from "lucide-react";
-import { cn, formatTime, formatTimecode, formatFrames } from "@/lib/utils";
+import { cn, formatTime, formatTimecode, formatFrames, versionFps } from "@/lib/utils";
 import { useReviewStore } from "@/stores/review-store";
 import { useReview } from "./review-provider";
 import { useDrawing } from "@/hooks/use-drawing";
@@ -223,6 +223,7 @@ export function CommentInput({
     setDrawingColor,
     setPendingAnnotation,
     setActiveAnnotation,
+    currentVersion,
   } = useReviewStore();
   const playheadTime = playheadTimeOverride ?? storePlayheadTime;
 
@@ -285,16 +286,18 @@ export function CommentInput({
   const canAnnotate = assetType !== "audio" && assetType !== "file" && !disableAnnotations;
   const hasTimecode = assetType === "video" || assetType === "audio";
 
+  const fps = versionFps(currentVersion) ?? 24;
+
   function displayTime(seconds: number): string {
     switch (timeFormat) {
       case "frames":
-        return formatFrames(seconds);
+        return formatFrames(seconds, fps);
       case "standard":
         return formatTime(seconds);
       case "timecode":
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
       default:
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
     }
   }
   const hasAnnotation =
