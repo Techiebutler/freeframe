@@ -49,6 +49,14 @@ it('checks authentication on the first request that caches setup', async () => {
   expect(response.headers.get('set-cookie')).toMatch(/ff_setup_done=1;.*Secure;.*HttpOnly;.*SameSite=lax/i)
 })
 
+it('keeps the query of the page asked for', async () => {
+  const { proxy } = await import('../../proxy')
+  const response = await proxy(request('/projects/7?folder=2&view=a%20b', 'ff_setup_done=1'))
+  const login = new URL(response.headers.get('location')!)
+  expect(login.pathname).toBe('/login')
+  expect([...login.searchParams]).toEqual([['from', '/projects/7?folder=2&view=a%20b']])
+})
+
 it('lets the identity provider send people back without a session', async () => {
   const { proxy } = await import('../../proxy')
   const response = await proxy(request('/login/oidc?code=c1&state=s1', ''))

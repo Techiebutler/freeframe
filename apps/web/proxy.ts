@@ -58,7 +58,7 @@ export async function proxy(request: NextRequest) {
   // cookie is needed both for HTTP deployments and for the migration window.
   const hasSession = request.cookies.has(HOST_REFRESH_COOKIE) || request.cookies.has(LEGACY_REFRESH_COOKIE)
   const loginUrl = new URL(withBasePath('/login'), request.url)
-  loginUrl.searchParams.set('from', pathname)
+  loginUrl.searchParams.set('from', pathname + request.nextUrl.search)
   const response = hasSession ? NextResponse.next() : NextResponse.redirect(loginUrl)
   if (cacheSetup) {
     response.cookies.set('ff_setup_done', '1', {
