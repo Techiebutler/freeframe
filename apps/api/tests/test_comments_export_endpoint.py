@@ -92,6 +92,23 @@ def test_fps_override_beats_missing_stored_fps(_, client, mock_db, auth_headers)
     assert r.status_code == 200
 
 
+@pytest.mark.parametrize("format, expected", [
+    ("edl", "01:00:59:24 01:01:00:00"), ("csv", "00:00:59:24"),
+    ("fcpxml", 'start="1499/25s"'), ("premiere_xml", "<in>1499</in>"),
+])
+@patch("apps.api.routers.comments.require_asset_access")
+def test_a_comment_at_the_end_lands_on_the_last_frame(_, client, mock_db, auth_headers, format, expected):
+    """60 s at 25 fps: frames 0 to 1499, and a comment stored at 60.0 s (#736)."""
+    asset, version = _asset(), _version()
+    mock_db.first.side_effect = [asset, version, _media(), None]  # None: no branding set
+    mock_db.order_by.return_value = mock_db
+    mock_db.all.side_effect = [[_comment(tc=60.0)]]
+    r = client.get(f"/assets/{asset.id}/comments/export?format={format}&version_id={version.id}"
+                   "&start_tc=01:00:00:00", headers=auth_headers)
+    assert r.status_code == 200
+    assert expected in r.text
+
+
 @patch("apps.api.routers.comments.require_asset_access")
 def test_nle_rejected_for_audio_but_csv_allowed(_, client, mock_db, auth_headers):
     asset, version = _asset(AssetType.audio), _version()

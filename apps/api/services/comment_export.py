@@ -61,6 +61,19 @@ def frame_at(seconds: float, spec: FpsSpec) -> int:
     return math.floor(seconds * spec.fps + 1e-3)
 
 
+def last_frame(duration: Optional[float], spec: FpsSpec) -> Optional[int]:
+    """The last frame of a clip `duration` seconds long, None for an unknown
+    length. A comment written when playback had ended was stored at the clip's
+    length, which is where the frame after the last one would begin (#736)."""
+    if not duration or duration <= 0:
+        return None
+    return max(0, math.ceil(duration * spec.fps - 1e-3) - 1)
+
+
+def _within(frame: int, last: Optional[int]) -> int:
+    return frame if last is None else min(frame, last)
+
+
 def frames_to_tc(frames: int, spec: FpsSpec) -> str:
     """Frame count -> SMPTE timecode. Drop-frame uses ';' before FF."""
     tb = spec.timebase
@@ -137,9 +150,12 @@ def _descendants(parent_id: str, children_by_parent: dict) -> list[CommentRow]:
     return out
 
 
-def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool = True) -> list[Marker]:
+def build_markers(
+    rows: list[CommentRow], spec: FpsSpec, include_resolved: bool = True, last: Optional[int] = None,
+) -> list[Marker]:
     """Top-level timecoded comments -> markers; replies fold into the note;
-    same-frame markers merge (Resolve drops overlapping point markers)."""
+    same-frame markers merge (Resolve drops overlapping point markers). None
+    starts after `last`, the clip's last frame, where that is known."""
     children_by_parent: dict[str, list[CommentRow]] = {}
     for r in rows:
         if r.parent_id is not None:
@@ -153,7 +169,7 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             continue
         if not include_resolved and r.resolved:
             continue
-        frames = frame_at(r.timecode_start, spec)
+        frames = _within(frame_at(r.timecode_start, spec), last)
         by_frame.setdefault(frames, []).append((r, _descendants(r.id, children_by_parent)))
 
     markers: list[Marker] = []
@@ -163,7 +179,9 @@ def build_markers(rows: list[CommentRow], spec: FpsSpec, include_resolved: bool 
             texts.append(f"{top.author_name}: {top.body}")
             notes.extend(f"— {r.author_name}: {r.body}" for r in replies)
             if top.timecode_end is not None and top.timecode_end > top.timecode_start:
-                durations.append(max(1, frame_at(top.timecode_end, spec) - frames))
+                # A range may reach the end of the last frame, not past it.
+                end = _within(frame_at(top.timecode_end, spec), None if last is None else last + 1)
+                durations.append(max(1, end - frames))
             else:
                 durations.append(1)
             resolved_flags.append(top.resolved)
@@ -184,15 +202,16 @@ CSV_COLUMNS = [
 ]
 
 
-def to_csv(rows: list[CommentRow], spec: Optional[FpsSpec]) -> str:
-    """Flat chronological CSV of ALL comments (replies and untimecoded included)."""
+def to_csv(rows: list[CommentRow], spec: Optional[FpsSpec], last: Optional[int] = None) -> str:
+    """Flat chronological CSV of ALL comments (replies and untimecoded included).
+    `last` as in build_markers; the columns in seconds stay as stored."""
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(CSV_COLUMNS)
     for r in sorted(rows, key=lambda r: r.created_at):
         smpte = ""
         if spec is not None and r.timecode_start is not None:
-            smpte = frames_to_tc(frame_at(r.timecode_start, spec), spec)
+            smpte = frames_to_tc(_within(frame_at(r.timecode_start, spec), last), spec)
         w.writerow([
             r.id, r.parent_id or "", r.version_number, smpte,
             "" if r.timecode_start is None else r.timecode_start,

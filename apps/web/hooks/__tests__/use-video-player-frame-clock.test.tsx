@@ -102,6 +102,51 @@ describe('useVideoPlayer: frame clock', () => {
     expect(useReviewStore.getState().playheadTime).toBe(video.currentTime)
   })
 
+  // What Chrome does at the end of a clip: `pause` with `ended` already true,
+  // then `ended`, both with the clock at the clip's length. The picture stays on
+  // the last frame, reported just before.
+  const playToTheEnd = async (lastFrame: number, duration: number, Component = Harness) => {
+    const pending: FrameCb[] = []
+    stubFrameCallback(pending)
+    const { video, setTime, setPaused } = mount(Component)
+    Object.defineProperty(video, 'duration', { configurable: true, value: duration })
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => video.currentTime >= duration })
+    setPaused(false)
+    await fire(video, 'play')
+    // A detached player runs no frame clock, so nothing is waiting there.
+    await act(async () => { pending.at(-1)?.(0, { mediaTime: lastFrame }) })
+    setTime(duration)
+    setPaused(true)
+    await fire(video, 'pause')
+    await fire(video, 'ended')
+    return video
+  }
+
+  it.each([
+    ['', 12],
+    [' whose sound is a little longer', 12.005],
+  ])('stays on the last frame of a clip%s when it ends (#736)', async (_, duration) => {
+    const video = await playToTheEnd(299 / 25, duration)
+
+    expect(Math.floor(useReviewStore.getState().playheadTime * 25)).toBe(299)
+    expect(player.currentTime).toBe(useReviewStore.getState().playheadTime)
+    // The element itself is left alone: seeking it would take it out of `ended`,
+    // and Play would no longer start from the beginning.
+    expect(video.currentTime).toBe(duration)
+  })
+
+  it('takes the length of the clip when no frame was reported near its end', async () => {
+    // A hidden tab: the sound plays on, no frame is presented.
+    await playToTheEnd(1.2, 12)
+    expect(useReviewStore.getState().playheadTime).toBe(12)
+  })
+
+  it('does not write the store when a detached player ends', async () => {
+    useReviewStore.getState().setPlayheadTime(5)
+    await playToTheEnd(299 / 25, 12, DetachedHarness)
+    expect(useReviewStore.getState().playheadTime).toBe(5)
+  })
+
   it('does not undo a seek made since the last frame', async () => {
     const pending: FrameCb[] = []
     stubFrameCallback(pending)

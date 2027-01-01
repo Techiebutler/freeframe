@@ -1141,15 +1141,17 @@ def export_comments(
         ))
 
     duration_frames = 0
+    last = None
     if spec is not None and media_file is not None and media_file.duration_seconds:
         duration_frames = comment_export.seconds_to_frames(media_file.duration_seconds, spec)
+        last = comment_export.last_frame(media_file.duration_seconds, spec)
 
     if format == "csv":
         if not include_resolved:
             rows = [r for r in rows if not r.resolved]
-        content = "\ufeff" + comment_export.to_csv(rows, spec)  # BOM for Excel
+        content = "\ufeff" + comment_export.to_csv(rows, spec, last)  # BOM for Excel
     else:
-        markers = comment_export.build_markers(rows, spec, include_resolved)
+        markers = comment_export.build_markers(rows, spec, include_resolved, last)
         if not markers:
             # An empty marker file is the worst answer available here. The
             # download succeeds, the file opens, and the NLE reports nothing to
