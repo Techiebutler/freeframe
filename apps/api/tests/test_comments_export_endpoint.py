@@ -92,6 +92,28 @@ def test_fps_override_beats_missing_stored_fps(_, client, mock_db, auth_headers)
     assert r.status_code == 200
 
 
+@pytest.mark.parametrize("stored", [90000.0, 1000.0, 600.0])
+@patch("apps.api.routers.comments.require_asset_access")
+def test_a_stored_time_base_is_an_unknown_frame_rate(_, client, mock_db, auth_headers, stored):
+    """Clips with irregular frame times were stored with their time base as the
+    rate (#735). The export asks for the rate, rather than refusing that one."""
+    asset, version = _asset(), _version()
+    mock_db.first.side_effect = [asset, version, _media(fps=stored)]
+    r = client.get(f"/assets/{asset.id}/comments/export?format=edl&version_id={version.id}",
+                   headers=auth_headers)
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "fps_required"
+
+    # And the answer is used.
+    mock_db.first.side_effect = [asset, version, _media(fps=stored)]
+    mock_db.order_by.return_value = mock_db
+    mock_db.all.side_effect = [[_comment()]]
+    r = client.get(f"/assets/{asset.id}/comments/export?format=edl&version_id={version.id}&fps=30",
+                   headers=auth_headers)
+    assert r.status_code == 200
+    assert "|M:Unknown: Fix logo" in r.text
+
+
 @patch("apps.api.routers.comments.require_asset_access")
 def test_nle_rejected_for_audio_but_csv_allowed(_, client, mock_db, auth_headers):
     asset, version = _asset(AssetType.audio), _version()

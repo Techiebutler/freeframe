@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Columns2, FlipHorizontal2, MessageSquare, Volume2, VolumeX, X } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, versionFps } from '@/lib/utils'
 import { useReviewStore } from '@/stores/review-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useComments } from '@/hooks/use-comments'
@@ -79,8 +79,9 @@ const CompareCommentPanel = React.memo(function CompareCommentPanel({
 
 function mediaOf(v: AssetVersion | null | undefined): { fps?: number | null; duration_seconds?: number | null } {
   // AssetVersion embeds media metadata as `files` (MediaFile[], types/index.ts);
-  // fps / duration_seconds live on the first entry.
-  return (v as { files?: Array<{ fps?: number | null; duration_seconds?: number | null }> })?.files?.[0] ?? {}
+  // duration_seconds lives on the first entry. The frame rate goes through
+  // versionFps: one that is really a time base would step 1/90000 s at a time.
+  return { duration_seconds: v?.files?.[0]?.duration_seconds, fps: versionFps(v) }
 }
 
 /** Fullscreen two-version compare. Chrome: select A, (image mode toggle), select B, close. */

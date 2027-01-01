@@ -1320,6 +1320,18 @@ describe('CompareOverlay video wipe', () => {
     expect(transportStepFrame).toHaveBeenLastCalledWith(-1)
   })
 
+  it('leaves out a stored frame rate that is really a time base', () => {
+    // A clip with irregular frame times can be stored with 90000 or 1000 (#735).
+    const irregular = (n: number, fps: number) =>
+      ({ ...(makeVersion(n) as object), files: [{ fps, duration_seconds: 60 }] }) as never
+    render(
+      <CompareOverlay asset={videoAsset} versions={[irregular(1, 1000), irregular(3, 90000)]} rightVersion={irregular(3, 90000)} onClose={vi.fn()} />,
+    )
+    expect(transportCalls.at(-1)).toMatchObject({
+      fps: null, timingA: { duration: 60 }, timingB: { duration: 60 },
+    })
+  })
+
   it('the arrows move the divider, not the frame, while the divider has focus', () => {
     searchParamsString = 'compare=v-1&mode=wipe'
     renderVideo()

@@ -34,6 +34,7 @@ from ..models.comment import (
 )
 from ..models.activity import Mention, Notification, NotificationType, ActivityLog, ActivityAction
 from ..models.user import User, GuestUser
+from packages.transcoder.ffmpeg_transcoder import plausible_frame_rate
 from packages.transcoder.input_policy import upload_input_args
 from ..models.share import ShareLink, ShareLinkActivity, ShareActivityAction, SharePermission
 from ..schemas.comment import (
@@ -999,6 +1000,13 @@ def _no_markers_reason(rows: list, include_resolved: bool) -> str:
     return "This version has no timecoded comments to export."
 
 
+def _stored_fps(media_file: Optional[MediaFile]) -> Optional[float]:
+    """The version's recorded frame rate. Clips with irregular frame times were
+    stored with their time base (90000, 1000) before #735: that is no rate, and
+    the export asks for one as it does where none was recorded."""
+    return plausible_frame_rate(media_file.fps) if media_file else None
+
+
 @router.get("/assets/{asset_id}/comments/export")
 def export_comments(
     asset_id: uuid.UUID,
@@ -1035,7 +1043,7 @@ def export_comments(
     spec = None
     if format == "csv":
         media_file = db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
-        stored_fps = media_file.fps if media_file else None
+        stored_fps = _stored_fps(media_file)
         if fps or stored_fps:
             spec = comment_export.snap_fps(fps or stored_fps)  # None is fine for CSV
     else:
@@ -1045,7 +1053,7 @@ def export_comments(
                 detail="EDL/FCPXML/Premiere XML export is only available for video assets; use format=csv",
             )
         media_file = db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
-        effective_fps = fps or (media_file.fps if media_file else None)
+        effective_fps = fps or _stored_fps(media_file)
         if not effective_fps:
             raise HTTPException(status_code=422, detail={
                 "code": "fps_required",

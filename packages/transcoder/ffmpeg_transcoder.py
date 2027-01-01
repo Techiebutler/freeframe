@@ -218,12 +218,34 @@ def video_track_seconds(data: dict, stream: dict) -> Optional[float]:
     return None
 
 
+#: The highest frame rate taken at its word, as in the web app's `versionFps`.
+#: For a clip with irregular frame times ffprobe can give the track's time base
+#: as `r_frame_rate`: 90000, 1000, or 600 in a QuickTime file.
+MAX_FRAME_RATE = 240.0
+
+
+def plausible_frame_rate(rate: Optional[float]) -> Optional[float]:
+    """`rate` if it can be a frame rate, else None."""
+    return rate if rate and 0 < rate <= MAX_FRAME_RATE else None
+
+
+def _rational(raw: Optional[str]) -> float:
+    """ffprobe's `num/den` as a number, 0 where there is none (`0/0`)."""
+    num, slash, den = (raw or "").partition("/")
+    try:
+        return float(num) / float(den) if slash and float(den) else 0.0
+    except ValueError:
+        return 0.0
+
+
 def parse_probe_metadata(data: dict) -> Optional[VideoMetadata]:
     """Parse ffprobe JSON into the metadata persisted by v1.5.
 
-    Returns None when no video stream exists.  A zero/invalid frame rate stays
-    zero rather than inventing a value, and format-level duration is used when
-    the video stream does not provide one.
+    Returns None when no video stream exists.  The frame rate is the stream's
+    `r_frame_rate`, or its average where that one is a time base rather than a
+    rate (see MAX_FRAME_RATE).  Without a usable rate it stays zero rather than
+    inventing a value, and format-level duration is used when the video stream
+    does not provide one.
 
     `duration_seconds` is left exactly as it was -- the video stream's own
     duration where the container publishes one, the format's otherwise -- since
@@ -241,15 +263,9 @@ def parse_probe_metadata(data: dict) -> Optional[VideoMetadata]:
     if not streams:
         return None
     stream = streams[0]
-    fps = 0.0
-    raw_rate = stream.get("r_frame_rate") or ""
-    if "/" in raw_rate:
-        num, _, den = raw_rate.partition("/")
-        try:
-            if float(den) != 0:
-                fps = float(num) / float(den)
-        except ValueError:
-            fps = 0.0
+    fps = _rational(stream.get("r_frame_rate"))
+    if fps > MAX_FRAME_RATE:
+        fps = plausible_frame_rate(_rational(stream.get("avg_frame_rate"))) or 0.0
     duration = float(stream.get("duration") or 0)
     if not duration:
         duration = float((data.get("format") or {}).get("duration") or 0)
