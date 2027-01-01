@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **A folder in the project grid opens with one tap on a touchscreen.** It still needed a double tap, which opening an asset has not since v1.14. A mouse still selects and opens as before.
+- **A comment with a drawing can be sent by button.** While drawing, the tools took the place of the toolbar that holds **Send**, so only Enter could send the comment, and the one arrow on screen threw the drawing away. **Send** now stands in the comment box while the drawing tools are open. (#752 by @samleinen)
+- **A drawing keeps its place when the picture changes size.** Resizing the window, rotating a phone or showing and hiding the comments column while drawing left the marks where they were on the screen while the picture moved under them, and the comment was saved with the marks in the wrong place. The marks now scale with the picture. (#753 by @samleinen)
+- **A video's poster follows the version that is current.** When a new version finished while an older one was on screen, or **Set as current** changed the current version, the new version could show the previous version's thumbnail until the first click or key press. (#742, #749 by @jay23606)
+- **The player and comment box timecode counts at the version's frame rate.** The timecode under the player and the one in the comment box always counted at 24 fps, whatever the clip's frame rate, so on a 25 fps or 29.97 fps clip the frame number was wrong. Both now use the frame rate recorded for the version, in the timecode and frames formats, and versions with no recorded frame rate keep counting at 24 fps. Fractional frame rates such as 29.97, 23.976 and 59.94 show non-drop-frame timecode counted on the rounded whole frame rate (30, 24 and 60), so the frame number is always a whole number. A stored frame rate above 240, such as a time base of 1000 or 90000, is ignored and the timecode falls back to 24 fps. Share links now count at the version's frame rate as well. CSV exports still use drop-frame at 29.97 and 59.94, while the player uses non-drop-frame. (#721, #730 by @ColumbusLabs)
+- **A folder in the project grid opens with one tap on a touchscreen.** It still needed a double tap, which opening an asset has not since v1.14. A mouse still selects and opens as before. (#754 by @samleinen)
 
 ## [1.25.0] - 2026-12-26
 
