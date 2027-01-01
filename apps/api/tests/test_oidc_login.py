@@ -724,6 +724,40 @@ def test_deactivating_an_account_forgets_its_login(api, provider, person):
 
 # ── the provider's side ──────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("path", ["/.well-known/openid-configuration", "/token"])
+@pytest.mark.parametrize("location, logged", [
+    ("/index.php/.well-known/openid-configuration?token=s3cret", "'https://id.example.com/index.php/.well-known/openid-configuration'"),
+    ("https://admin:s3cret@login.example.com:8443/x?code=s3cret#s3cret", "'https://login.example.com:8443/x'"),
+    ("https://login.example.com/a\u2028b\x1b[2Jc", r"'https://login.example.com/a\u2028b\x1b[2Jc'"),
+    ("https://[s3cret", "an invalid address"),
+], ids=["relative", "secrets", "control characters", "invalid"])
+def test_a_redirect_is_not_followed_but_logged(api, provider, person, caplog, path, location, logged):
+    person("alice")
+    body = begin(api, provider)
+    oidc_service._documents.clear()
+    provider.down = (path, httpx.Response(301, headers={"location": location.encode()}, text="<html>"))
+    answer = api.post("/auth/oidc/login", json=body)
+    assert (answer.status_code, answer.json()) == (503, {"detail": oidc_service.UNAVAILABLE_DETAIL})
+    [line] = [r.getMessage() for r in caplog.records if r.name == oidc_service.__name__]
+    assert f"'{ISSUER}{path}' redirects to {logged} (HTTP 301)" in line
+    assert "s3cret" not in line and "\x1b" not in line and "\u2028" not in line
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.InvalidURL("control character"), httpx.Response(500, json={}), httpx.Response(404, json={}),
+    httpx.Response(302, headers={"location": "/"}),
+], ids=repr)
+def test_an_address_from_the_provider_cannot_forge_a_log_line(api, provider, person, caplog, answer):
+    person("alice")
+    body = begin(api, provider)
+    oidc_service._documents.clear()
+    provider.metadata["jwks_uri"] = f"{ISSUER}/keys\nERROR forged line"
+    provider.down = ("/keys\nERROR forged line", answer)
+    assert api.post("/auth/oidc/login", json=body).status_code == 503
+    [line] = [r.getMessage() for r in caplog.records if r.name == oidc_service.__name__]
+    assert f"'{ISSUER}/keys\\nERROR forged line'" in line and "\n" not in line
+
+
 @pytest.mark.parametrize("answer", [
     httpx.ConnectError("down"), httpx.ReadTimeout("slow"),
     httpx.Response(500, json={}), httpx.Response(200, text="<html>"), httpx.Response(200, json=[]),
@@ -758,7 +792,7 @@ def test_a_malformed_key_set_is_refused(api, provider, person, keys):
 def test_discovery_has_to_name_the_configured_issuer(api, provider, caplog, issuer):
     provider.metadata["issuer"] = issuer
     assert api.post("/auth/oidc/start", json={"purpose": "login"}).status_code == 503
-    assert "OIDC_ISSUER" in caplog.text
+    assert f"'{ISSUER}/.well-known/openid-configuration' names the issuer {issuer!r} and OIDC_ISSUER" in caplog.text
 
 
 def test_the_client_secret_goes_where_the_provider_takes_it(api, provider, person, monkeypatch):

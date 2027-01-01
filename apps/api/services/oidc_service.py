@@ -14,7 +14,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
-from urllib.parse import quote_plus, urlencode
+from urllib.parse import quote_plus, urlencode, urljoin, urlsplit
 
 import httpx
 import jwt
@@ -57,18 +57,35 @@ _TOKEN_ERRORS = frozenset({
 _documents: dict[str, tuple[float, dict]] = {}
 
 
+def _redirect_target(url: str, location: str) -> str:
+    """Scheme, host and path, quoted for the log: a query can carry a code or token."""
+    try:
+        parts = urlsplit(urljoin(url, location))
+        return repr(f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"[:300])
+    except ValueError:
+        return "an invalid address"
+
+
 def _request(method: str, url: str, **kwargs) -> tuple[int, dict]:
     """Status and JSON object of an answer below 500; anything else is a 503."""
     try:
         response = httpx.request(
             method, url, timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False, **kwargs
         )
+        if response.has_redirect_location:
+            # Not followed: a request can carry the code and the client secret.
+            logger.error(
+                "OIDC: %r redirects to %s (HTTP %s), and redirects are not followed; "
+                "the provider has to answer at the first address",
+                url, _redirect_target(url, response.headers["location"]), response.status_code,
+            )
+            raise HTTPException(status_code=503, detail=UNAVAILABLE_DETAIL)
         body = response.json()
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError) as exc:
-        logger.error("OIDC: no usable answer from %s (%s)", url, type(exc).__name__)
+        logger.error("OIDC: no usable answer from %r (%s)", url, type(exc).__name__)
         raise HTTPException(status_code=503, detail=UNAVAILABLE_DETAIL) from None
     if response.status_code >= 500 or not isinstance(body, dict):
-        logger.error("OIDC: no usable answer from %s (HTTP %s)", url, response.status_code)
+        logger.error("OIDC: no usable answer from %r (HTTP %s)", url, response.status_code)
         raise HTTPException(status_code=503, detail=UNAVAILABLE_DETAIL)
     return response.status_code, body
 
@@ -79,7 +96,7 @@ def _document(url: str, *, fresh: bool = False) -> dict:
         return cached[1]
     status, body = _request("GET", url)
     if status != 200:
-        logger.error("OIDC: %s answered HTTP %s", url, status)
+        logger.error("OIDC: %r answered HTTP %s", url, status)
         raise HTTPException(status_code=503, detail=UNAVAILABLE_DETAIL)
     _documents[url] = (time.monotonic(), body)
     return body
@@ -94,7 +111,7 @@ def _provider() -> dict:
     ]
     if document.get("issuer") != settings.oidc_issuer or missing:
         logger.error(
-            "OIDC: %s names the issuer %r and OIDC_ISSUER is %r (they must be identical, "
+            "OIDC: %r names the issuer %r and OIDC_ISSUER is %r (they must be identical, "
             "trailing slash included); missing: %s",
             url, document.get("issuer"), settings.oidc_issuer, missing or "nothing",
         )
