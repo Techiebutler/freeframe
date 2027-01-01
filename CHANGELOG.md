@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **A comment with a drawing can be sent by button.** While drawing, the tools took the place of the toolbar that holds **Send**, so only Enter could send the comment, and the one arrow on screen threw the drawing away. **Send** now stands in the comment box while the drawing tools are open.
+- **A comment with a drawing can be sent by button.** While drawing, the tools took the place of the toolbar that holds **Send**, so only Enter could send the comment, and the one arrow on screen threw the drawing away. **Send** now stands in the comment box while the drawing tools are open. (#752 by @samleinen)
 
 ## [1.25.0] - 2026-12-26
 
