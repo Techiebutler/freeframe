@@ -10,6 +10,12 @@ import { Input } from '@/components/ui/input'
 
 type Action = 'code' | 'start' | 'disconnect'
 
+// The button's text is the only place an admin names the provider.
+function connectedText(buttonLabel: string) {
+  const provider = buttonLabel.match(/^sign in with (.+)$/i)?.[1]
+  return provider ? `Connected to ${provider}.` : 'Connected.'
+}
+
 /** Profile section that connects the account to its login at the identity provider. */
 export function OidcConnection({ buttonLabel }: { buttonLabel: string }) {
   const { user, fetchUser } = useAuthStore()
@@ -110,7 +116,7 @@ export function OidcConnection({ buttonLabel }: { buttonLabel: string }) {
             <OidcIcon />
             <p className="text-sm text-text-secondary">
               {connected
-                ? `Connected. You can use “${buttonLabel}” on the sign-in page.`
+                ? connectedText(buttonLabel)
                 : `Connect your account once to use “${buttonLabel}” on the sign-in page. We’ll email you a code first.`}
             </p>
           </div>

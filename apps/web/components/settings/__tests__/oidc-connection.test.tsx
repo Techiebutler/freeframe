@@ -38,6 +38,16 @@ it.each([true, false])('shows the picture of the provider (connected: %s)', (con
   expect(icon()).toHaveAttribute('src', 'https://id.example.com/icon.svg')
 })
 
+it.each([
+  [LABEL, 'Connected to Example.'],
+  ['Company login', 'Connected.'],
+])('says what a connected account is connected to (%s)', (oidcButtonLabel, text) => {
+  h.user = { email: 'me@example.com', oidc_connected: true }
+  useBrandingStore.setState({ oidcButtonLabel })
+  render(<ProfilePage />)
+  expect(screen.getByText(text)).toBeInTheDocument()
+})
+
 const button = (name: string) => screen.getByRole('button', { name })
 const codeField = () => screen.getByLabelText('6-digit code')
 
