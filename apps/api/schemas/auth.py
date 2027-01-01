@@ -119,6 +119,8 @@ class InviteRequest(BaseModel):
 # Magic code flow
 class SendMagicCodeRequest(BaseModel):
     email: EmailStr
+    # As in VerifyMagicCodeRequest: asks for the code that connects.
+    oidc_ticket: str | None = Field(None, max_length=8192)
 
 class SendMagicCodeResponse(BaseModel):
     message: str
@@ -127,6 +129,8 @@ class SendMagicCodeResponse(BaseModel):
 class VerifyMagicCodeRequest(BaseModel):
     email: EmailStr
     code: str
+    # From a single sign-on that found no account: connects it to this one.
+    oidc_ticket: str | None = Field(None, max_length=8192)
 
 class SetPasswordRequest(BaseModel):
     password: NewPassword

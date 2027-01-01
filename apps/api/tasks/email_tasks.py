@@ -82,10 +82,12 @@ def send_oidc_connect_code_email(self, to_email: str, code: str, expiry_minutes:
             org_name=label,
         )
         text_body = (
-            f"Your code to connect your {label} account to a single sign-on login is: {code}. "
+            f"Your code to connect a single sign-on login to your {label} account is: {code}. "
+            "From then on, that login opens your account without a password or a code. "
             f"This code expires in {expiry_minutes} minutes.\n\n"
-            "If this wasn't you, don't share the code: someone else may be signed in to your "
-            "account. Tell an admin, and change your password if you have one."
+            "Never give this code to anyone: whoever has it can connect a login of their own "
+            "and keep a way into your account.\n\n"
+            "If this wasn't you, tell an admin, and change your password if you have one."
         )
 
         success = _send_email(to_email, subject, html_body, text_body)

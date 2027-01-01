@@ -2,8 +2,9 @@
 
 {% block content %}
 <h2>Connect single sign-on</h2>
-<p>Use this code to connect your {{ org_name }} account to a single sign-on login:</p>
+<p>Use this code to connect a single sign-on login to your {{ org_name }} account. From then on, that login opens your account without a password or a code.</p>
 <div class="code">{{ code }}</div>
 <p class="muted">This code expires in {{ expiry_minutes }} minutes.</p>
-<p><strong>If this wasn't you,</strong> don't share the code: someone else may be signed in to your account. Tell an admin, and change your password if you have one.</p>
+<p><strong>Never give this code to anyone:</strong> whoever has it can connect a login of their own and keep a way into your account.</p>
+<p><strong>If this wasn't you,</strong> tell an admin, and change your password if you have one.</p>
 {% endblock %}

@@ -18,15 +18,16 @@ from ..services.auth_service import (
     create_access_token, create_refresh_token, decode_token,
     get_user_by_email, get_user_by_id,
 )
+from ..services import oidc_service
 from ..services.session_cookies import (
     clear_refresh_cookie, expire_host_refresh_cookie, read_refresh_token,
     refresh_token_for_body, require_same_origin_for_web, wants_cookie,
 )
 from ..services.redis_service import (
-    generate_magic_code, store_magic_code, verify_magic_code as redis_verify_magic_code,
+    check_rate_limit, generate_magic_code, store_magic_code, verify_magic_code as redis_verify_magic_code,
     MAGIC_CODE_EXPIRY_SECONDS,
 )
-from ..tasks.email_tasks import send_magic_code_email, send_invite_email
+from ..tasks.email_tasks import send_magic_code_email, send_invite_email, send_oidc_connect_code_email
 from ..tasks.celery_app import send_task_safe
 from ..models.user import User, UserStatus
 from ..models.instance_branding import InstanceBranding
@@ -74,8 +75,19 @@ def send_magic_code(body: SendMagicCodeRequest, db: Session = Depends(get_db)):
     /setup/create-superadmin may provision a new user. An unrecognized email
     gets the same response as a known one, so this endpoint can't be used to
     enumerate registered emails.
+
+    With oidc_ticket, the code is the one that connects that single sign-on login
+    to the account, and the mail says so. It does not sign anyone in by itself.
     """
+    connecting = body.oidc_ticket is not None
+    if connecting:
+        oidc_service.connect_ticket_identity(body.oidc_ticket)
     user = get_user_by_email(db, body.email)
+
+    # Per account, because anyone with a login at the provider can ask, from many
+    # addresses. Silent, because a 429 would tell that the account exists.
+    if user and connecting and not check_rate_limit(str(user.id), "oidc_ticket_code", 5, 600)[0]:
+        user = None
 
     if not user:
         return SendMagicCodeResponse(
@@ -88,7 +100,7 @@ def send_magic_code(body: SendMagicCodeRequest, db: Session = Depends(get_db)):
     # case, and an address key (lowercased) would let one of them verify the
     # other's code.
     code = generate_magic_code()
-    store_magic_code(str(user.id), code)
+    store_magic_code(oidc_service.ticket_code_key(user) if connecting else str(user.id), code)
 
     # Queue email via Celery (async)
     try:
@@ -97,7 +109,10 @@ def send_magic_code(body: SendMagicCodeRequest, db: Session = Depends(get_db)):
         # To the stored address, not the typed one: the lookup ignores case. The
         # response below still echoes what was typed, as it does for an unknown
         # address, so the stored spelling never leaks.
-        send_task_safe(send_magic_code_email, user.email, code, MAGIC_CODE_EXPIRY_MINUTES, org_name)
+        if connecting:
+            send_task_safe(send_oidc_connect_code_email, user.email, code, MAGIC_CODE_EXPIRY_MINUTES)
+        else:
+            send_task_safe(send_magic_code_email, user.email, code, MAGIC_CODE_EXPIRY_MINUTES, org_name)
     except Exception:
         pass  # Email delivery is best-effort; code is already in Redis
 
@@ -112,7 +127,12 @@ def verify_magic_code(body: VerifyMagicCodeRequest, request: Request, response: 
     """
     Verify magic code and return tokens.
     Returns needs_password=True if user hasn't set a password yet.
+    With oidc_ticket, also connects that single sign-on login to the account, and
+    takes only a code that was asked for with such a ticket.
     """
+    # Before the code, which works once, and before anything about the account.
+    identity = oidc_service.connect_ticket_identity(body.oidc_ticket) if body.oidc_ticket is not None else None
+
     user = get_user_by_email(db, body.email)
 
     # "No such user" and "deactivated" get the same generic failure as a wrong/expired code —
@@ -121,7 +141,8 @@ def verify_magic_code(body: VerifyMagicCodeRequest, request: Request, response: 
         raise HTTPException(status_code=401, detail=MAGIC_CODE_FAILURE_DETAIL)
 
     # Verify magic code from Redis
-    success, error = redis_verify_magic_code(str(user.id), body.code)
+    key = oidc_service.ticket_code_key(user) if identity else str(user.id)
+    success, error = redis_verify_magic_code(key, body.code)
     if not success:
         raise HTTPException(status_code=401, detail=MAGIC_CODE_FAILURE_DETAIL)
     
@@ -143,6 +164,9 @@ def verify_magic_code(body: VerifyMagicCodeRequest, request: Request, response: 
         user.status = UserStatus.active
     
     db.commit()
+
+    if identity:
+        oidc_service.connect(db, user, identity)
     
     # Check if user needs to set password
     needs_password = user.password_hash is None

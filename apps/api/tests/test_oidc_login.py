@@ -22,13 +22,14 @@ from sqlalchemy.orm import Session
 
 from apps.api.config import settings
 from apps.api.models.user import User, UserStatus
-from apps.api.routers import oidc as oidc_router
+from apps.api.routers import auth as auth_router, oidc as oidc_router
 from apps.api.services import oidc_service, redis_service
 from apps.api.services.auth_service import create_access_token, create_refresh_token, decode_token
 
 ISSUER = "https://id.example.com/realm"
 CLIENT_ID = "freeframe"
 CODE = "one-time-code"
+ACCESS_TOKEN = "the-access-token"
 
 
 def _rsa_key():
@@ -59,6 +60,7 @@ class Provider:
         self.nonce = None
         self.challenge = None
         self.token_answer = None
+        self.userinfo = {}
         self.down = None
         self.during_exchange = lambda: None
         self.requests = []
@@ -71,7 +73,7 @@ class Provider:
         }
         return jwt.encode({k: v for k, v in claims.items() if v is not None}, **self.signing)
 
-    def request(self, method, url, *, timeout, follow_redirects, data=None, auth=None):
+    def request(self, method, url, *, timeout, follow_redirects, data=None, auth=None, headers=None):
         self.requests.append((method, url, data, auth))
         assert timeout and not follow_redirects
         path = url.removeprefix(ISSUER)
@@ -83,6 +85,9 @@ class Provider:
             return httpx.Response(200, json=self.metadata)
         if path == "/jwks":
             return httpx.Response(200, json={"keys": self.keys})
+        if path == "/userinfo":
+            assert (method, headers) == ("GET", {"Authorization": f"Bearer {ACCESS_TOKEN}"})
+            return httpx.Response(200, json={k: v for k, v in self.userinfo.items() if v is not None})
         assert (method, path) == ("POST", "/token")
         self.during_exchange()
         if self.token_answer:
@@ -91,7 +96,7 @@ class Provider:
         assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == self.challenge
         assert data["grant_type"] == "authorization_code" and data["code"] == CODE
         assert data["redirect_uri"] == "http://localhost:3000/login/oidc"
-        return httpx.Response(200, json={"id_token": self.id_token(), "access_token": "unused"})
+        return httpx.Response(200, json={"id_token": self.id_token(), "access_token": ACCESS_TOKEN})
 
     def fetched(self, path):
         return sum(1 for _, url, _, _ in self.requests if url == ISSUER + path)
@@ -154,10 +159,11 @@ def codes(monkeypatch):
 def mails(monkeypatch):
     """What is handed to the mail queue: (task name, recipient, other arguments)."""
     sent = []
-    monkeypatch.setattr(
-        oidc_router, "send_task_safe",
-        lambda task, to, *args: sent.append((task.__name__, to, args)),
-    )
+    for module in (auth_router, oidc_router, oidc_service):
+        monkeypatch.setattr(
+            module, "send_task_safe",
+            lambda task, to, *args: sent.append((task.__name__, to, args)),
+        )
     return sent
 
 
@@ -219,7 +225,7 @@ def sign_in(api, provider, **changes):
 
 # ── start ────────────────────────────────────────────────────────────────────
 
-def test_start_asks_for_a_code_with_pkce_and_only_the_openid_scope(api, provider):
+def test_start_asks_for_a_code_with_pkce_and_for_the_name(api, provider):
     answer = api.post(
         "/auth/oidc/start", json={"purpose": "login"},
         headers={"Host": "evil.example", "X-Forwarded-Host": "evil.example"},
@@ -229,7 +235,7 @@ def test_start_asks_for_a_code_with_pkce_and_only_the_openid_scope(api, provider
     assert f"{url.scheme}://{url.netloc}{url.path}" == f"{ISSUER}/authorize"
     assert query["response_type"] == ["code"]
     assert query["client_id"] == [CLIENT_ID]
-    assert query["scope"] == ["openid"]
+    assert query["scope"] == ["openid profile"]
     assert query["code_challenge_method"] == ["S256"]
     assert query["redirect_uri"] == ["http://localhost:3000/login/oidc"]
     assert query["state"] != query["nonce"]
@@ -573,7 +579,7 @@ def test_a_provider_that_is_down_does_not_use_up_the_code(api, provider, person)
 
 
 @pytest.mark.parametrize("task, args, says", [
-    ("send_oidc_connect_code_email", ("123456", 10), ["123456", "10 minutes", "connect", "don't share the code"]),
+    ("send_oidc_connect_code_email", ("123456", 10), ["123456", "10 minutes", "connect", "never give this code to anyone", "keep a way into your account"]),
     ("send_oidc_connected_email", (), ["now connected", "Disconnect", "Profile"]),
 ])
 def test_the_mails_say_what_happened_and_what_to_do_about_it(task, args, says):
@@ -588,7 +594,7 @@ def test_the_mails_say_what_happened_and_what_to_do_about_it(task, args, says):
         # Not everyone has a password, so the advice may not depend on one.
         for phrase in [*says, "If this wasn't you", "tell an admin, and change your password if you have one"]:
             assert phrase.lower() in body.lower()
-        assert "login code" not in body
+        assert "login code" not in body and "ignore" not in body
     # To be read in the mail itself, not only in its title.
     assert args == () or f'<div class="code">{args[0]}</div>' in page
 
@@ -626,7 +632,7 @@ def test_the_owner_hears_of_a_new_connection_only(api, provider, person, mails):
 def test_a_mail_that_cannot_be_sent_does_not_undo_the_connection(api, provider, person, monkeypatch):
     user = person()
     body = begin(api, provider, "connect", bearer(user))
-    monkeypatch.setattr(oidc_router, "send_task_safe", MagicMock(side_effect=RuntimeError("no queue")))
+    monkeypatch.setattr(oidc_service, "send_task_safe", MagicMock(side_effect=RuntimeError("no queue")))
     assert api.post("/auth/oidc/connect", json=body, headers=bearer(user)).status_code == 204
     assert user.oidc_subject == "alice"
 
@@ -720,6 +726,303 @@ def test_deactivating_an_account_forgets_its_login(api, provider, person):
         assert (user.oidc_issuer, user.oidc_subject) == (None, None)
     answer = sign_in(api, provider)
     assert (answer.status_code, answer.json()["detail"]["code"]) == (403, "oidc_not_connected")
+
+
+# ── connecting with the first sign-in ────────────────────────────────────────
+
+TICKET_CODE = "246802"
+
+
+@pytest.fixture
+def named(provider):
+    """As Nextcloud does it: the name is in userinfo, not in the id_token."""
+    provider.metadata["userinfo_endpoint"] = f"{ISSUER}/userinfo"
+    provider.userinfo = {"sub": "alice", "name": "Alice Example"}
+    return provider
+
+
+def offered(api, provider):
+    """What a sign-in without an account answers."""
+    answer = sign_in(api, provider)
+    assert answer.status_code == 403
+    return answer.json()["detail"]
+
+
+def verify(api, user, ticket, code=TICKET_CODE):
+    """As the web app, sign in with the code from /auth/send-magic-code, the ticket along with both."""
+    return api.post(
+        "/auth/verify-magic-code", json={"email": user.email, "code": code, "oidc_ticket": ticket},
+        headers={"X-FF-Client": "web", "Sec-Fetch-Site": "same-origin"},
+    )
+
+
+def has_code(user):
+    redis_service.store_magic_code(oidc_service.ticket_code_key(user), TICKET_CODE)
+    return user
+
+
+def ask_for_code(api, email, ticket=None):
+    body = {"email": email} if ticket is None else {"email": email, "oidc_ticket": ticket}
+    return api.post("/auth/send-magic-code", json=body)
+
+
+def no_session(answer):
+    return "access_token" not in answer.text and "set-cookie" not in answer.headers
+
+
+def test_the_first_sign_in_connects_with_one_mailed_code(api, named, person, mails):
+    user = person()
+    detail = offered(api, named)
+    assert (detail["code"], detail["name"]) == ("oidc_not_connected", "Alice Example")
+    assert ask_for_code(api, user.email, detail["connect_ticket"]).status_code == 200
+    [(task, to, (code, minutes))] = mails
+    assert (task, to, minutes) == ("send_oidc_connect_code_email", user.email, 10)
+    mails.clear()
+    answer = verify(api, user, detail["connect_ticket"], code)
+    assert answer.status_code == 200 and "set-cookie" in answer.headers
+    assert decode_token(answer.json()["access_token"])["sub"] == str(user.id)
+    assert (user.oidc_issuer, user.oidc_subject) == (ISSUER, "alice")
+    assert mails == [("send_oidc_connected_email", user.email, ())]
+
+    named.requests.clear()
+    assert decode_token(sign_in(api, named).json()["access_token"])["sub"] == str(user.id)
+    assert named.fetched("/userinfo") == 0  # a connected account needs no name
+
+
+def test_a_name_in_the_id_token_is_enough(api, named):
+    named.claims = {"name": "Alice Token"}
+    assert offered(api, named)["name"] == "Alice Token"
+    assert named.fetched("/userinfo") == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"userinfo": {"sub": "alice"}},
+    {"userinfo": {"sub": "alice", "name": ""}},
+    {"userinfo": {"sub": "alice", "name": " \u200b\u202e\n"}},
+    {"userinfo": {"sub": "alice", "name": "\u3164\u2800"}},
+    {"userinfo": {"sub": "alice", "name": "..."}},
+    {"userinfo": {"sub": "alice", "name": ["Alice"]}},
+    {"userinfo": {"sub": "alice", "preferred_username": "alice"}},
+    {"userinfo": {"sub": "bob", "name": "Bob Example"}},
+    {"userinfo": {"name": "Alice Example"}},
+    {"down": ("/userinfo", httpx.ReadTimeout("slow"))},
+    {"down": ("/userinfo", httpx.Response(401, json={"sub": "alice", "name": "Alice Example"}))},
+    {"down": ("/userinfo", httpx.Response(302, headers={"location": "/"}))},
+    {"down": ("/userinfo", httpx.Response(200, text="a signed answer"))},
+    {"metadata": None},
+], ids=lambda change: ascii(change)[:70])
+def test_a_login_without_a_name_gets_no_connect_ticket(api, named, caplog, change):
+    """Nobody could see whose login it is, so it takes the way through the profile."""
+    for key, value in change.items():
+        setattr(named, key, value or {k: v for k, v in named.metadata.items() if k != "userinfo_endpoint"})
+    assert offered(api, named) == oidc_router.NOT_CONNECTED_DETAIL
+    assert "gave no name" in caplog.text
+    assert "alice" not in caplog.text.lower() and "bob" not in caplog.text.lower()
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("  Alice \n\t Example ", "Alice Example"),
+    ("Al\u202eice\x00\u200b", "Alice"),
+    ("\u5c71\u7530", "\u5c71\u7530"),
+    ("<b>Alice</b>", "<b>Alice</b>"),
+    ("a" * 5000, "a" * 100),
+    ("Al\ud800ice", "Alice"),
+], ids=ascii)
+def test_the_name_is_cut_down_to_what_can_be_shown(api, named, name, shown):
+    named.claims = {"name": name}
+    assert offered(api, named)["name"] == shown
+
+
+def test_no_connection_is_held_while_the_provider_looks_up_the_name(api, named, db):
+    held, answer = [], named.request
+
+    def request(method, url, **kwargs):
+        if url.endswith("/userinfo"):
+            held.append(db.in_transaction())
+        return answer(method, url, **kwargs)
+
+    with patch.object(oidc_service.httpx, "request", request):
+        offered(api, named)
+    assert held == [False]
+
+
+def _connect_ticket(**changes):
+    claims = jwt.decode(oidc_service.connect_ticket((ISSUER, "alice")), options={"verify_signature": False})
+    return jwt.encode({**claims, **changes}, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def test_a_connect_ticket_lasts_ten_minutes():
+    assert 595 <= decode_token(_connect_ticket())["exp"] - time.time() <= 600
+
+
+@pytest.mark.parametrize("ticket", [
+    lambda api, provider, user: "",
+    lambda api, provider, user: "forged",
+    lambda api, provider, user: jwt.encode(decode_token(_connect_ticket()), "x" * 64, algorithm="HS256"),
+    lambda api, provider, user: jwt.encode(decode_token(_connect_ticket()), None, algorithm="none"),
+    lambda api, provider, user: _connect_ticket(exp=1_700_000_000),
+    lambda api, provider, user: _connect_ticket(issuer="https://old.example.com"),
+    lambda api, provider, user: begin(api, provider)["ticket"],
+    lambda api, provider, user: begin(api, provider, "connect", bearer(user))["ticket"],
+    lambda api, provider, user: create_access_token(str(user.id)),
+    lambda api, provider, user: create_refresh_token(str(user.id)),
+], ids=["empty", "garbage", "another secret", "unsigned", "expired", "another issuer", "login", "connect", "access", "refresh"])
+def test_a_bad_connect_ticket_is_refused_and_leaves_the_code_as_it_is(api, named, person, mails, ticket):
+    user = person()
+    bad = ticket(api, named, user)
+    mails.clear()
+    assert ask_for_code(api, user.email, bad).status_code == 400 and mails == []
+    has_code(user)
+    # Whoever asks: nothing about the account, the address or the code.
+    for who, code in ((user, TICKET_CODE), (user, "000000"), (User(email="nobody@example.com"), TICKET_CODE)):
+        answer = verify(api, who, bad, code)
+        assert (answer.status_code, answer.json()) == (400, {"detail": oidc_service.EXPIRED_DETAIL})
+        assert no_session(answer)
+    assert user.oidc_subject is None
+    assert verify(api, user, _connect_ticket()).status_code == 200  # the code still works
+
+
+def test_a_connect_ticket_is_worth_nothing_elsewhere(api, named, person):
+    user = person()
+    ticket = _connect_ticket(sub=str(user.id), ver=user.token_version)
+    assert api.get("/auth/me", headers={"Authorization": f"Bearer {ticket}"}).status_code == 401
+    assert api.post("/auth/refresh", json={"refresh_token": ticket}).status_code == 401
+    for purpose in ("login", "connect"):
+        body = {**begin(api, named, purpose, bearer(user)), "ticket": ticket}
+        assert api.post(f"/auth/oidc/{purpose}", json=body, headers=bearer(user)).status_code == 400
+
+
+def test_without_single_sign_on_a_connect_ticket_is_refused(api, named, person, monkeypatch):
+    user, ticket = has_code(person()), _connect_ticket()
+    monkeypatch.setattr(settings, "oidc_client_id", "")
+    assert ask_for_code(api, user.email, ticket).status_code == 400
+    assert verify(api, user, ticket).status_code == 400
+    assert user.oidc_subject is None
+
+
+def test_a_wrong_code_connects_nothing(api, named, person, mails):
+    user = has_code(person())
+    answer = verify(api, user, _connect_ticket(), other_than(TICKET_CODE))
+    assert answer.status_code == 401 and no_session(answer)
+    assert user.oidc_subject is None and mails == []
+
+
+def test_every_mailed_code_works_for_what_its_mail_says_only(api, named, person, mails):
+    user, ticket = person(), _connect_ticket()
+    uses = {
+        "sign in": lambda code: verify(api, user, None, code).status_code,
+        "connect on the sign-in page": lambda code: verify(api, user, ticket, code).status_code,
+        "connect in the profile": lambda code: ask_to_connect(api, user, code).status_code,
+    }
+    assert ask_for_code(api, user.email).status_code == 200
+    assert ask_for_code(api, user.email, ticket).status_code == 200
+    assert api.post("/auth/oidc/connect-code", headers=bearer(user)).status_code == 204
+    codes = dict(zip(uses, [args[0] for _, _, args in mails]))
+    assert len(set(codes.values())) == 3
+    for purpose, code in codes.items():
+        for other, use in uses.items():
+            if other != purpose:
+                assert use(code) in (400, 401)
+    assert user.oidc_subject is None
+    for purpose, use in uses.items():
+        assert use(codes[purpose]) == 200
+
+
+def test_the_code_of_another_account_does_not_connect(api, named, person):
+    thief, victim = has_code(person()), person()
+    assert verify(api, victim, _connect_ticket()).status_code == 401
+    assert victim.oidc_subject is None
+    assert verify(api, thief, _connect_ticket()).status_code == 200
+
+
+def test_without_the_session_nobody_uses_up_the_code_of_the_profile(api, named, person):
+    user, ticket = person(), _connect_ticket()
+    code = mailed_code(api, bearer(user))
+    for _ in range(3):
+        ask_for_code(api, user.email, ticket)
+        for _ in range(6):
+            assert verify(api, user, ticket, "000000").status_code == 401
+    assert ask_to_connect(api, user, code).status_code == 200
+
+
+def test_codes_asked_for_with_a_ticket_are_limited_per_account_and_in_silence(api, named, person, mails, monkeypatch):
+    user, other, ticket, asked = person(), person(), _connect_ticket(), []
+
+    def check(key, action, *limit):
+        asked.append((key, action, *limit))
+        return sum(a == asked[-1] for a in asked) <= 5, 7
+
+    monkeypatch.setattr(auth_router, "check_rate_limit", check)
+    for _ in range(5):
+        assert ask_for_code(api, user.email, ticket).status_code == 200
+    last = mails[-1][2][0]
+    over = ask_for_code(api, user.email, ticket)
+    assert (over.status_code, over.json()) == (200, {"message": "Magic code sent to your email", "email": user.email})
+    assert len(mails) == 5
+    assert set(asked) == {(str(user.id), "oidc_ticket_code", 5, 600)}
+    assert verify(api, user, ticket, last).status_code == 200  # the last one still works
+
+    ask_for_code(api, other.email, ticket)
+    ask_for_code(api, user.email)
+    assert api.post("/auth/oidc/connect-code", headers=bearer(user)).status_code == 204
+    assert [(task, to) for task, to, _ in mails[-3:]] == [
+        ("send_oidc_connect_code_email", other.email), ("send_magic_code_email", user.email),
+        ("send_oidc_connect_code_email", user.email),
+    ]
+
+
+def test_asking_for_a_code_says_nothing_about_the_address(api, named, person):
+    people = [person(**fields).email for fields in (
+        {}, {"subject": "bob"}, {"status": UserStatus.deactivated}, {"status": UserStatus.pending_invite},
+        {"deleted_at": datetime.now(timezone.utc)},
+    )]
+    for ticket, status in ((_connect_ticket(), 200), ("forged", 400)):
+        answers = []
+        for email in (*people, "nobody@example.com"):
+            answer = ask_for_code(api, email, ticket)
+            answers.append((answer.status_code, answer.text.replace(email, "X")))
+        assert len(set(answers)) == 1 and answers[0][0] == status
+
+
+@pytest.mark.parametrize("who", ["account", "login"])
+def test_what_is_connected_already_stays_and_gets_no_session(api, named, person, mails, who):
+    user = person("bob") if who == "account" else person()
+    owner = person("alice") if who == "login" else None
+    # A wrong code first: only the mailbox's owner learns about the conflict.
+    assert verify(api, has_code(user), _connect_ticket(), other_than(TICKET_CODE)).status_code == 401
+    answer = verify(api, user, _connect_ticket())
+    assert answer.status_code == 409 and no_session(answer)
+    assert user.oidc_subject == ("bob" if who == "account" else None)
+    assert owner is None or owner.oidc_subject == "alice"
+    assert mails == []
+
+
+def test_connecting_the_same_login_twice_signs_in(api, named, person, mails):
+    user = person("alice")
+    assert verify(api, has_code(user), _connect_ticket()).status_code == 200
+    assert mails == []
+
+
+@pytest.mark.parametrize("fields, status", [
+    ({"status": UserStatus.deactivated}, 401), ({"status": UserStatus.pending_invite}, 403),
+], ids=["deactivated", "invited"])
+def test_an_account_that_cannot_sign_in_is_not_connected(api, named, person, mails, fields, status):
+    user = has_code(person(**fields))
+    wrong = verify(api, user, _connect_ticket(), other_than(TICKET_CODE))
+    assert wrong.status_code == 401
+    answer = verify(api, user, _connect_ticket())
+    assert answer.status_code == status and no_session(answer)
+    assert user.oidc_subject is None and mails == []
+
+
+def test_signing_in_by_code_alone_is_as_before(api, named, person, mails):
+    user = person()
+    assert ask_for_code(api, user.email).status_code == 200
+    [(task, to, (code, *_))] = mails
+    assert (task, to) == ("send_magic_code_email", user.email)
+    answer = api.post("/auth/verify-magic-code", json={"email": user.email, "code": code})
+    assert answer.status_code == 200
+    assert user.oidc_subject is None and len(mails) == 1 and named.requests == []
 
 
 # ── the provider's side ──────────────────────────────────────────────────────

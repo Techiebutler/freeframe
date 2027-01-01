@@ -1,6 +1,5 @@
 """Sign-in through the instance's OpenID Connect provider (off unless configured)."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -15,7 +14,7 @@ from ..services.auth_service import get_user_by_id
 from ..services.redis_service import generate_magic_code, store_magic_code, verify_magic_code
 from ..services.session_cookies import require_same_origin_for_web
 from ..tasks.celery_app import send_task_safe
-from ..tasks.email_tasks import send_oidc_connect_code_email, send_oidc_connected_email
+from ..tasks.email_tasks import send_oidc_connect_code_email
 from .auth import (
     INVITE_NOT_ACCEPTED_DETAIL, MAGIC_CODE_EXPIRY_MINUTES, MAGIC_CODE_FAILURE_DETAIL, _issue_tokens,
 )
@@ -33,8 +32,9 @@ def _require_configured() -> None:
 
 
 def _connect_code_key(user: User) -> str:
-    """Apart from the sign-in code, which is kept under the bare user id: neither
-    works as the other, and wrong guesses at one do not use up the other's."""
+    """Apart from the sign-in code, which is kept under the bare user id, and from
+    `oidc_service.ticket_code_key`: none works as another, and without the session
+    nobody can replace this one or use it up with wrong guesses."""
     return f"oidc_connect:{user.id}"
 
 
@@ -85,15 +85,21 @@ def start(body: OidcStartRequest, current_user: User | None = Depends(get_option
 
 @router.post("/login", response_model=TokenResponse, response_model_exclude_none=True, dependencies=[Depends(require_same_origin_for_web), Depends(rate_limit("oidc_login", 30, 60))])
 def login(body: OidcCallback, request: Request, response: Response, db: Session = Depends(get_db)):
-    """Sign in the account connected to this login. Never creates or connects one."""
-    issuer, subject = oidc_service.redeem(body, "login")
+    """Sign in the account connected to this login. Never creates or connects one:
+    a login without one gets a ticket that connects it in /auth/verify-magic-code."""
+    provided = oidc_service.redeem(body, "login")
+    issuer, subject = provided.identity
     user = db.query(User).filter(
         User.oidc_issuer == issuer,
         User.oidc_subject == subject,
         User.deleted_at.is_(None),
     ).first()
     if not user:
-        raise HTTPException(status_code=403, detail=NOT_CONNECTED_DETAIL)
+        # Hands the connection back to the pool while the provider looks up a name.
+        db.rollback()
+        name = oidc_service.display_name(provided)
+        offer = {"name": name, "connect_ticket": oidc_service.connect_ticket(provided.identity)} if name else {}
+        raise HTTPException(status_code=403, detail={**NOT_CONNECTED_DETAIL, **offer})
     if user.status == UserStatus.deactivated:
         raise HTTPException(status_code=403, detail="This account is deactivated. Please contact an admin.")
     # The same rule as verify_magic_code: a pending account whose email is
@@ -109,26 +115,12 @@ def connect(body: OidcCallback, db: Session = Depends(get_db), current_user: Use
     user_id = current_user.id
     # Hands the connection back to the pool while the provider takes its time.
     db.rollback()
-    identity = oidc_service.redeem(body, "connect", user_id)
+    provided = oidc_service.redeem(body, "connect", user_id)
     # Read again: the account may have been deleted or deactivated meanwhile.
     user = get_user_by_id(db, user_id)
     if not user or user.status == UserStatus.deactivated:
         raise HTTPException(status_code=401, detail="User not found or deactivated")
-    if user.oidc_connected:
-        if identity == (user.oidc_issuer, user.oidc_subject):
-            return
-        raise HTTPException(status_code=409, detail="Your account is already connected to another login. Disconnect that one first.")
-    user.oidc_issuer, user.oidc_subject = identity
-    email = user.email
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="This login is already connected to another account.") from None
-    try:
-        send_task_safe(send_oidc_connected_email, email)
-    except Exception:
-        pass  # the login is connected either way
+    oidc_service.connect(db, user, provided.identity)
 
 
 @router.post("/disconnect", status_code=status.HTTP_204_NO_CONTENT)

@@ -4,7 +4,9 @@ provider in the environment.
 What belongs to one attempt (state, nonce, PKCE verifier) travels in a signed
 ticket the browser holds until the provider sends it back, so nothing is stored
 here. Nobody is matched by email address: `redeem` returns issuer and subject,
-and only an account connected to exactly that pair is signed in.
+and only an account connected to exactly that pair is signed in. A login without
+an account gets a second ticket, which connects it once a mailed code has shown
+whose account that is.
 """
 import base64
 import hashlib
@@ -13,15 +15,20 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import quote_plus, urlencode, urljoin, urlsplit
 
 import httpx
 import jwt
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..models.user import User
 from ..schemas.oidc import OidcCallback
+from ..tasks.celery_app import send_task_safe
+from ..tasks.email_tasks import send_oidc_connected_email
 from .auth_service import decode_token
 
 logger = logging.getLogger(__name__)
@@ -29,6 +36,7 @@ logger = logging.getLogger(__name__)
 Purpose = Literal["login", "connect"]
 
 TICKET_TYPE = "oidc_ticket"
+CONNECT_TICKET_TYPE = "oidc_connect_ticket"
 TICKET_MINUTES = 10
 REQUEST_TIMEOUT_SECONDS = 5.0
 CACHE_SECONDS = 300.0
@@ -82,7 +90,19 @@ _ERROR_DETAILS = {
     "temporarily_unavailable": NOT_COMPLETED_DETAIL,
 }
 
+# Letters to Python and to Unicode, and nothing to see on a screen.
+_BLANK_LETTERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))
+MAX_NAME_LENGTH = 100
+
 _documents: dict[str, tuple[float, dict]] = {}
+
+
+class Login(NamedTuple):
+    """A login the provider vouched for: the verified (issuer, subject), what the
+    id_token says besides, and the token that opens userinfo."""
+    identity: tuple[str, str]
+    claims: dict
+    access_token: object
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -161,7 +181,8 @@ def start(purpose: Purpose, user_id: uuid.UUID | None = None) -> tuple[str, str]
         "response_type": "code",
         "client_id": settings.oidc_client_id,
         "redirect_uri": _redirect_uri(),
-        "scope": "openid",
+        # The name is for `display_name`.
+        "scope": "openid profile",
         "state": state,
         "nonce": nonce,
         "code_challenge": challenge.rstrip(b"=").decode(),
@@ -187,8 +208,8 @@ def start(purpose: Purpose, user_id: uuid.UUID | None = None) -> tuple[str, str]
 
 def redeem(
     callback: OidcCallback, purpose: Purpose, user_id: uuid.UUID | None = None
-) -> tuple[str, str]:
-    """Trade the provider's code for the verified (issuer, subject) behind it."""
+) -> Login:
+    """Trade the provider's code for the login behind it."""
     attempt = decode_token(callback.ticket)
     if (
         not attempt
@@ -207,16 +228,106 @@ def redeem(
             status_code=400, detail=_ERROR_DETAILS.get(callback.error, NOT_ACCEPTED_DETAIL)
         )
     provider = _provider()
-    id_token = _exchange_code(provider, callback.code, attempt["verifier"])
+    tokens = _exchange_code(provider, callback.code, attempt["verifier"])
     try:
-        claims = _verified_claims(provider, id_token, attempt["nonce"])
+        claims = _verified_claims(provider, tokens["id_token"], attempt["nonce"])
     except (jwt.PyJWTError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("OIDC: refused an id_token (%s)", type(exc).__name__)
         raise HTTPException(status_code=400, detail=REFUSED_DETAIL) from None
-    return claims["iss"], claims["sub"]
+    return Login((claims["iss"], claims["sub"]), claims, tokens.get("access_token"))
 
 
-def _exchange_code(provider: dict, code: str, verifier: str) -> str:
+def display_name(login: Login) -> str | None:
+    """What the person goes by at the provider, or None where it does not say.
+
+    Shown before this login is connected to an account, so that on a shared
+    browser people see it when someone else is still signed in there. Without
+    a name there is nothing to see, and no connect ticket."""
+    name = _printable_name(login.claims)
+    if not name:
+        # Many providers, Nextcloud among them, name people in userinfo only.
+        try:
+            name = _printable_name(_userinfo(_provider(), login.access_token, login.identity[1]))
+        except HTTPException:
+            pass  # logged where it happened
+    if not name:
+        logger.warning("OIDC: the provider gave no name for a login, so it can only be connected in the profile")
+    return name or None
+
+
+def _printable_name(claims: dict) -> str:
+    name = claims.get("name")
+    if not isinstance(name, str):
+        return ""
+    # Without what is invisible or turns the writing direction around.
+    name = "".join(c for c in " ".join(name.split()) if c.isprintable())
+    name = name[:MAX_NAME_LENGTH].strip()
+    return name if any(c.isalnum() for c in name.translate(_BLANK_LETTERS)) else ""
+
+
+def _userinfo(provider: dict, access_token: object, subject: str) -> dict:
+    endpoint = provider.get("userinfo_endpoint")
+    if not isinstance(endpoint, str):
+        raise HTTPException(status_code=503, detail=UNAVAILABLE_DETAIL)
+    status, body = _request("GET", endpoint, headers={"Authorization": f"Bearer {access_token}"})
+    # OpenID Connect Core section 5.3.2: an answer about anyone else must not be used.
+    if status != 200 or body.get("sub") != subject:
+        logger.warning("OIDC: userinfo answered HTTP %s, or for another subject", status)
+        raise HTTPException(status_code=400, detail=REFUSED_DETAIL)
+    return body
+
+
+def connect_ticket(identity: tuple[str, str]) -> str:
+    """Lets whoever proves an account is theirs connect this login to it."""
+    issuer, subject = identity
+    return jwt.encode(
+        {
+            "type": CONNECT_TICKET_TYPE,
+            "issuer": issuer,
+            "subject": subject,
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=TICKET_MINUTES),
+        },
+        settings.jwt_secret, algorithm=settings.jwt_algorithm,
+    )
+
+
+def ticket_code_key(user: User) -> str:
+    """Where the mailed code that goes with a connect ticket is kept."""
+    return f"{CONNECT_TICKET_TYPE}:{user.id}"
+
+
+def connect_ticket_identity(ticket: str) -> tuple[str, str]:
+    claims = decode_token(ticket) if settings.oidc_enabled else None
+    if (
+        not claims
+        or claims.get("type") != CONNECT_TICKET_TYPE
+        or claims["issuer"] != settings.oidc_issuer
+    ):
+        raise HTTPException(status_code=400, detail=EXPIRED_DETAIL)
+    return claims["issuer"], claims["subject"]
+
+
+def connect(db: Session, user: User, identity: tuple[str, str]) -> None:
+    """Connect an account to a login, and tell its owner. The caller has made
+    sure that the account is theirs."""
+    if user.oidc_connected:
+        if identity == (user.oidc_issuer, user.oidc_subject):
+            return
+        raise HTTPException(status_code=409, detail="Your account is already connected to another login. Disconnect that one first.")
+    user.oidc_issuer, user.oidc_subject = identity
+    email = user.email
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This login is already connected to another account.") from None
+    try:
+        send_task_safe(send_oidc_connected_email, email)
+    except Exception:
+        pass  # the login is connected either way
+
+
+def _exchange_code(provider: dict, code: str, verifier: str) -> dict:
     form = {
         "grant_type": "authorization_code",
         "code": code,
@@ -234,7 +345,7 @@ def _exchange_code(provider: dict, code: str, verifier: str) -> str:
             form["client_secret"] = settings.oidc_client_secret
     status, body = _request("POST", provider["token_endpoint"], data=form, auth=auth)
     if status == 200 and isinstance(body.get("id_token"), str):
-        return body["id_token"]
+        return body
     error = body.get("error")
     known = isinstance(error, str) and error in _TOKEN_ERRORS
     logger.warning(
