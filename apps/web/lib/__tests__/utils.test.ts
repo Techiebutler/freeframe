@@ -196,3 +196,35 @@ describe('formatTimeLeft', () => {
     expect(formatTimeLeft(seconds)).toBe(expected)
   })
 })
+
+describe('formatTimecode at fractional frame rates', () => {
+  // Non-drop-frame labels on the rounded integer timebase: 29.97 counts on 30,
+  // 23.976 on 24 and 59.94 on 60, so every field is a whole number.
+  const cases: [number, number, string][] = [
+    [29.97, 0.8, '00:00:00:23'],
+    [29.97, 1.5, '00:00:01:14'],
+    [29.97, 10, '00:00:09:29'],
+    [29.97, 61, '00:01:00:28'],
+    [29.97, 600, '00:09:59:12'],
+    [23.976, 1.5, '00:00:01:11'],
+    [23.976, 10, '00:00:09:23'],
+    [23.976, 61, '00:01:00:22'],
+    [23.976, 600, '00:09:59:09'],
+    [59.94, 1.5, '00:00:01:29'],
+    [59.94, 10, '00:00:09:59'],
+    [59.94, 61, '00:01:00:56'],
+    [59.94, 600, '00:09:59:24'],
+  ]
+
+  it.each(cases)('%s fps at %s s reads %s', (fps, seconds, expected) => {
+    const tc = formatTimecode(seconds, fps)
+    expect(tc).toBe(expected)
+    expect(tc).toMatch(/^\d{2}:\d{2}:\d{2}:\d{2}$/)
+  })
+
+  it('keeps integer frame rates unchanged', () => {
+    expect(formatTimecode(1.5, 24)).toBe('00:00:01:12')
+    expect(formatTimecode(600, 25)).toBe('00:10:00:00')
+    expect(formatTimecode(83.5, 24)).toBe('00:01:23:12')
+  })
+})

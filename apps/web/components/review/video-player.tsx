@@ -14,7 +14,7 @@ import {
   Repeat,
   MoreHorizontal,
 } from "lucide-react";
-import { cn, formatTime, formatTimecode, formatFrames } from "@/lib/utils";
+import { cn, formatTime, formatTimecode, formatFrames, versionFps } from "@/lib/utils";
 import { renderedMediaBox } from "@/lib/media-frame";
 import { api } from "@/lib/api";
 import { isInDialogOrMenu } from "@/lib/key-target";
@@ -221,16 +221,18 @@ export function VideoPlayer({
     return () => document.removeEventListener("mousedown", handleClick);
   }, [timeFormatOpen]);
 
+  const fps = versionFps(currentVersion) ?? 24;
+
   function displayTime(seconds: number): string {
     switch (timeFormat) {
       case "frames":
-        return formatFrames(seconds);
+        return formatFrames(seconds, fps);
       case "standard":
         return formatTime(seconds);
       case "timecode":
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
       default:
-        return formatTimecode(seconds);
+        return formatTimecode(seconds, fps);
     }
   }
 
@@ -304,9 +306,11 @@ export function VideoPlayer({
   // the timecode says 00:00 and the work lands on the frame actually there.
   // The first interaction anywhere on the page (a click, a key, focus moving
   // to the comment box) or turning on drawing mode drops it; a seek to where
-  // the playhead is then paints the real frame.
+  // the playhead is then paints the real frame. So does a requested seek, as
+  // when a notification opens a comment: one to 0:00 asked for before the
+  // metadata is there moves nothing, and its drawing would lie on the poster.
   const [posterTouched, setPosterTouched] = useState(false);
-  if (poster && isDrawingMode && !posterTouched) setPosterTouched(true);
+  if (poster && (isDrawingMode || seekTarget) && !posterTouched) setPosterTouched(true);
   const showPoster = !!poster && !posterTouched;
   useEffect(() => {
     if (!showPoster) return;

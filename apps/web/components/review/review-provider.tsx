@@ -92,6 +92,11 @@ export function ReviewProvider({
   // The same for refetched versions: progress events overlap their fetches, and a
   // late "processing" must not take a version that is ready off the screen again.
   const versionsReqRef = useRef(0);
+  // The version list as last set, to tell when another version became current.
+  const versionsRef = useRef<AssetVersion[]>([]);
+  useEffect(() => {
+    versionsRef.current = versions;
+  }, [versions]);
   // A compare link names its right pane, which is the current version (#299).
   // Held from mount so a later URL change does not refetch the asset.
   const initialVersionRef = useRef(initialVersionId ?? null);
@@ -217,7 +222,7 @@ export function ReviewProvider({
             created_by: "",
             created_at: v.created_at,
             deleted_at: null,
-            files: [],
+            files: v.fps ? [{ fps: v.fps }] : [],
           })) as AssetVersion[];
           setVersions(mapped);
           // Open on the version the link streamed first: the current one, which
@@ -276,6 +281,8 @@ export function ReviewProvider({
     try {
       const allVersions = await api.get<AssetVersion[]>(`/assets/${assetId}/versions`);
       if (!mountedRef.current || reqId !== versionsReqRef.current) return;
+      const prevCurrentId = versionsRef.current.find((v) => v.is_current)?.id;
+      const newCurrentId = allVersions?.find((v) => v.is_current)?.id;
       setVersions(allVersions ?? []);
       // The page shows the store's version, not the list's (#635). Matched by id, so
       // v2 finishing does not move a viewer off v1 (#118), and only on a new status,
@@ -284,18 +291,23 @@ export function ReviewProvider({
       // what is being watched still plays.
       const shown = useReviewStore.getState().currentVersion;
       const fresh = allVersions?.find((v) => v.id === shown?.id);
+      let reloadAsset = false;
       if (
         fresh &&
         shown?.processing_status !== "ready" &&
         fresh.processing_status !== shown?.processing_status
       ) {
         setCurrentVersion(fresh);
-        if (fresh.processing_status === "ready") {
-          // The asset was loaded before its thumbnail existed. Only `setAsset`:
-          // `setCurrentAsset` would send the playhead back to the start.
-          const data = await api.get<AssetResponse>(`/assets/${assetId}`);
-          if (mountedRef.current) setAsset((prev) => (prev?.id === data.id ? data : prev));
-        }
+        if (fresh.processing_status === "ready") reloadAsset = true;
+      }
+      // The poster is the asset's thumbnail, and it is the current version's. When
+      // another version becomes current (it finished, or Set as current), the asset
+      // loaded earlier still carries the old one.
+      if (newCurrentId && newCurrentId !== prevCurrentId) reloadAsset = true;
+      if (reloadAsset) {
+        // Only `setAsset`: `setCurrentAsset` would send the playhead back to the start.
+        const data = await api.get<AssetResponse>(`/assets/${assetId}`);
+        if (mountedRef.current) setAsset((prev) => (prev?.id === data.id ? data : prev));
       }
     } catch {
       // ignore
