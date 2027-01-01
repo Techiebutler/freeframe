@@ -2070,6 +2070,61 @@ class FFmpegTranscoder(BaseTranscoder):
             return None
         return key
 
+    def _build_thumbnail(
+        self,
+        input_s3_key: str,
+        work_dir: Path,
+        output_prefix: str,
+        duration_seconds: float | None,
+        vf: str,
+    ) -> Optional[str]:
+        """Write and upload the automatic thumbnail. Returns its key, or None.
+
+        Best-effort, like the download MP4: the ladder is stored by the time
+        this runs, and a retry would encode all of it again only to end here
+        once more.
+
+        The URL is signed here rather than taken from the encode, which may
+        outlast its own. The store then answers 403 for a file that is fine.
+        """
+        # Imported here: thumbnail.py builds on this module.
+        from .thumbnail import automatic_thumbnail
+
+        thumb_path = work_dir / "thumb_0001.jpg"
+        key = f"{output_prefix}/thumbnail.jpg"
+        try:
+            input_url = self._get_presigned_url(input_s3_key)
+            if not automatic_thumbnail(input_url, thumb_path, duration_seconds or 0, vf):
+                # The start: too short to have a middle, blank all through, or not
+                # to be read from anywhere else.
+                self._run(
+                    [
+                        # A store that goes silent ends the read after a minute.
+                        # Not for the encode: ffmpeg then exits 0 with what it
+                        # had, which is fine for one frame and not for a ladder.
+                        "ffmpeg", "-y", "-rw_timeout", "60000000",
+                        *upload_input_args(), "-i", input_url,
+                        "-vf", vf, "-q:v", "2", "-frames:v", "1",
+                        str(work_dir / "thumb_%04d.jpg"),
+                    ],
+                    timeout=300,
+                    label="ffmpeg",
+                )
+            if not thumb_path.exists():
+                return None
+            self.s3.upload_file(
+                str(thumb_path), self.bucket, key,
+                ExtraArgs=self._extra_args("image/jpeg", "max-age=86400"),
+            )
+        except Exception as exc:  # noqa: BLE001 - never fail a good ladder over this
+            print(
+                f"[transcoder] no thumbnail for {output_prefix}: "
+                f"{redact_presigned_urls(str(exc))}",
+                flush=True,
+            )
+            return None
+        return key
+
     async def get_video_metadata(self, s3_key: str) -> VideoMetadata:
         """Get video metadata using streaming (no full download)."""
         input_url = self._get_presigned_url(s3_key)
@@ -2803,33 +2858,16 @@ class FFmpegTranscoder(BaseTranscoder):
             uploaded_keys = self._upload_directory(hls_dir, job.output_s3_prefix)
 
             # 6. Generate and upload thumbnail (using streaming URL)
-            thumb_path = work_dir / "thumb_0001.jpg"
-            thumb_vf = _thumbnail_filter(is_hdr, dv_software)
-            thumb_cmd = [
-                "ffmpeg", "-y", *upload_input_args(), "-i", input_url,
-                "-vf", thumb_vf, "-q:v", "2", "-frames:v", "1",
-                str(work_dir / "thumb_%04d.jpg"),
-            ]
-            # Imported here: thumbnail.py builds on this module.
-            from .thumbnail import automatic_thumbnail
-            if not automatic_thumbnail(input_url, thumb_path, meta.duration_seconds or 0, thumb_vf):
-                # The start: too short to have a middle, blank all through, or not
-                # to be read from anywhere else.
-                self._run(thumb_cmd, label="ffmpeg")
-            thumbnail_key = f"{job.output_s3_prefix}/thumbnail.jpg"
-            uploaded_thumb = False
-            if thumb_path.exists():
-                self.s3.upload_file(
-                    str(thumb_path), self.bucket, thumbnail_key,
-                    ExtraArgs=self._extra_args("image/jpeg", "max-age=86400"),
-                )
-                uploaded_thumb = True
+            thumbnail_key = self._build_thumbnail(
+                job.input_s3_key, work_dir, job.output_s3_prefix,
+                meta.duration_seconds, _thumbnail_filter(is_hdr, dv_software),
+            )
 
             return TranscodeResult(
                 success=True,
                 hls_prefix=job.output_s3_prefix,
                 mp4_key=mp4_key,
-                thumbnail_keys=[thumbnail_key] if uploaded_thumb else [],
+                thumbnail_keys=[thumbnail_key] if thumbnail_key else [],
                 duration_seconds=(meta.duration_seconds or None) if meta else None,
                 width=(meta.width or None) if meta else None,
                 height=(meta.height or None) if meta else None,
