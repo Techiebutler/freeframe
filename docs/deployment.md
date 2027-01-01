@@ -731,18 +731,28 @@ Optional. People can sign in with a login they already have at an OpenID Connect
    ```
 
    `OIDC_ISSUER` has to be exactly the `issuer` in the provider's `/.well-known/openid-configuration`, trailing slash included. The API container must reach the provider under that address. Use `https://`: the keys that prove a sign-in are fetched from there.
-3. Everyone signs in once the way they did before and clicks **Connect** under **Settings → Profile → Single sign-on**. From then on the button on the sign-in page signs them in. Until then it says what to do and leads there.
+3. Everyone signs in once the way they did before and clicks **Connect** under **Settings → Profile → Single sign-on**. FreeFrame mails a code to the address of the account, and the way to the provider opens once it is entered, so [email](#external-smtp) has to work. From then on the button on the sign-in page signs them in. Until then it says what to do and leads there.
 
 What it does and does not do:
 
 - **Accounts are never created or matched by email address.** Only a login that its owner connected opens an account, and each login opens one account at most. Invites are still accepted on the invite screen.
 - **Log out ends the FreeFrame session only.** The provider keeps its own, so on a shared computer sign out there too. **Connect** asks the provider for a fresh sign-in (`prompt=login`), so that it does not pick up whoever is still signed in there; a provider that ignores this connects that person's login.
-- **A connection outlives a password change.** If someone else may have had access to an account, also check **Single sign-on** in its profile, and disconnect a login that is not yours.
-- **It is not offboarding.** Removing someone at the provider does not end their FreeFrame session or stop a magic code or password. Deactivate the account in FreeFrame.
+- **Connecting takes the account's mailbox, not just a session.** Without the mailed code, someone with a stolen session could connect a login of their own and keep a way in. The owner also gets an email when a login was connected.
+- **A connection outlives a password change.** If someone else may have had access to an account, also check **Single sign-on** in its profile, and disconnect a login that is not yours. An admin can remove it by deactivating and reactivating the account.
+- **It is not offboarding.** Removing someone at the provider does not end their FreeFrame session or stop a magic code or password. Deactivate the account in FreeFrame, which also forgets the connected login. After a reactivation it has to be connected again.
 - **The button can come first.** Under **Settings → Instance → Instance settings**, *Default sign-in method* gains *Single sign-on*. The sign-in page then opens on the button, and never leaves for the provider by itself. Without the configuration it falls back to magic code.
 - **Changing `OIDC_ISSUER` means connecting again,** because a login counts only at the provider it was connected at.
 
-If the button reports that the provider is not answering, the API log names the reason (`docker compose logs api`, lines starting with `OIDC:`).
+If the button reports that the provider is not answering, or people come back with a message that it did not accept the request or could not complete the sign-in, the API log names the reason in lines starting with `OIDC:`:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs api
+
+# Installed with the installer
+sudo freeframe logs api
+```
+
+FreeFrame does not follow redirects from the provider. If the log says that `/.well-known/openid-configuration` redirects, as in Nextcloud's example configuration for nginx, have the provider's web server answer at that address itself.
 
 ---
 
