@@ -8,7 +8,9 @@
  * into an open redirect or script execution. We accept only an app-absolute
  * path: it must start with a single `/`, must not be protocol-relative
  * (`//host` or `/\host`), and must carry no control characters the browser
- * might strip. Anything else falls back to the default.
+ * might strip. The path it comes to once the browser has resolved its dot
+ * segments must not start with `//` either (`/x/..//host`, `/.//host`).
+ * Anything else falls back to the default.
  *
  * A valid internal path is returned unchanged, so normal `from` values (for
  * example `/projects` or `/projects/abc?tab=comments`) keep working.
@@ -24,5 +26,8 @@ export function safeInternalPath(from: string | null | undefined, fallback = '/p
   // Reject control characters and whitespace a browser may strip to reveal a
   // different target.
   if (/[\u0000-\u001f\u007f\s]/.test(from)) return fallback
+  // Judge the path as the browser will read it, with `.` and `..` resolved.
+  // Nothing that starts with a single `/` makes this throw.
+  if (new URL(from, 'http://app.invalid').pathname.startsWith('//')) return fallback
   return from
 }

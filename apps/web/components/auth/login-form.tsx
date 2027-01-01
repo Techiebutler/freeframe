@@ -1,22 +1,44 @@
 'use client'
 
 import { useState, useRef, useEffect, KeyboardEvent, ClipboardEvent } from 'react'
-import { useRouter } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { setTokens } from '@/lib/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { useBranding } from '@/components/shared/branding-provider'
+import { OidcButton } from '@/components/auth/oidc-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { withBasePath } from '@/lib/base-path'
+import { safeInternalPath } from '@/lib/safe-redirect'
 import { cn } from '@/lib/utils'
 import type { VerifyCodeResponse, AuthTokens } from '@/types'
 
-type Step = 'email' | 'code' | 'password' | 'classic'
+type Step = 'email' | 'code' | 'password' | 'classic' | 'oidc'
 
-export function LoginForm() {
-  const router = useRouter()
-  const { defaultLoginMode } = useBranding()
-  const initialStep: Step = defaultLoginMode === 'password' ? 'classic' : 'email'
+/** A login at the identity provider, to connect to the account that signs in. */
+export interface LoginToConnect {
+  ticket: string
+  /** App path to open afterwards, without the basePath. */
+  returnTo: string | null
+  /** The ticket is used up or refused; asking for another code would not help. */
+  onRefused: (message: string) => void
+}
+
+/**
+ * Opens the page someone was on their way to when they had to sign in, or the
+ * projects. A full load: the router may still hold the redirect to /login that
+ * it got for that page while signed out, and would stay on the form.
+ */
+function openRequestedPage(path = new URLSearchParams(window.location.search).get('from')): void {
+  window.location.replace(withBasePath(safeInternalPath(path)))
+}
+
+export function LoginForm({ connect }: { connect?: LoginToConnect }) {
+  const { defaultLoginMode, oidcButtonLabel } = useBranding()
+  let initialStep: Step = 'email'
+  // Connecting a login takes the mailed code, whatever the default is.
+  if (!connect && defaultLoginMode === 'password') initialStep = 'classic'
+  if (!connect && defaultLoginMode === 'oidc' && oidcButtonLabel) initialStep = 'oidc'
   const [step, setStep] = useState<Step>(initialStep)
   const choseStep = useRef(false)
   const [email, setEmail] = useState('')
@@ -38,7 +60,7 @@ export function LoginForm() {
 
   useEffect(() => {
     if (choseStep.current || email || classicEmail || classicPassword) return
-    if (step === 'email' || step === 'classic') setStep(initialStep)
+    if (step === 'email' || step === 'classic' || step === 'oidc') setStep(initialStep)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialStep])
 
@@ -47,6 +69,13 @@ export function LoginForm() {
       codeRefs.current[0]?.focus()
     }
   }, [step])
+
+  /** Hands back the login to connect when the API will not take it, now or later. */
+  function refused(err: unknown): boolean {
+    if (!connect || !(err instanceof ApiError) || ![400, 403, 409].includes(err.status)) return false
+    connect.onRefused(err.detail)
+    return true
+  }
 
   // ─── Step 1: Send magic code ──────────────────────────────────────────────
 
@@ -66,9 +95,10 @@ export function LoginForm() {
 
     setLoading(true)
     try {
-      await api.post('/auth/send-magic-code', { email })
+      await api.post('/auth/send-magic-code', { email, oidc_ticket: connect?.ticket })
       setStep('code')
     } catch (err) {
+      if (refused(err)) return
       if (err instanceof ApiError) {
         setGeneralError(err.detail)
       } else {
@@ -128,9 +158,11 @@ export function LoginForm() {
       const res = await api.post<VerifyCodeResponse>('/auth/verify-magic-code', {
         email,
         code: codeStr,
+        oidc_ticket: connect?.ticket,
       })
 
-      if (res.needs_password) {
+      // Whoever connects a login signs in with that, and needs no password.
+      if (res.needs_password && !connect) {
         // Persist the tokens issued by verify-magic-code before moving on:
         // /auth/set-password requires an authenticated user (get_current_user),
         // so without these the set-password call 401s and bounces the user out.
@@ -140,9 +172,10 @@ export function LoginForm() {
         setTokens(res.access_token, res.refresh_token)
         await useAuthStore.getState().fetchUser()
         const user = useAuthStore.getState().user
-        router.replace('/projects')
+        openRequestedPage(connect?.returnTo)
       }
     } catch (err) {
+      if (refused(err)) return
       if (err instanceof ApiError) {
         setCodeError(err.detail)
       } else {
@@ -195,7 +228,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace('/projects')
+      openRequestedPage()
     } catch (err) {
       if (err instanceof ApiError) {
         setGeneralError(err.detail)
@@ -231,7 +264,7 @@ export function LoginForm() {
       setTokens(res.access_token, res.refresh_token)
       await useAuthStore.getState().fetchUser()
       const u = useAuthStore.getState().user
-      router.replace('/projects')
+      openRequestedPage()
     } catch (err) {
       if (err instanceof ApiError) {
         setClassicError(err.detail)
@@ -244,6 +277,36 @@ export function LoginForm() {
   }
 
   // ─── Render ──────────────────────────────────────────────────────────────
+
+  if (step === 'oidc' && oidcButtonLabel) {
+    return (
+      <div className="animate-slide-up">
+        <div className="mb-8">
+          <h1 className="text-xl font-semibold text-text-primary mb-1">Sign in</h1>
+          <p className="text-sm text-text-secondary">Use your organization&apos;s login to continue.</p>
+        </div>
+
+        <OidcButton label={oidcButtonLabel} variant="primary" />
+
+        <div className="mt-6 text-center space-y-2">
+          <button
+            type="button"
+            onClick={() => { choseStep.current = true; setStep('email') }}
+            className="block w-full text-base text-text-tertiary hover:text-text-secondary transition-colors"
+          >
+            Sign in with magic code instead
+          </button>
+          <button
+            type="button"
+            onClick={() => { choseStep.current = true; setStep('classic') }}
+            className="block w-full text-base text-text-tertiary hover:text-text-secondary transition-colors"
+          >
+            Sign in with password instead
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   if (step === 'classic') {
     return (
@@ -282,6 +345,12 @@ export function LoginForm() {
             Sign in
           </Button>
         </form>
+
+        {oidcButtonLabel && (
+          <div className="mt-3">
+            <OidcButton label={oidcButtonLabel} variant="secondary" />
+          </div>
+        )}
 
         <div className="mt-6 text-center">
           <button
@@ -414,9 +483,13 @@ export function LoginForm() {
   return (
     <div className="animate-slide-up">
       <div className="mb-8">
-        <h1 className="text-xl font-semibold text-text-primary mb-1">Magic code sign-in</h1>
+        <h1 className="text-xl font-semibold text-text-primary mb-1">
+          {connect ? 'Connect your account' : 'Magic code sign-in'}
+        </h1>
         <p className="text-sm text-text-secondary">
-          Enter your email and we&apos;ll send you a sign-in code.
+          {connect
+            ? 'Enter the email of your FreeFrame account and we\'ll send you a code. After that, this login opens your account.'
+            : 'Enter your email and we\'ll send you a sign-in code.'}
         </p>
       </div>
 
@@ -438,19 +511,27 @@ export function LoginForm() {
         />
 
         <Button type="submit" size="lg" loading={loading} className="mt-2 w-full">
-          Send magic code
+          {connect ? 'Send code' : 'Send magic code'}
         </Button>
       </form>
 
-      <div className="mt-6 text-center">
-        <button
-          type="button"
-          onClick={() => { choseStep.current = true; setStep('classic'); setGeneralError('') }}
-          className="text-base text-text-tertiary hover:text-text-secondary transition-colors"
-        >
-          Sign in with password instead
-        </button>
-      </div>
+      {!connect && oidcButtonLabel && (
+        <div className="mt-3">
+          <OidcButton label={oidcButtonLabel} variant="secondary" />
+        </div>
+      )}
+
+      {!connect && (
+        <div className="mt-6 text-center">
+          <button
+            type="button"
+            onClick={() => { choseStep.current = true; setStep('classic'); setGeneralError('') }}
+            className="text-base text-text-tertiary hover:text-text-secondary transition-colors"
+          >
+            Sign in with password instead
+          </button>
+        </div>
+      )}
     </div>
   )
 }

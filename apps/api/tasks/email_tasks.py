@@ -68,6 +68,58 @@ def send_magic_code_email(self, to_email: str, code: str, expiry_minutes: int = 
         self.retry(exc=exc)
 
 
+@shared_task(bind=True, queue="email_high", max_retries=3, default_retry_delay=30)
+def send_oidc_connect_code_email(self, to_email: str, code: str, expiry_minutes: int):
+    """Send the code that confirms connecting a single sign-on login - high priority."""
+    label = resolve_org_name()
+    try:
+        subject = f"Your {label} code to connect single sign-on: {code}"
+        html_body = render_template(
+            "email/oidc_connect_code.html",
+            subject=subject,
+            code=code,
+            expiry_minutes=expiry_minutes,
+            org_name=label,
+        )
+        text_body = (
+            f"Your code to connect a single sign-on login to your {label} account is: {code}. "
+            "From then on, that login opens your account without a password or a code. "
+            f"This code expires in {expiry_minutes} minutes.\n\n"
+            "Never give this code to anyone: whoever has it can connect a login of their own "
+            "and keep a way into your account.\n\n"
+            "If this wasn't you, tell an admin, and change your password if you have one."
+        )
+
+        success = _send_email(to_email, subject, html_body, text_body)
+        if not success:
+            raise Exception("Email sending failed")
+        return {"status": "sent", "to": to_email}
+    except Exception as exc:
+        self.retry(exc=exc)
+
+
+@shared_task(bind=True, queue="email_high", max_retries=3, default_retry_delay=60)
+def send_oidc_connected_email(self, to_email: str):
+    """Tell the owner that a single sign-on login now opens their account - high priority."""
+    label = resolve_org_name()
+    try:
+        subject = f"Single sign-on was connected to your {label} account"
+        html_body = render_template("email/oidc_connected.html", subject=subject, org_name=label)
+        text_body = (
+            f"Your {label} account is now connected to a single sign-on login, which opens it "
+            "without your password or a code.\n\n"
+            "If this wasn't you, sign in and click Disconnect under Settings > Profile > Single "
+            "sign-on. Then tell an admin, and change your password if you have one."
+        )
+
+        success = _send_email(to_email, subject, html_body, text_body)
+        if not success:
+            raise Exception("Email sending failed")
+        return {"status": "sent", "to": to_email}
+    except Exception as exc:
+        self.retry(exc=exc)
+
+
 @shared_task(bind=True, queue="email_high", max_retries=3, default_retry_delay=60)
 def send_invite_email(
     self,

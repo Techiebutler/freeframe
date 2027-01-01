@@ -6,6 +6,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..database import get_db
 from ..middleware.auth import get_optional_user
 from ..models.user import User
@@ -83,6 +84,11 @@ def _enrich_branding_response(branding: InstanceBranding) -> InstanceBrandingRes
         if not owned:
             setattr(resp, column, None)
         setattr(resp, column.replace("_key", "_url"), _logo_path(logo_type, key) if owned else None)
+    if settings.oidc_enabled:
+        resp.oidc_button_label = settings.oidc_button_label or "Sign in with single sign-on"
+        resp.oidc_button_icon_url = settings.oidc_button_icon_url or None
+    elif resp.default_login_mode == "oidc":
+        resp.default_login_mode = "magic_code"
     return resp
 
 
@@ -143,6 +149,9 @@ def upsert_instance_branding(
                 status_code=422,
                 detail=f"{field} must be a key issued by its logo upload",
             )
+
+    if update_data.get("default_login_mode") == "oidc" and not settings.oidc_enabled:
+        raise HTTPException(status_code=422, detail="Single sign-on is not set up on this server.")
 
     branding = _get_or_create_instance_branding(db)
 

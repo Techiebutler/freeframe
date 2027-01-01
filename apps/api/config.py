@@ -62,6 +62,15 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+    # Sign-in through an OpenID Connect provider (services/oidc_service.py). Off
+    # until both the issuer and the client ID are set. The issuer has to be
+    # exactly what the provider calls itself, trailing slash included. A public
+    # client has no secret.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_button_label: str = ""
+    oidc_button_icon_url: str = ""
     # Live event streams (GET /events/{project_id}). Authorization is checked
     # again for as long as a stream stays open, not only when it connects, so a
     # subscriber who loses access (removed from the project, deactivated, token
@@ -184,6 +193,11 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("oidc_issuer", "oidc_client_id", "oidc_client_secret", "oidc_button_label", "oidc_button_icon_url")
+    @classmethod
+    def _strip_oidc(cls, value: str) -> str:
+        return value.strip()
+
     @field_validator("jwt_secret")
     @classmethod
     def _check_jwt_secret(cls, value: str) -> str:
@@ -230,6 +244,10 @@ class Settings(BaseSettings):
                     f"leave S3_ENDPOINT unset."
                 )
         return self
+
+    @property
+    def oidc_enabled(self) -> bool:
+        return bool(self.oidc_issuer and self.oidc_client_id)
 
     @property
     def frontend_origin(self) -> str:

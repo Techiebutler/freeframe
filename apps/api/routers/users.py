@@ -265,6 +265,9 @@ def delete_user(user_id: uuid.UUID, db: Session = Depends(get_db), current_user:
     user.deleted_at = datetime.now(timezone.utc)
     user.invite_token = None
     user.invite_token_expires_at = None
+    # Frees the login at the identity provider for another account.
+    user.oidc_issuer = None
+    user.oidc_subject = None
     # The picture goes with the account: their comments show initials, and the
     # object is reclaimed rather than left in the bucket for good. A deleted
     # user can't be restored, so nothing would ever need it again.

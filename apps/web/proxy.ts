@@ -4,7 +4,7 @@ import { withBasePath } from './lib/base-path'
 import { INTERNAL_API_URL } from './lib/server-api'
 import { HOST_REFRESH_COOKIE, LEGACY_REFRESH_COOKIE } from './lib/auth-transport'
 
-const PUBLIC_ROUTES = ['/login', '/setup']
+const PUBLIC_ROUTES = ['/login', '/login/oidc', '/setup']
 // `/s/` holds short share links (app/s/[code]), which redirect to a public
 // share page — visitors following one are anonymous by design.
 const PUBLIC_PREFIXES = ['/invite/', '/share/', '/s/']
@@ -58,7 +58,7 @@ export async function proxy(request: NextRequest) {
   // cookie is needed both for HTTP deployments and for the migration window.
   const hasSession = request.cookies.has(HOST_REFRESH_COOKIE) || request.cookies.has(LEGACY_REFRESH_COOKIE)
   const loginUrl = new URL(withBasePath('/login'), request.url)
-  loginUrl.searchParams.set('from', pathname)
+  loginUrl.searchParams.set('from', pathname + request.nextUrl.search)
   const response = hasSession ? NextResponse.next() : NextResponse.redirect(loginUrl)
   if (cacheSetup) {
     response.cookies.set('ff_setup_done', '1', {

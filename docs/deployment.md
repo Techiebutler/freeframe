@@ -713,6 +713,49 @@ AWS_MAIL_REGION=us-east-1
 
 ---
 
+## Single Sign-On (OpenID Connect)
+
+Optional. People can sign in with a login they already have at an OpenID Connect provider your organization runs, such as Nextcloud, Keycloak or Authentik. Magic codes and passwords keep working next to it.
+
+1. At the provider, register a client for the authorization code flow with the redirect URI `https://your-domain.com/login/oidc` (your `FRONTEND_URL` plus `/login/oidc`). FreeFrame always uses PKCE, so a public client without a secret works too. It asks for the scopes `openid` and `profile`, so the client has to be allowed both. `profile` gives the name that people see before their login is connected, from the `id_token` or the userinfo endpoint; nothing of it is stored. A provider that leaves the scope out still works, but people then connect under **Settings → Profile** (step 3). One that refuses it answers `invalid_scope`, and nobody can sign in until the client may use `profile`.
+2. Configure it in `.env.prod`, then recreate the API with `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d api` (with the same `-f` files you start FreeFrame with):
+
+   ```
+   OIDC_ISSUER=https://id.your-domain.com
+   OIDC_CLIENT_ID=freeframe
+   # Leave empty for a public client.
+   OIDC_CLIENT_SECRET=
+   OIDC_BUTTON_LABEL=Sign in with Example
+   # Optional, a small square picture. Browsers load it from this address.
+   OIDC_BUTTON_ICON_URL=
+   ```
+
+   `OIDC_ISSUER` has to be exactly the `issuer` in the provider's `/.well-known/openid-configuration`, trailing slash included. The API container must reach the provider under that address. Use `https://`: the keys that prove a sign-in are fetched from there.
+3. People who already have an account click the button on the sign-in page. The first time, FreeFrame shows who is signed in at the provider, asks for the address of their account and mails a code for connecting to it, so [email](#external-smtp) has to work. With the code they are signed in and their login is connected, and from then on the button alone signs them in. Anyone who is signed in already can also use **Connect** under **Settings → Profile → Single sign-on**. Where the provider gives no name, that is the only way, and the page after the button leads there.
+
+What it does and does not do:
+
+- **Accounts are never created or matched by email address.** Only a login that its owner connected opens an account, and each login opens one account at most. Invites are still accepted on the invite screen.
+- **Log out ends the FreeFrame session only.** The provider keeps its own, so on a shared computer sign out there too. **Connect** asks the provider for a fresh sign-in (`prompt=login`), so that it does not pick up whoever is still signed in there; a provider that ignores this connects that person's login. The button does not ask again, so the page that connects a first sign-in names the person who is signed in at the provider. Whoever is not that person signs out there and starts again.
+- **Connecting takes the account's mailbox, not just a session.** Without the mailed code, someone with a stolen session could connect a login of their own and keep a way in. It is not the code that signs people in, and neither works as the other: a connected login outlasts a changed password, so the email says what the code is for and never to pass it on. The owner also gets an email when a login was connected.
+- **A connection outlives a password change.** If someone else may have had access to an account, also check **Single sign-on** in its profile, and disconnect a login that is not yours. An admin can remove it by deactivating and reactivating the account.
+- **It is not offboarding.** Removing someone at the provider does not end their FreeFrame session or stop a magic code or password. Deactivate the account in FreeFrame, which also forgets the connected login. After a reactivation it has to be connected again.
+- **The button can come first.** Under **Settings → Instance → Instance settings**, *Default sign-in method* gains *Single sign-on*. The sign-in page then opens on the button, and never leaves for the provider by itself. Without the configuration it falls back to magic code.
+- **Changing `OIDC_ISSUER` means connecting again,** because a login counts only at the provider it was connected at.
+
+If the button reports that the provider is not answering, or people come back with a message that it did not accept the request or could not complete the sign-in, the API log names the reason in lines starting with `OIDC:`:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs api
+
+# Installed with the installer
+sudo freeframe logs api
+```
+
+FreeFrame does not follow redirects from the provider. If the log says that `/.well-known/openid-configuration` redirects, as in Nextcloud's example configuration for nginx, have the provider's web server answer at that address itself.
+
+---
+
 ## Configuration Reference
 
 All environment variables are documented in [`.env.example`](../.env.example). Key settings:
@@ -728,6 +771,10 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `S3_STORAGE_CLASS` | Storage class for media (uploaded originals, every transcoder output and watermarked renders), set by the server when each object is created. Avatars, logos and posters keep the bucket default. MinIO and Silo accept only `STANDARD` and `REDUCED_REDUNDANCY`; Garage ignores it; `GLACIER` and `DEEP_ARCHIVE` are refused at startup | (empty = bucket default) |
 | `CORS_ALLOW_ORIGINS` | Extra browser origins, comma-separated, allowed by the API and (non-AWS) the bucket. Avoid `*` with credentialed requests. | (empty) |
 | `JWT_SECRET` | Auth token signing key | (required, generate with `openssl rand -hex 64`) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | OpenID Connect provider for [single sign-on](#single-sign-on-openid-connect). Off until both are set | *(empty)* |
+| `OIDC_CLIENT_SECRET` | Secret of the client at that provider. Empty for a public client | *(empty)* |
+| `OIDC_BUTTON_LABEL` | Text of the button on the sign-in page. Keep it short, it stays on one line | `Sign in with single sign-on` |
+| `OIDC_BUTTON_ICON_URL` | Address of a small square picture shown in that button and under **Settings → Profile → Single sign-on**, loaded by the visitor's browser. For Nextcloud, `/core/img/favicon.svg` on its domain | *(empty)* |
 | `FRONTEND_URL` | Your FreeFrame URL (with https://) | (required) |
 | `DOMAIN` | Your domain; required with `docker-compose.https.yml`, which requests the certificate | (optional) |
 | `ACME_EMAIL` | Email for Let's Encrypt notifications; required with `docker-compose.https.yml` | (optional) |

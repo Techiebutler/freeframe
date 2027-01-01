@@ -3,7 +3,7 @@ import { API_URL, usesRefreshCookie, webClientHeaders } from './auth-transport'
 import { subjectOf } from './upload-owner'
 
 // Serialize the requests that can set the refresh cookie with refresh/logout.
-const COOKIE_ISSUERS = new Set(['/auth/login', '/auth/verify-magic-code', '/auth/accept-invite',
+const COOKIE_ISSUERS = new Set(['/auth/login', '/auth/oidc/login', '/auth/verify-magic-code', '/auth/accept-invite',
   '/auth/change-password', '/setup/create-superadmin'])
 
 export class ApiError extends Error {
@@ -11,6 +11,8 @@ export class ApiError extends Error {
   detail: string
   /** Machine-readable reason from a coded detail, e.g. `storage_unavailable`. */
   code?: string
+  /** The coded detail itself, for what it carries besides. */
+  data?: Record<string, unknown>
   /** Seconds the server asked the client to wait before trying again. */
   retryAfter?: number
   /**
@@ -23,13 +25,14 @@ export class ApiError extends Error {
   constructor(
     status: number,
     detail: string,
-    opts?: { code?: string; retryAfter?: number; apiMissing?: boolean },
+    opts?: { code?: string; data?: Record<string, unknown>; retryAfter?: number; apiMissing?: boolean },
   ) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
     this.code = opts?.code
+    this.data = opts?.data
     this.retryAfter = opts?.retryAfter
     this.apiMissing = opts?.apiMissing
   }
@@ -49,8 +52,8 @@ function retryAfterFromHeader(response: Response): number | undefined {
  * Builds the `ApiError` for a non-OK response.
  *
  * A dict detail carrying a string `code` and `message` (the upload endpoints
- * answer this way) becomes `detail = message` plus `code`, so callers can show
- * the sentence and branch on the code. Any other dict detail is stringified,
+ * answer this way) becomes `detail = message` plus `code` and `data`, so callers
+ * can show the sentence and branch on the code. Any other dict detail is stringified,
  * as it always was. `retryAfter` comes from the body's `retry_after`, else the
  * `Retry-After` header.
  *
@@ -66,6 +69,7 @@ async function toApiError(
 ): Promise<ApiError> {
   let detail = response.statusText
   let code: string | undefined
+  let data: Record<string, unknown> | undefined
   let retryAfter: number | undefined
   let hasDetail = false
   try {
@@ -83,6 +87,7 @@ async function toApiError(
       } else if (typeof raw.code === 'string' && typeof raw.message === 'string') {
         detail = raw.message
         code = raw.code
+        data = raw
       } else {
         detail = JSON.stringify(raw)
       }
@@ -95,6 +100,7 @@ async function toApiError(
   const apiMissing = response.status === 404 && !hasDetail
   return new ApiError(response.status, apiMissing ? API_MISSING_MESSAGE : detail, {
     code,
+    data,
     retryAfter: retryAfter ?? retryAfterFromHeader(response),
     apiMissing: apiMissing || undefined,
   })

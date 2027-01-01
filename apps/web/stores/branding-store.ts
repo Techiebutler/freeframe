@@ -20,12 +20,15 @@ export interface InstanceBranding {
   primary_color: string | null
   powered_by_freeframe: boolean
   default_login_mode: LoginMode
+  /** The sign-in button's text, null while single sign-on is not set up. */
+  oidc_button_label?: string | null
+  oidc_button_icon_url?: string | null
   created_at: string
   updated_at: string
 }
 
 
-export type LoginMode = 'magic_code' | 'password'
+export type LoginMode = 'magic_code' | 'password' | 'oidc'
 
 /** The branding fields that decide what gets painted, with no store plumbing. */
 export interface BrandingValues {
@@ -38,6 +41,8 @@ export interface BrandingValues {
   poweredByFreeframe: boolean
   primaryColor: string | null
   defaultLoginMode: LoginMode
+  oidcButtonLabel: string | null
+  oidcButtonIconUrl: string | null
 }
 
 interface BrandingState extends BrandingValues {
@@ -79,6 +84,8 @@ export function brandingValuesFromApi(data: InstanceBranding): BrandingValues {
     // un-branded instance in the default colour.
     primaryColor: data.primary_color ?? null,
     defaultLoginMode: data.default_login_mode ?? 'magic_code',
+    oidcButtonLabel: data.oidc_button_label ?? null,
+    oidcButtonIconUrl: data.oidc_button_icon_url ?? null,
   }
 }
 
@@ -94,6 +101,8 @@ export const HARDCODED_DEFAULTS = {
   // fails, an unbranded instance must not look as if it had an accent set.
   primaryColor: null as string | null,
   defaultLoginMode: 'magic_code' as LoginMode,
+  oidcButtonLabel: null as string | null,
+  oidcButtonIconUrl: null as string | null,
 }
 
 export const useBrandingStore = create<BrandingState>()(
@@ -148,6 +157,8 @@ export const useBrandingStore = create<BrandingState>()(
         poweredByFreeframe: state.poweredByFreeframe,
         primaryColor: state.primaryColor,
         defaultLoginMode: state.defaultLoginMode,
+        oidcButtonLabel: state.oidcButtonLabel,
+        oidcButtonIconUrl: state.oidcButtonIconUrl,
         orgLogoDark: state.orgLogoDark,
         orgLogoLight: state.orgLogoLight,
         faviconUrl: state.faviconUrl,

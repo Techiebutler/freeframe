@@ -57,6 +57,7 @@ def _make_user(
     u.email_verified = False
     u.preferences = {}
     u.invite_token = None
+    u.oidc_connected = False
     return u
 
 

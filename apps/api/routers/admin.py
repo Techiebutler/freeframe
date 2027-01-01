@@ -93,6 +93,9 @@ def deactivate_user(
     # Reactivate doesn't bring the old link back to life.
     user.invite_token = None
     user.invite_token_expires_at = None
+    # Nor the login someone connected: no admin could remove it otherwise.
+    user.oidc_issuer = None
+    user.oidc_subject = None
     db.commit()
     db.refresh(user)
     return user
