@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 
 class OidcStartRequest(BaseModel):
     purpose: Literal["login", "connect"]
+    # From /auth/oidc/connect-code; only read to connect.
+    email_code: str = Field("", max_length=16)
 
 
 class OidcStartResponse(BaseModel):

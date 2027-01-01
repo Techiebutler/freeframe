@@ -22,7 +22,8 @@ from sqlalchemy.orm import Session
 
 from apps.api.config import settings
 from apps.api.models.user import User, UserStatus
-from apps.api.services import oidc_service
+from apps.api.routers import oidc as oidc_router
+from apps.api.services import oidc_service, redis_service
 from apps.api.services.auth_service import create_access_token, create_refresh_token, decode_token
 
 ISSUER = "https://id.example.com/realm"
@@ -119,6 +120,47 @@ def db():
         outer.rollback()
 
 
+class FakeRedis:
+    """Just enough of redis for the mailed codes."""
+
+    def __init__(self):
+        self.data, self.ttl = {}, {}
+
+    def setex(self, key, ttl, value):
+        self.data[key], self.ttl[key] = str(value), ttl
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def delete(self, key):
+        self.data.pop(key, None)
+
+    def incr(self, key):
+        self.data[key] = str(int(self.data.get(key, 0)) + 1)
+
+    def expire(self, key, ttl):
+        self.ttl[key] = ttl
+
+
+@pytest.fixture(autouse=True)
+def codes(monkeypatch):
+    fake = FakeRedis()
+    monkeypatch.setattr(redis_service, "get_redis", lambda: fake)
+    monkeypatch.setattr("apps.api.middleware.rate_limit.check_rate_limit", lambda *_: (True, 0))
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def mails(monkeypatch):
+    """What is handed to the mail queue: (task name, recipient, other arguments)."""
+    sent = []
+    monkeypatch.setattr(
+        oidc_router, "send_task_safe",
+        lambda task, to, *args: sent.append((task.__name__, to, args)),
+    )
+    return sent
+
+
 @pytest.fixture
 def api(db):
     from fastapi.testclient import TestClient
@@ -135,7 +177,7 @@ def api(db):
 def person(db):
     def make(subject=None, issuer=ISSUER, **fields):
         user = User(
-            email=f"oidc-{uuid.uuid4()}@test.local", name="Person",
+            email=f"oidc-{uuid.uuid4()}@example.com", name="Person",
             oidc_issuer=issuer if subject else None, oidc_subject=subject, **fields,
         )
         db.add(user)
@@ -148,9 +190,23 @@ def bearer(user):
     return {"Authorization": f"Bearer {create_access_token(str(user.id), user.token_version)}"}
 
 
+def mailed_code(api, headers):
+    """Ask for the code that connecting wants, and read it out of the mail."""
+    with patch.object(oidc_router, "send_task_safe") as send:
+        assert api.post("/auth/oidc/connect-code", headers=headers).status_code == 204
+    return send.call_args.args[2]
+
+
+def start(api, purpose="login", headers=None):
+    body = {"purpose": purpose}
+    if purpose == "connect":
+        body["email_code"] = mailed_code(api, headers)
+    return api.post("/auth/oidc/start", json=body, headers=headers)
+
+
 def begin(api, provider, purpose="login", headers=None):
     """Start an attempt; returns what the browser posts once the provider sends it back."""
-    answer = api.post("/auth/oidc/start", json={"purpose": purpose}, headers=headers)
+    answer = start(api, purpose, headers)
     assert answer.status_code == 200, answer.text
     query = dict(parse_qsl(urlsplit(answer.json()["authorization_url"]).query))
     provider.nonce, provider.challenge = query["nonce"], query["code_challenge"]
@@ -190,7 +246,7 @@ def test_start_keeps_a_sub_path_and_the_endpoints_own_query(api, provider, monke
 
 def test_only_connecting_makes_the_provider_ask_who_is_there(api, provider, person):
     def prompt(purpose, headers=None):
-        answer = api.post("/auth/oidc/start", json={"purpose": purpose}, headers=headers)
+        answer = start(api, purpose, headers)
         return parse_qs(urlsplit(answer.json()["authorization_url"]).query).get("prompt")
 
     assert prompt("connect", bearer(person())) == ["login"]
@@ -401,6 +457,142 @@ def test_a_ticket_is_no_session_and_a_session_is_no_ticket(api, provider, person
         assert answer.status_code == 400
 
 
+# ── the mailed code ──────────────────────────────────────────────────────────
+
+def ask_to_connect(api, user, code):
+    return api.post("/auth/oidc/start", json={"purpose": "connect", "email_code": code}, headers=bearer(user))
+
+
+def other_than(code):
+    return str(int(code) % 900_000 + 100_000)
+
+
+def test_connecting_starts_with_the_code_mailed_to_the_account(api, provider, person, mails, codes):
+    user = person()
+    assert api.post("/auth/oidc/connect-code", headers=bearer(user)).status_code == 204
+    [(task, to, (code, minutes))] = mails
+    assert (task, to, minutes) == ("send_oidc_connect_code_email", user.email, 10)
+    assert list(codes.ttl.values()) == [600]
+    assert ask_to_connect(api, user, code).status_code == 200
+    assert ask_to_connect(api, user, code).status_code == 400  # it works once
+
+
+def test_a_session_alone_gets_no_connect_ticket(api, provider, person):
+    user = person()
+
+    def refused(**body):
+        answer = api.post("/auth/oidc/start", json={"purpose": "connect", **body}, headers=bearer(user))
+        # Not a 401: the web app would refresh the session and send it again.
+        return answer.status_code == 400 and "ticket" not in answer.json()
+
+    assert refused() and refused(email_code="") and refused(email_code="123456")
+    code = mailed_code(api, bearer(user))
+    assert refused() and refused(email_code="") and refused(email_code=other_than(code))
+
+
+def test_the_connect_code_needs_a_session(api, provider, mails):
+    assert api.post("/auth/oidc/connect-code").status_code == 401
+    assert mails == []
+
+
+def test_a_code_works_for_its_own_account_only(api, provider, person):
+    alice, bob = person(), person()
+    code = mailed_code(api, bearer(alice))
+    assert ask_to_connect(api, bob, code).status_code == 400
+    assert ask_to_connect(api, alice, code).status_code == 200
+
+
+def test_five_wrong_guesses_end_a_code(api, provider, person):
+    user = person()
+    code = mailed_code(api, bearer(user))
+    for _ in range(5):
+        assert ask_to_connect(api, user, other_than(code)).status_code == 400
+    assert ask_to_connect(api, user, code).status_code == 400
+    assert ask_to_connect(api, user, mailed_code(api, bearer(user))).status_code == 200
+
+
+@pytest.mark.parametrize("path, action", [("connect-code", "oidc_connect_code"), ("start", "oidc_connect_start")])
+def test_codes_and_guesses_are_limited_per_account(api, provider, person, mails, path, action):
+    alice, bob = person(), person()
+    limits = []
+
+    def check(key, asked, *limit):
+        if asked != action:
+            return True, 0
+        limits.append(limit)
+        return key != str(alice.id), 7
+
+    with patch("apps.api.middleware.rate_limit.check_rate_limit", side_effect=check):
+        answers = [
+            api.post(f"/auth/oidc/{path}", json={"purpose": "connect"}, headers=bearer(user))
+            for user in (alice, bob)
+        ]
+    assert [a.status_code for a in answers] == ([429, 204] if path == "connect-code" else [429, 400])
+    assert answers[0].headers["Retry-After"] == "7"
+    assert limits == [(5, 600) if path == "connect-code" else (10, 600)] * 2
+    assert [to for _, to, _ in mails] == ([bob.email] if path == "connect-code" else [])
+
+
+def test_a_request_over_the_limit_leaves_the_mailed_code_as_it_is(api, provider, person):
+    user = person()
+    code = mailed_code(api, bearer(user))
+    with patch(
+        "apps.api.middleware.rate_limit.check_rate_limit",
+        side_effect=lambda key, action, *limits: (action != "oidc_connect_code", 7),
+    ):
+        assert api.post("/auth/oidc/connect-code", headers=bearer(user)).status_code == 429
+    assert ask_to_connect(api, user, code).status_code == 200
+
+
+def test_sign_in_codes_and_connect_codes_are_apart(api, provider, person):
+    user = person()
+
+    def sign_in_with(code):
+        return api.post("/auth/verify-magic-code", json={"email": user.email, "code": code})
+
+    with patch("apps.api.routers.auth.send_task_safe") as send:
+        assert api.post("/auth/send-magic-code", json={"email": user.email}).status_code == 200
+    sign_in_code = send.call_args.args[2]
+    with patch.object(oidc_router, "generate_magic_code", return_value=other_than(sign_in_code)):
+        connect_code = mailed_code(api, bearer(user))
+
+    assert sign_in_with(connect_code).status_code == 401
+    for _ in range(5):
+        assert ask_to_connect(api, user, sign_in_code).status_code == 400
+    # Guessed away on this side only: the sign-in code still works.
+    assert sign_in_with(sign_in_code).status_code == 200
+
+
+def test_a_provider_that_is_down_does_not_use_up_the_code(api, provider, person):
+    user = person()
+    code = mailed_code(api, bearer(user))
+    provider.down = ("/.well-known/openid-configuration", httpx.ConnectError("down"))
+    assert ask_to_connect(api, user, code).status_code == 503
+    provider.down = None
+    assert ask_to_connect(api, user, code).status_code == 200
+
+
+@pytest.mark.parametrize("task, args, says", [
+    ("send_oidc_connect_code_email", ("123456", 10), ["123456", "10 minutes", "connect", "don't share the code"]),
+    ("send_oidc_connected_email", (), ["now connected", "Disconnect", "Profile"]),
+])
+def test_the_mails_say_what_happened_and_what_to_do_about_it(task, args, says):
+    from apps.api.tasks import email_tasks
+    with patch.object(email_tasks, "_send_email", return_value=True) as send, \
+         patch.object(email_tasks, "resolve_org_name", return_value="Acme"):
+        getattr(email_tasks, task).run("me@example.com", *args)
+    to, subject, page, text = send.call_args.args
+    assert to == "me@example.com"
+    assert "Acme" in subject and "single sign-on" in subject.lower()
+    for body in (page, text):
+        # Not everyone has a password, so the advice may not depend on one.
+        for phrase in [*says, "If this wasn't you", "tell an admin, and change your password if you have one"]:
+            assert phrase.lower() in body.lower()
+        assert "login code" not in body
+    # To be read in the mail itself, not only in its title.
+    assert args == () or f'<div class="code">{args[0]}</div>' in page
+
+
 # ── connect and disconnect ───────────────────────────────────────────────────
 
 def test_connect_sign_in_disconnect(api, provider, person):
@@ -415,6 +607,28 @@ def test_connect_sign_in_disconnect(api, provider, person):
     assert api.post("/auth/oidc/disconnect", headers=bearer(user)).status_code == 204
     assert (user.oidc_issuer, user.oidc_subject) == (None, None)
     assert sign_in(api, provider).status_code == 403
+
+
+def test_the_owner_hears_of_a_new_connection_only(api, provider, person, mails):
+    user, other = person(), person()
+
+    def connect(who):
+        answer = api.post("/auth/oidc/connect", json=begin(api, provider, "connect", bearer(who)), headers=bearer(who))
+        return answer.status_code
+
+    assert connect(user) == 204
+    assert mails == [("send_oidc_connected_email", user.email, ())]
+    assert connect(user) == 204  # the same login once more
+    assert connect(other) == 409
+    assert len(mails) == 1
+
+
+def test_a_mail_that_cannot_be_sent_does_not_undo_the_connection(api, provider, person, monkeypatch):
+    user = person()
+    body = begin(api, provider, "connect", bearer(user))
+    monkeypatch.setattr(oidc_router, "send_task_safe", MagicMock(side_effect=RuntimeError("no queue")))
+    assert api.post("/auth/oidc/connect", json=body, headers=bearer(user)).status_code == 204
+    assert user.oidc_subject == "alice"
 
 
 def test_connect_and_disconnect_need_a_session(api, provider, person):
@@ -587,6 +801,7 @@ def test_every_endpoint_is_off_until_configured(api, provider, person, monkeypat
     provider.requests.clear()
     for path, payload in (
         ("start", {"purpose": "login"}), ("login", body), ("connect", body), ("disconnect", None),
+        ("connect-code", None),
     ):
         assert api.post(f"/auth/oidc/{path}", json=payload, headers=bearer(user)).status_code == 404
     assert user.oidc_subject == "alice"
