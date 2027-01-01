@@ -2084,9 +2084,8 @@ class FFmpegTranscoder(BaseTranscoder):
         this runs, and a retry would encode all of it again only to end here
         once more.
 
-        The URL is signed here rather than taken from the encode. That one is
-        good for two hours from the start of the job, which an encode may
-        outlast, and the store then answers 403 for a file that is fine.
+        The URL is signed here rather than taken from the encode, which may
+        outlast its own. The store then answers 403 for a file that is fine.
         """
         # Imported here: thumbnail.py builds on this module.
         from .thumbnail import automatic_thumbnail
