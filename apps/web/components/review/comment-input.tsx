@@ -445,6 +445,24 @@ export function CommentInput({
     }
   }
 
+  const sendButton = (
+    <button
+      // Keeps the text box focused. Losing it closes a phone's keyboard, and the
+      // button moves away before the tap lands.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={handleSubmit}
+      disabled={!body.trim() || submitting}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-accent text-text-primary hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+      title="Send (Enter)"
+    >
+      {submitting ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <Send className="h-3.5 w-3.5" />
+      )}
+    </button>
+  );
+
   return (
     <div
       className={cn(
@@ -490,6 +508,10 @@ export function CommentInput({
               }}
               rows={1}
             />
+            {/* The drawing tools take the whole line below, where Send usually is. */}
+            {canAnnotate && drawingActive && (
+              <span className="shrink-0 self-end p-1">{sendButton}</span>
+            )}
           </div>
 
           {/* Mention dropdown */}
@@ -702,19 +724,7 @@ export function CommentInput({
                 </div>
               )}
 
-              {/* Submit */}
-              <button
-                onClick={handleSubmit}
-                disabled={!body.trim() || submitting}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-accent text-text-primary hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                title="Send (Enter)"
-              >
-                {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {sendButton}
             </div>
           </div>
         )}

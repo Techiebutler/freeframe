@@ -136,6 +136,30 @@ describe('CommentInput compare drawing props (annotationActive / onToggleAnnotat
     expect(screen.queryByTitle('Draw annotation')).not.toBeInTheDocument()
   })
 
+  it('can be sent by button while drawing, with the drawing', async () => {
+    const drawing = { objects: [{ type: 'path' }] }
+    useReviewStore.getState().setPendingAnnotation(drawing)
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    render(
+      <CommentInput
+        assetId="a1"
+        projectId="p1"
+        assetType="video"
+        onSubmit={onSubmit}
+        annotationActive
+        onToggleAnnotation={vi.fn()}
+      />,
+    )
+    // One of them: it moves to the text box while the tools have its place.
+    const send = screen.getByTitle('Send (Enter)')
+    expect(send).toBeDisabled()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'this corner' } })
+    fireEvent.click(send)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(onSubmit.mock.calls[0][0]).toBe('this corner')
+    expect(onSubmit.mock.calls[0][3]).toEqual(drawing)
+  })
+
   it('an INACTIVE pane never attaches the shared pending drawing (no cross-pane leak)', async () => {
     // A drawing from the other pane sits in the shared store...
     useReviewStore.getState().setPendingAnnotation({ objects: [{ type: 'path' }] })
