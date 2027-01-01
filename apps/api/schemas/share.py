@@ -295,6 +295,10 @@ class ShareAssetVersionItem(BaseModel):
     created_at: datetime
     # The version the link opens with: the one set as current, else the newest.
     is_current: bool = False
+    # Frame rate recorded for this version, so a guest's timecode can count at
+    # the same rate as the review page. None when the version has no file or
+    # the file has no recorded frame rate.
+    fps: Optional[float] = None
     model_config = {"from_attributes": True}
 
 

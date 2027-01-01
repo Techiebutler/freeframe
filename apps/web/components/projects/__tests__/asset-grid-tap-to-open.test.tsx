@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { AssetGrid } from '../asset-grid'
-import type { Asset } from '@/types'
+import type { Asset, Folder } from '@/types'
 
 // AssetGrid reads layout (and several cosmetic settings) from useViewStore,
 // which persists to localStorage — this test environment doesn't provide a
@@ -129,5 +129,61 @@ describe('AssetGrid single-tap-to-open on touch', () => {
       expect(onAssetSelect).toHaveBeenCalled()
       expect(onAssetOpen).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('AssetGrid single-tap-to-open for folders in the grid', () => {
+  const folder = { id: 'f1', project_id: 'p1', parent_id: null, name: 'Dailies', item_count: 2 } as Folder
+  const renderGrid = () => {
+    const onFolderOpen = vi.fn()
+    render(<AssetGrid assets={[]} folders={[folder]} projectId="p1" onFolderOpen={onFolderOpen} onFolderRename={vi.fn()} />)
+    return onFolderOpen
+  }
+
+  beforeEach(() => { mockViewState.layout = 'grid' })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('a single tap opens the folder on a coarse (touch) pointer', () => {
+    setCoarsePointer(true)
+    const onFolderOpen = renderGrid()
+    fireEvent.click(screen.getByText('Dailies'))
+    expect(onFolderOpen).toHaveBeenCalledTimes(1)
+    expect(onFolderOpen).toHaveBeenCalledWith(folder)
+  })
+
+  it('a mouse still needs a double click — desktop unchanged', () => {
+    setCoarsePointer(false)
+    const onFolderOpen = renderGrid()
+    fireEvent.click(screen.getByText('Dailies'))
+    expect(onFolderOpen).not.toHaveBeenCalled()
+    fireEvent.doubleClick(screen.getByText('Dailies'))
+    expect(onFolderOpen).toHaveBeenCalledWith(folder)
+  })
+
+  it('the menu does not open the folder behind it, nor does picking from it', async () => {
+    setCoarsePointer(true)
+    const onFolderOpen = renderGrid()
+    const button = screen.getByRole('button', { name: 'Dailies menu' })
+    fireEvent.keyDown(button, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Rename/ }))
+    expect(onFolderOpen).not.toHaveBeenCalled()
+  })
+
+  it('a tap in the rename dialog does not open the folder either', async () => {
+    setCoarsePointer(true)
+    const onFolderOpen = renderGrid()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Dailies menu' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Rename/ }))
+    fireEvent.click(await screen.findByRole('textbox'))
+    expect(onFolderOpen).not.toHaveBeenCalled()
+  })
+
+  it('leaves no hover rule on the card for iOS to spend the first tap on', () => {
+    setCoarsePointer(true)
+    renderGrid()
+    const card = screen.getByText('Dailies').closest('.group') as HTMLElement
+    const bare = [card, ...card.querySelectorAll('*')].flatMap((el) =>
+      (el.getAttribute('class') ?? '').split(/\s+/).filter((c) => /^(group-)?hover/.test(c)))
+    expect(bare).toEqual([])
   })
 })
