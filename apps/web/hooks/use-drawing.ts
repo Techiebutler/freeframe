@@ -24,6 +24,8 @@ let sharedFabric: import('fabric').Canvas | null = null
 let sharedHistory: string[] = []
 let sharedIsLoading = false
 let sharedPendingSize: { w: number; h: number } | null = null
+/** The size the marks were made at. Their coordinates stay in it for good. */
+let sharedBaseSize: { w: number; h: number } | null = null
 
 // Notify all hook consumers when canvas becomes ready
 let readyListeners: Array<() => void> = []
@@ -94,6 +96,7 @@ export function useDrawing(): UseDrawingReturn {
       if (w && h) {
         canvas.setDimensions({ width: w, height: h })
       }
+      sharedBaseSize = w && h ? { w, h } : null
       sharedPendingSize = null
 
       // Apply initial drawing settings immediately
@@ -292,7 +295,15 @@ export function useDrawing(): UseDrawingReturn {
 
   const resize = useCallback((width: number, height: number) => {
     if (sharedFabric) {
+      // Hidden or not laid out yet: nothing to fit the marks to.
+      if (!width || !height) return
       sharedFabric.setDimensions({ width, height })
+      // The picture changes size under a drawing: a resized window, a rotated
+      // phone, the comments column shown or hidden. The marks go with it as a
+      // view of the same coordinates, so undo and the saved drawing stay as they
+      // were made.
+      if (!sharedBaseSize || sharedFabric.getObjects().length === 0) sharedBaseSize = { w: width, h: height }
+      sharedFabric.setViewportTransform([width / sharedBaseSize.w, 0, 0, height / sharedBaseSize.h, 0, 0])
       sharedFabric.renderAll()
     } else {
       sharedPendingSize = { w: width, h: height }
@@ -322,8 +333,8 @@ export function useDrawing(): UseDrawingReturn {
     const json = sharedFabric.toJSON() as Record<string, unknown>
     // Store canvas dimensions so the overlay can scale coordinates
     // when the container size differs from when the annotation was drawn.
-    json._canvasWidth = sharedFabric.width
-    json._canvasHeight = sharedFabric.height
+    json._canvasWidth = sharedBaseSize?.w ?? sharedFabric.width
+    json._canvasHeight = sharedBaseSize?.h ?? sharedFabric.height
     // Marks these coordinates as media-space (the picture/video box) rather than
     // the letterboxed container, so the overlay never has to guess. Data without
     // it predates the frame fix and is replayed against the container.

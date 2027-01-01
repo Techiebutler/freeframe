@@ -101,9 +101,10 @@ class Settings(BaseSettings):
     # A version claimed as `processing` whose transcode never ran is re-dispatched
     # after this long. It must stay comfortably above the transcoder's own 4-hour
     # ceiling, or a legitimately slow encode gets a second worker on top of it.
-    # 0 disables the sweep.
+    # 0 disables the sweep, and with it the faster one for a transcode whose worker
+    # died (every two minutes, `recover_dead_transcodes`).
     stuck_processing_timeout_hours: int = 6
-    # How many times the stuck-processing sweep will re-dispatch one version.
+    # How many times one version is re-dispatched, by both of those sweeps together.
     # Once the cap is reached the version is marked failed, because nothing
     # re-queues a failed version. 0 disables the cap (the previous behaviour).
     stuck_processing_max_requeues: int = 3
