@@ -127,6 +127,13 @@ def process_asset(self, asset_id: str, version_id: str):
             _notify_webhook("transcode_complete", asset_id, version_id)
 
         except Exception as exc:
+            if _is_ready(version_id):
+                # This run was silent for so long that the sweep replaced it, and
+                # the other one finished. Failing the version, or trying again,
+                # would undo that.
+                log.warning("version %s is ready from another run; ignoring: %s", version_id, type(exc).__name__)
+                return
+
             def _record_failure() -> None:
                 from packages.transcoder.redact import redact_presigned_urls
 
@@ -179,6 +186,22 @@ def process_asset(self, asset_id: str, version_id: str):
         if heartbeat is not None:
             heartbeat.stop()
         db.close()
+
+
+def _is_ready(version_id: str) -> bool:
+    """Whether the version is ready by now, whoever made it so.
+
+    In a session of its own, as the failure may have been the other one's. False
+    when it cannot be read: that is no reason to lose the retry.
+    """
+    try:
+        with SessionLocal() as db:
+            return db.query(AssetVersion.processing_status).filter(
+                AssetVersion.id == uuid.UUID(version_id)
+            ).scalar() == ProcessingStatus.ready
+    except Exception as exc:
+        log.warning("could not read the status of version %s: %s", version_id, type(exc).__name__)
+        return False
 
 
 def _record_derived_size(db, media_file, output_prefix: str) -> None:
