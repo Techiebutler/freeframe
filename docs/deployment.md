@@ -950,9 +950,11 @@ Email sending is I/O-bound and lightweight. The default of `2` is sufficient for
 
 Housekeeping is I/O-bound but can run long: `cleanup_soft_deleted` deletes S3
 objects one at a time and `sweep_orphan_s3` lists the whole bucket. The default
-of `1` is right for most deployments, since these tasks are scheduled hourly at
-most and none of them is latency-sensitive. Raising it mainly helps if you have
-a large backlog of soft-deleted media to reclaim.
+of `1` is right for most deployments. Most of these tasks run hourly or less and
+can wait. The exception is `recover_dead_transcodes`, which looks every two
+minutes for a transcode whose worker died and sends it again: with one worker it
+waits behind a long cleanup. Raise this to `2` if that matters to you, or if you
+have a large backlog of soft-deleted media to reclaim.
 
 ---
 
@@ -1018,7 +1020,7 @@ subscriber is silently never executed. The shipped topology is:
 | `email_high` | `email_worker` | Magic codes, invites |
 | `email_low` | `email_worker` | Mentions, comments, approvals, share notices |
 | `webhooks` | `webhook_worker` | Outgoing webhook deliveries |
-| `maintenance` | `maintenance_worker` | Retention GC, stale-upload reaper, orphan sweep |
+| `maintenance` | `maintenance_worker` | Retention GC, stale-upload reaper, orphan sweep, due-date reminders, recovery of stuck and interrupted transcodes |
 | `default` | nobody, by design | Should always be empty |
 
 If you add a task, route it in `apps/api/tasks/celery_app.py` to one of the
@@ -1199,7 +1201,7 @@ SELECT pg_size_pretty(sum(mf.file_size_bytes))                   AS originals_co
  WHERE v.processing_status IN ('processing', 'ready');"
 ```
 
-`originals_counted_after_upgrade` is the figure the cap will be enforced against once the new API starts, and `added_by_the_trash` is how much of it is new. If that figure is close to your limit, raise the limit **before** you upgrade. Soft deletion alone does not make room: the figure stays where it is until the objects are reclaimed. The retention collector does that 30 days after the delete by default (`SOFT_DELETE_RETENTION_DAYS`), and never with `SOFT_DELETE_RETENTION_DAYS=0`, which switches the collector off. `POST /admin/purge` uses the same cutoff. After the upgrade, an administrator can reclaim trashed items at once from Settings → Instance → Storage → Trash with Delete permanently or Empty trash, whatever the retention setting. These actions refuse while a selected version is still uploading or being processed, judged by its status and last upload activity; wait for active work to finish before reclaiming it. A version inside a deleted file or project that stays in processing is marked failed by the hourly stuck-processing sweep once no transcode attempt has started on it for `STUCK_PROCESSING_TIMEOUT_HOURS`, which ends the refusal. With `STALE_UPLOAD_TIMEOUT_HOURS` or `STUCK_PROCESSING_TIMEOUT_HOURS` at 0 or less, abandoned work is not reclaimed either, and the message names the setting.
+`originals_counted_after_upgrade` is the figure the cap will be enforced against once the new API starts, and `added_by_the_trash` is how much of it is new. If that figure is close to your limit, raise the limit **before** you upgrade. Soft deletion alone does not make room: the figure stays where it is until the objects are reclaimed. The retention collector does that 30 days after the delete by default (`SOFT_DELETE_RETENTION_DAYS`), and never with `SOFT_DELETE_RETENTION_DAYS=0`, which switches the collector off. `POST /admin/purge` uses the same cutoff. After the upgrade, an administrator can reclaim trashed items at once from Settings → Instance → Storage → Trash with Delete permanently or Empty trash, whatever the retention setting. These actions refuse while a selected version is still uploading or being processed, judged by its status and last upload activity; wait for active work to finish before reclaiming it. A version inside a deleted file or project that stays in processing is marked failed by the hourly stuck-processing sweep once no transcode attempt has started on it for `STUCK_PROCESSING_TIMEOUT_HOURS`, or within minutes when the worker transcoding it died, which ends the refusal. With `STALE_UPLOAD_TIMEOUT_HOURS` or `STUCK_PROCESSING_TIMEOUT_HOURS` at 0 or less, abandoned work is not reclaimed either, and the message names the setting.
 
 **2. Upgrade, with the maintenance worker recreated alongside the API.** The backfill is a new Celery task on the `maintenance` queue, and a worker still running the old code does not know it: the worker rejects a queued backfill and that run is lost, and recreating the worker afterwards does not bring it back. If you triggered it too early, trigger it again once the worker is recreated.
 

@@ -210,6 +210,48 @@ def test_without_redis_the_transcode_still_runs():
     assert run.outcome == "retry_scheduled"  # it ran: the helper makes it fail
 
 
+@pytest.mark.parametrize("retries", [0, 3])
+def test_a_replaced_run_that_fails_does_not_undo_the_one_that_finished(seed, live_db, redis, retries):
+    """It was silent for minutes, a second run finished, and then it woke and
+    failed. The video is ready and stays so, and is not encoded again."""
+    from apps.api.models.asset import AssetVersion
+    from apps.api.tasks import transcode_tasks
+
+    version = _seed_stuck(seed, datetime.now(timezone.utc))
+
+    def finished_by_the_other_run(*_args, **_kwargs):
+        live_db.query(AssetVersion).filter(AssetVersion.id == version.id).update(
+            {"processing_status": ProcessingStatus.ready}, synchronize_session=False)
+        raise RuntimeError("the connection was lost")
+
+    task = transcode_tasks.process_asset
+    task = getattr(task, "_get_current_object", lambda: task)()
+    task.push_request(retries=retries, called_directly=False)
+    try:
+        with patch.object(transcode_tasks, "SessionLocal", return_value=live_db), \
+             patch.object(live_db, "close"), \
+             patch.object(transcode_tasks, "get_s3_client"), \
+             patch.object(transcode_tasks, "_process_video", side_effect=finished_by_the_other_run), \
+             patch.object(transcode_tasks, "_publish_event") as publish, \
+             patch.object(transcode_tasks, "_notify_webhook") as webhook, \
+             patch.object(task, "retry", side_effect=Retry()) as retry:
+            task.run(str(version.asset_id), str(version.id))
+    finally:
+        task.pop_request()
+    assert _status(live_db, version) == ProcessingStatus.ready
+    retry.assert_not_called()
+    publish.assert_not_called()
+    webhook.assert_not_called()
+    assert redis.keys() == []
+
+
+def test_a_status_that_cannot_be_read_does_not_lose_the_retry(redis):
+    from apps.api.tasks import transcode_tasks
+
+    with patch.object(transcode_tasks, "SessionLocal", side_effect=ConnectionError("down")):
+        assert transcode_tasks._is_ready(str(uuid.uuid4())) is False
+
+
 # ── The sweep ────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -293,6 +335,29 @@ def test_a_pass_that_fails_leaves_the_run_for_the_next_one(seed, live_db, redis,
          patch("apps.api.tasks.celery_app.send_task_safe") as send:
         assert cleanup_tasks._recover_dead_transcodes(live_db, 6) == (1, [])
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("meanwhile", ["another sweep dealt with it", "it became ready"])
+def test_what_changed_while_waiting_for_the_lock_counts(seed, live_db, redis, sweep, meanwhile):
+    """Both are read again once the assets are locked. Without that, two sweeps at
+    once send a version twice, or a finished one is encoded again."""
+    from apps.api.tasks import cleanup_tasks
+
+    version = _seed_stuck(seed, datetime.now(timezone.utc))
+    _dead_run(redis, version)
+    lock_assets = cleanup_tasks.lock_assets
+
+    def change_then_lock(db, *criteria):
+        if meanwhile == "it became ready":
+            version.processing_status = ProcessingStatus.ready
+            db.flush()
+        else:
+            hb.forget(version.id)
+        return lock_assets(db, *criteria)
+
+    with patch.object(cleanup_tasks, "lock_assets", side_effect=change_then_lock) as lock:
+        assert sweep() == ([], [])
+    lock.assert_called_once()
 
 
 def test_a_dead_run_in_the_trash_is_marked_failed(seed, live_db, redis, sweep):
